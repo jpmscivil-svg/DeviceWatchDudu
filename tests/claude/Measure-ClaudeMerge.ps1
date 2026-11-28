@@ -80,5 +80,7 @@ foreach ($g in $grid) {
     if ($sigs.ContainsKey('baseline') -and $sigs.ContainsKey('current')) { $rowsOut[$rowsOut.Count - 1].Equivalent = [string]($sigs.baseline -ceq $sigs.current) }
 }
 $rowsOut | Format-Table -AutoSize
+$rowsOut | Format-Table -AutoSize Series, N, U, H, Mode, Impl, P95Ms, AllocatedMB, RetainedMB, Rows, Available, Equivalent
+Write-Output 'CLAUDE-MERGE-JSON-BEGIN'; $rowsOut | ConvertTo-Json -Depth 3 -Compress; Write-Output 'CLAUDE-MERGE-JSON-END'
 if ($OutFile) { [pscustomobject]@{ Author = 'Claude (Anthropic)'; PSVersion = [string]$PSVersionTable.PSVersion; Clr = [string][Environment]::Version; Cpus = [Environment]::ProcessorCount
     Notes = 'Median/p95 exclude warm-up; p95 with <20 runs approximates max. AllocatedMB = managed allocation during one warm-up merge.'; Results = $rowsOut } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $OutFile -Encoding UTF8 }

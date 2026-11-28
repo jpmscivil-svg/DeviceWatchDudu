@@ -8,12 +8,16 @@
 #>
 [CmdletBinding()]
 param([Parameter(Mandatory = $true)][string]$RepoRoot, [string]$OutFile = '', [int]$CaseLimitSeconds = 420)
-$ErrorActionPreference = 'Stop'
+$ErrorActionPreference = 'Continue'
 $inv = Join-Path $RepoRoot 'src\DeviceWatch.Inventory.psm1'
 $core = Join-Path $RepoRoot 'src\DeviceWatch.Core.psm1'
 $cases = New-Object 'System.Collections.Generic.List[object]'
 
 function Invoke-InRunspace {
+    Write-Host ('CASE-START {0}/{1} {2:HH:mm:ss}' -f $args[0], $args[1], [datetime]::UtcNow)
+    try { Invoke-InRunspaceCore @args } catch { $cases.Add([pscustomobject]@{ Case = ('ERROR in ' + [string]$args[0] + '/' + [string]$args[1]); Error = ($_.Exception.GetType().Name + ': ' + $_.Exception.Message) }); Write-Host ('CASE-ERROR {0}/{1}: {2}: {3}' -f $args[0], $args[1], $_.Exception.GetType().Name, $_.Exception.Message) }
+}
+function Invoke-InRunspaceCore {
     param([string]$Name, [string]$Apartment, [string]$Script, [object[]]$Arguments, [hashtable]$State, [int]$CancelAfterMs = -1)
     $rs = [RunspaceFactory]::CreateRunspace(); $rs.ApartmentState = $Apartment; $rs.ThreadOptions = 'ReuseThread'; $rs.Open()
     $ps = [PowerShell]::Create(); $ps.Runspace = $rs; [void]$ps.AddScript($Script)
@@ -79,5 +83,6 @@ if (-not $exited) { try { $proc.Kill() } catch {} }
 $cases.Add([pscustomobject]@{ Case = 'host exits mid-scan'; ProcessExitedWithin90s = $exited; ExitMs = [Math]::Round($sw.Elapsed.TotalMilliseconds) })
 Remove-Item -LiteralPath $childFile -Force -ErrorAction SilentlyContinue
 
-$cases | Format-Table -AutoSize
+$cases | Format-List
+Write-Output 'CLAUDE-WUA-JSON-BEGIN'; $cases | ConvertTo-Json -Depth 4 -Compress; Write-Output 'CLAUDE-WUA-JSON-END'
 if ($OutFile) { [pscustomobject]@{ Author = 'Claude (Anthropic)'; PSVersion = [string]$PSVersionTable.PSVersion; OS = [string][Environment]::OSVersion.Version; Cases = $cases } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $OutFile -Encoding UTF8 }
