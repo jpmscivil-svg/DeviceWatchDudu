@@ -141,11 +141,11 @@ Invoke-ClaudeCase 'C-D04' 'Diagnostic' 'Two-ID driver row, second ID matches, EA
 
 # ============================== identity ==============================
 function Invoke-CMockInventory {
-    param([object[]]$Entities, [object[]]$Disks = @(), [byte[]]$Key, [object[]]$Drivers = @())
+    param([object[]]$Entities, [object[]]$Disks = @(), [byte[]]$Key, [object[]]$Drivers = @(), [object[]]$PhysicalDisks = $null)
     $useKey = (Get-Command Get-DeviceWatchInventory).Parameters.ContainsKey('IdentityKey')
     & $invModule {
-        param($Entities, $Disks, $Key, $UseKey, $Drivers)
-        $script:CEnt = $Entities; $script:CDisk = $Disks; $script:CDrv = $Drivers
+        param($Entities, $Disks, $Key, $UseKey, $Drivers, $PhysicalDisks)
+        $script:CEnt = $Entities; $script:CDisk = $Disks; $script:CDrv = $Drivers; $script:CPd = $PhysicalDisks
         function script:Get-CimInstance {
             [CmdletBinding()] param([string]$ClassName, [string[]]$Property, [string]$Filter, [string]$Namespace, [int]$OperationTimeoutSec)
             switch ($ClassName) {
@@ -155,12 +155,13 @@ function Invoke-CMockInventory {
                 'Win32_PnPEntity' { $script:CEnt }
                 'Win32_BIOS' { [pscustomobject]@{ Manufacturer = 'Synthetic BIOS'; SMBIOSBIOSVersion = '1'; ReleaseDate = $null } }
                 'Win32_DiskDrive' { $script:CDisk }
+                'MSFT_PhysicalDisk' { if ($null -eq $script:CPd) { throw 'Unexpected query' }; $script:CPd }
                 default { throw 'Unexpected query' }
             }
         }
         try { if ($UseKey -and $null -ne $Key) { Get-DeviceWatchInventory -IdentityKey $Key } else { Get-DeviceWatchInventory } }
-        finally { Remove-Item Function:script:Get-CimInstance -ErrorAction SilentlyContinue; Remove-Variable CEnt, CDisk, CDrv -Scope Script -ErrorAction SilentlyContinue }
-    } $Entities $Disks $Key $useKey $Drivers
+        finally { Remove-Item Function:script:Get-CimInstance -ErrorAction SilentlyContinue; Remove-Variable CEnt, CDisk, CDrv, CPd -Scope Script -ErrorAction SilentlyContinue }
+    } $Entities $Disks $Key $useKey $Drivers $PhysicalDisks
 }
 $claudeKey = [byte[]](101..132)
 Invoke-ClaudeCase 'C-I01' 'Regression' 'Identical SSDs with different firmware revisions: two rows, distinct IDs, both revisions' {
@@ -308,11 +309,13 @@ Invoke-ClaudeCase 'C-U01' 'Regression' 'Allow-list rejects homograph, credential
 # ============================== Microsoft Update Catalog (synthetic pages, real parser) ==============================
 $provModule = Get-Module DeviceWatch.Providers | Select-Object -First 1
 $hasCatalog = [bool](Get-Command Find-DeviceWatchCatalogDriver -ErrorAction SilentlyContinue)
+& $provModule { $script:DWHostPlatform = [pscustomobject]@{ Build = 26100; Arch = 'AMD64' } }
 function New-CSearchHtml { param([object[]]$Rows)
     $body = @(foreach ($r in $Rows) { '<tr id="{0}_R0" style="border-width:0px;"> <td class="a" id="{0}_C0_R0"> </td><td class="a" id="{0}_C1_R0"> <a onclick=''goToDetails("{0}");''> {1} </a> </td><td class="a" id="{0}_C2_R0"> {2} </td><td class="a" id="{0}_C3_R0"> {3} </td><td class="a " id="{0}_C4_R0"> {4} </td><td class="a" id="{0}_C5_R0"> {5} </td><td class="a" id="{0}_C6_R0"> <span>1 MB</span> </td></tr>' -f $r.Id, $r.Title, $r.Products, $r.Class, $r.Date, $r.Version }) -join ''
     '<html><span id="ctl00_catalogBody_searchDuration">1 - 25</span><table>' + $body + '</table></html>' }
-function New-CDetailHtml { param([string[]]$Ids, [string]$Models = 'Synthetic adapter')
-    '<span id="ScopedViewHandler_driverModel">' + $Models + '</span><span id="ScopedViewHandler_labelSupportedHWIDs" class="boxTitleDetails">Supported Hardware IDs</span> <div class="tabDriverPackageContentBox" id="driverhwIDs" TABINDEX="1">' + ((@($Ids) | ForEach-Object { '<div style="padding-bottom: 0.3em;"> ' + $_.ToLowerInvariant().Replace('&', '&amp;') + ' </div>' }) -join '') + '</div></div><span class="boxTitleDetails">Other</span>' }
+function New-CDetailHtml { param([string[]]$Ids, [string]$Models = 'Synthetic adapter', [string]$Arch = '', [string]$Products = '')
+    $extra = ''; if ($Arch) { $extra += '<div id="archDiv"><span class="x">Architecture:</span> ' + $Arch + ' </div>' }; if ($Products) { $extra += '<div id="productsDiv"><span>Supported products:</span> ' + $Products + ' </div>' }
+    $extra + '<span id="ScopedViewHandler_driverModel">' + $Models + '</span><span id="ScopedViewHandler_labelSupportedHWIDs" class="boxTitleDetails">Supported Hardware IDs</span> <div class="tabDriverPackageContentBox" id="driverhwIDs" TABINDEX="1">' + ((@($Ids) | ForEach-Object { '<div style="padding-bottom: 0.3em;"> ' + $_.ToLowerInvariant().Replace('&', '&amp;') + ' </div>' }) -join '') + '</div></div><span class="boxTitleDetails">Other</span>' }
 function New-CRowSpec { param([string]$Id, [string]$Version, [string]$Products = 'Windows 11 Client, version 22H2 and later, Servicing Drivers', [string]$Class = 'Drivers (Networking)')
     [pscustomobject]@{ Id = $Id; Title = ('Synthetic Driver Update (' + $Version + ')'); Products = $Products; Class = $Class; Date = '4/12/2026'; Version = $Version } }
 function Invoke-CCatalog { param([hashtable]$Pages, [string[]]$Hw, [string[]]$Compat = @(), [string]$Installed = '1.0.0.0')
@@ -356,7 +359,7 @@ Invoke-ClaudeCase 'C-C07' 'Regression' 'Catalog: network failure is reported as 
     $r = Invoke-CCatalog @{} $devHw
     @{ Pass = ($r.Status -eq 'Error' -and -not ($r.PSObject.Properties['Version'])); Detail = 'status=' + $r.Status }
 } $hasCatalog
-Invoke-ClaudeCase 'C-C08' 'Regression' 'Catalog scan: Microsoft inbox rows skipped; WU offer keeps WU action; newer row link passes allow-list' {
+Invoke-ClaudeCase 'C-C08' 'Regression' 'Catalog scan: catalog-only find is a Possible update (Review); inbox rows skipped; WU offer keeps WU action; link passes allow-list' {
     $pages = @{ 'Search.aspx' = (New-CSearchHtml @((New-CRowSpec $gU1 '24.40.0.4'))); "updateid=$gU1" = (New-CDetailHtml @('PCI\VEN_8086&DEV_7A70&SUBSYS_00948086')) }
     $wifi = New-CRow 'Synthetic Wi-Fi' 'driver' $devHw; $wifi.Provider = 'Intel'; $wifi.InstalledVersion = '23.1.0.0'
     $offer = New-CRow 'Synthetic Wi-Fi offered' 'driver' $devHw; $offer.Provider = 'Intel'; $offer.InstalledVersion = '23.1.0.0'; $offer.Status = 'Available'; $offer.ActionTarget = 'ms-settings:windowsupdate'
@@ -364,7 +367,7 @@ Invoke-ClaudeCase 'C-C08' 'Regression' 'Catalog scan: Microsoft inbox rows skipp
     $out = & $provModule { param($pages, $items)
         $script:DWCatalogFetcher = { param($u) foreach ($k in $pages.Keys) { if ($u.Contains($k)) { return $pages[$k] } }; throw 'synthetic: unexpected request ' + $u }.GetNewClosure()
         try { Update-DeviceWatchCatalogDrivers -Items $items -BudgetSeconds 30 } finally { $script:DWCatalogFetcher = $null } } $pages @($wifi, $offer, $inbox)
-    $ok = ($wifi.Status -eq 'Available' -and $wifi.AvailableVersion -eq '24.40.0.4' -and (Test-DeviceWatchActionTarget $wifi.ActionTarget) -and $offer.ActionTarget -eq 'ms-settings:windowsupdate' -and $offer.AvailableVersion -eq '24.40.0.4' -and $inbox.Status -eq 'Review' -and $out.Stats.Errors -eq 0)
+    $ok = ($wifi.Status -eq 'Review' -and $wifi.StatusLabel -like 'Possible update*' -and $wifi.AvailableVersion -eq '24.40.0.4' -and (Test-DeviceWatchActionTarget $wifi.ActionTarget) -and $offer.ActionTarget -eq 'ms-settings:windowsupdate' -and $offer.AvailableVersion -eq '24.40.0.4' -and $inbox.Status -eq 'Review' -and $out.Stats.Errors -eq 0)
     @{ Pass = $ok; Detail = ('wifi={0}/{1} target-ok={2} offer-target={3} inbox={4} errors={5}' -f $wifi.Status, $wifi.AvailableVersion, (Test-DeviceWatchActionTarget $wifi.ActionTarget), $offer.ActionTarget, $inbox.Status, $out.Stats.Errors) }
 } $hasCatalog
 Invoke-ClaudeCase 'C-U02' 'Regression' 'Allow-list: only the exact catalog detail URL form is accepted' {
@@ -413,7 +416,7 @@ Invoke-ClaudeCase 'C-K02' 'Regression' 'Category survives the Windows Update mer
 
 # ============================== ASUS BIOS and BIOS/UEFI row merge ==============================
 $hasAsus = [bool](Get-Command Update-DeviceWatchAsusBios -ErrorAction SilentlyContinue)
-$asusJson = '{"Result":{"Count":2,"Obj":[{"Name":"Driver","Files":[{"Version":"9999","ReleaseDate":"2026/11/20","Description":"not bios"}]},{"Name":"BIOS","Count":3,"Files":[{"Version":"3301","ReleaseDate":"2026/11/04","Description":"1.Improved stability.<br/>Updates Intel ME."},{"Version":"3202","ReleaseDate":"2026/06/01","Description":"older"},{"Version":"Beta 3400b","ReleaseDate":"2026/11/25","Description":"beta"}]}]}}'
+$asusJson = '{"Result":{"Count":2,"Obj":[{"Name":"Driver","Files":[{"Version":"9999","ReleaseDate":"2026/11/20","Description":"not bios"}]},{"Name":"BIOS","Count":3,"Files":[{"Id":"1@64@Synthetic-Z790-Board-ASUS-3301.zip","Version":"3301","IsRelease":"1","ReleaseDate":"2026/11/04","Description":"1.Improved stability.<br/>Updates Intel ME."},{"Id":"1@64@Synthetic-Z790-Board-ASUS-3202.zip","Version":"3202","IsRelease":"1","ReleaseDate":"2026/06/01","Description":"older"},{"Id":"1@64@Synthetic-Z790-Board-ASUS-3400b.zip","Version":"Beta 3400b","ReleaseDate":"2026/11/25","Description":"beta"}]}]}}'
 function Invoke-CAsus { param([string]$Json, [object[]]$Rows, [string]$Maker = 'ASUSTeK COMPUTER INC.', [string]$Product = 'Synthetic Z790 Board')
     & $provModule { param($json, $rows, $maker, $product) $script:DWCatalogFetcher = { param($u) if ($u -like 'https://www.asus.com/support/api/product.asmx/GetPDBIOS?*') { return $json }; throw 'unexpected ' + $u }.GetNewClosure()
         try { Update-DeviceWatchAsusBios -Items $rows -BoardMaker $maker -BoardProduct $product } finally { $script:DWCatalogFetcher = $null } } $Json $Rows $Maker $Product }
@@ -438,6 +441,72 @@ Invoke-ClaudeCase 'C-K03' 'Regression' 'SMBIOS BIOS row and UEFI System Firmware
     $sys = @($inv.Items | Where-Object { $_.Name -match '^System (BIOS|Firmware)' })
     @{ Pass = ($sys.Count -eq 1 -and @($sys[0].PrivateHardwareIds) -contains 'UEFI\RES_{0C1A0000-0000-4000-8000-0000000000C1}&REV_3202'); Detail = 'system firmware rows=' + $sys.Count }
 } $hasAsus
+
+# ============================== GPT Round 3 findings G04-G09 ==============================
+$hasG = [bool](Get-Command Find-DeviceWatchCatalogDriver -ErrorAction SilentlyContinue) -and [bool](& $provModule { Get-Command Get-DWCatalogSearch -ErrorAction SilentlyContinue })
+Invoke-ClaudeCase 'C-G04' 'Regression' 'G04: same hardware ID but wrong architecture or too-new Windows build is not applicable; next applicable package is used' {
+    $pages = @{ 'Search.aspx' = (New-CSearchHtml @((New-CRowSpec $gU1 '40.0.0.1'), (New-CRowSpec $gU2 '35.0.0.1'), (New-CRowSpec $gU3 '24.40.0.4')))
+        "updateid=$gU1" = (New-CDetailHtml @('PCI\VEN_8086&DEV_7A70&SUBSYS_00948086') -Arch 'ARM64' -Products 'Windows 11 Client, version 24H2 and later, Servicing Drivers')
+        "updateid=$gU2" = (New-CDetailHtml @('PCI\VEN_8086&DEV_7A70&SUBSYS_00948086') -Arch 'AMD64' -Products 'Windows 11 Client, version 25H2 and later, Servicing Drivers')
+        "updateid=$gU3" = (New-CDetailHtml @('PCI\VEN_8086&DEV_7A70&SUBSYS_00948086') -Arch 'AMD64' -Products 'Windows 10, version 1903 and later, Servicing Drivers') }
+    $r = Invoke-CCatalog $pages $devHw @() '23.1.0.0'
+    @{ Pass = ($r.Status -eq 'Newer' -and $r.Version -eq '24.40.0.4' -and $r.ArchConfirmed -and $r.OsConfirmed -and $r.NotApplicable -eq 2); Detail = $r.Status + ' ' + $r.Version + ' na=' + $r.NotApplicable }
+} $hasG
+function New-CPagedHtml { param([object[]]$Rows, [int]$Page, [int]$Pages, [int]$Total)
+    (New-CSearchHtml $Rows).Replace('1 - 25</span>', ('x - y of ' + $Total + ' (page ' + $Page + ' of ' + $Pages + ')</span><input type="hidden" name="__VIEWSTATE" id="__VIEWSTATE" value="VS' + $Page + '" /><input type="hidden" name="__EVENTVALIDATION" value="EV' + $Page + '" />')) }
+function Invoke-CPaged { param([hashtable]$ByPage, [string]$Installed, [hashtable]$Details)
+    & $provModule { param($byPage, $details, $hw, $inst)
+        $script:DWCatalogFetcher = { param($u, $form)
+            if ($u -like '*Search.aspx*') { if ($null -eq $form) { return $byPage[1] }; if ($form['__EVENTTARGET'] -ne 'ctl00$catalogBody$nextPageLinkText') { throw 'bad postback' }; $n = [int]($form['__VIEWSTATE'].Substring(2)) + 1; if ($byPage.ContainsKey($n)) { return $byPage[$n] }; throw 'no page' }
+            foreach ($k in $details.Keys) { if ($u.Contains($k)) { return $details[$k] } }; throw 'unexpected ' + $u }.GetNewClosure()
+        try { Find-DeviceWatchCatalogDriver -HardwareIds $hw -InstalledVersion $inst } finally { $script:DWCatalogFetcher = $null } } $ByPage $Details $devHw $Installed }
+$gU4 = '44444444-4444-4444-8444-444444444444'
+$ok1 = New-CDetailHtml @('PCI\VEN_8086&DEV_7A70&SUBSYS_00948086') -Arch 'AMD64' -Products 'Windows 10, version 1809 and later'
+Invoke-ClaudeCase 'C-G05a' 'Regression' 'G05: every result page is read; a newer verified driver on page 2 is found' {
+    $byPage = @{ 1 = (New-CPagedHtml @((New-CRowSpec $gU1 '24.40.0.4')) 1 2 30); 2 = (New-CPagedHtml @((New-CRowSpec $gU4 '26.0.0.9')) 2 2 30) }
+    $r = Invoke-CPaged $byPage '24.40.0.4' @{ "updateid=$gU1" = $ok1; "updateid=$gU4" = $ok1 }
+    @{ Pass = ($r.Status -eq 'Newer' -and $r.Version -eq '26.0.0.9' -and $r.Complete); Detail = $r.Status + ' ' + $r.Version + ' complete=' + $r.Complete }
+} $hasG
+Invoke-ClaudeCase 'C-G05b' 'Regression' 'G05: if not every page can be read, matching the newest seen version is Incomplete, never Current' {
+    $byPage = @{ 1 = (New-CPagedHtml @((New-CRowSpec $gU1 '24.40.0.4')) 1 3 60); 2 = (New-CPagedHtml @((New-CRowSpec $gU4 '20.0.0.1')) 2 3 60) }
+    $r = Invoke-CPaged $byPage '24.40.0.4' @{ "updateid=$gU1" = $ok1; "updateid=$gU4" = $ok1 }
+    @{ Pass = ($r.Status -eq 'Incomplete' -and -not $r.Complete); Detail = $r.Status + ' complete=' + $r.Complete }
+} $hasG
+Invoke-ClaudeCase 'C-G06' 'Regression' 'G06: ASUS numeric beta (IsRelease=0 or "beta" text) and files for another board are ignored' {
+    $j = '{"Result":{"Obj":[{"Name":"BIOS","Files":[{"Id":"1@64@Synthetic-Z790-Board-ASUS-3401.zip","Version":"3401","IsRelease":"0","ReleaseDate":"2026/11/20","Description":"x"},{"Id":"1@64@Synthetic-Z790-Board-ASUS-3350.zip","Version":"3350","IsRelease":"1","ReleaseDate":"2026/11/18","Description":"Beta version for testing"},{"Id":"1@64@Other-B760-Board-ASUS-3500.zip","Version":"3500","IsRelease":"1","ReleaseDate":"2026/11/19","Description":"x"},{"Id":"1@64@Synthetic-Z790-Board-ASUS-3301.zip","Version":"3301","IsRelease":"1","ReleaseDate":"2026/11/04","Description":"release"}]}]}}'
+    $b = New-CBios '3202'; [void](Invoke-CAsus $j @($b))
+    $c = New-CBios '3202'; [void](Invoke-CAsus '{"Result":{"Obj":[{"Name":"BIOS","Files":[{"Id":"1@64@Other-B760-Board-ASUS-3500.zip","Version":"3500","IsRelease":"1","ReleaseDate":"2026/11/19","Description":"x"}]}]}}' @($c))
+    @{ Pass = ($b.Status -eq 'Available' -and $b.AvailableVersion -eq '3301' -and $c.Status -eq 'Review' -and $c.AvailableVersion -eq 'Not verified'); Detail = $b.Status + ' ' + $b.AvailableVersion + ' / other-board=' + $c.Status + ' ' + $c.AvailableVersion }
+} $hasG
+Invoke-ClaudeCase 'C-G07' 'Regression' 'G07: shortened Samsung revision matching the listed prefix is Probably current (Review), not Current' {
+    $a = New-CDisk 'Samsung SSD 990 PRO 2TB' '8B2Q'; [void](Invoke-CSamsung $samsungHtml @($a))
+    @{ Pass = ($a.Status -eq 'Review' -and $a.StatusLabel -like 'Probably current*'); Detail = $a.Status + ' | ' + $a.StatusLabel }
+} $hasG
+Invoke-ClaudeCase 'C-G08' 'Regression' 'G08: full firmware from the storage API is used only when model or capacity corroborates the disk number' {
+    $d = @([pscustomobject]@{ Model = 'Synthetic SSD 2TB'; FirmwareRevision = '4B2Q'; Manufacturer = 'x'; PNPDeviceID = 'SCSI\DISK&VEN_S\CLAUDE-8'; Index = 0; Size = 2000396321280 })
+    $same = Invoke-CMockInventory @() $d $claudeKey @() @([pscustomobject]@{ DeviceId = '0'; FirmwareVersion = '4B2QJXD7'; FriendlyName = 'Synthetic SSD 2TB'; Size = 2000398934016 })
+    $other = Invoke-CMockInventory @() $d $claudeKey @() @([pscustomobject]@{ DeviceId = '0'; FirmwareVersion = '4B2QZZZ9'; FriendlyName = 'Different USB stick'; Size = 32000000000 })
+    $v1 = @($same.Items | Where-Object { $_.Kind -eq 'firmware' -and $_.Name -like 'Synthetic SSD*' })[0].InstalledVersion
+    $v2 = @($other.Items | Where-Object { $_.Kind -eq 'firmware' -and $_.Name -like 'Synthetic SSD*' })[0].InstalledVersion
+    @{ Pass = ($v1 -eq '4B2QJXD7' -and $v2 -eq '4B2Q'); Detail = 'corroborated=' + $v1 + ' uncorroborated=' + $v2 }
+} $hasG
+Invoke-ClaudeCase 'C-G09' 'Regression' 'G09: settled parked searches are released; two unsettled ones block new searches with a restart notice' {
+    $slot = 'DeviceWatch.UnsettledSearches'; $saved = [AppDomain]::CurrentDomain.GetData($slot)
+    try {
+        $list = New-Object System.Collections.ArrayList
+        [void]$list.Add(@([pscustomobject]@{ IsCompleted = $true }, $null, $null, $null, $null))
+        [void]$list.Add(@([pscustomobject]@{ IsCompleted = $false }, $null, $null, $null, $null))
+        [AppDomain]::CurrentDomain.SetData($slot, $list)
+        $script:cFactory = 0
+        $r1 = Search-DeviceWatchUpdates -TimeoutSeconds 5 -SessionFactory { $script:cFactory++; throw 'synthetic session' }
+        $afterSweep = $list.Count; $calls1 = $script:cFactory
+        [void]$list.Add(@([pscustomobject]@{ IsCompleted = $false }, $null, $null, $null, $null))
+        $r2 = Search-DeviceWatchUpdates -TimeoutSeconds 5 -SessionFactory { $script:cFactory++; throw 'synthetic session' }
+        $blocked = ($script:cFactory -eq $calls1 -and @($r2.Notices) -match 'Restart DeviceWatch')
+        @{ Pass = ($afterSweep -eq 1 -and $calls1 -eq 1 -and $blocked -and -not $r2.Success); Detail = 'afterSweep=' + $afterSweep + ' factoryCalls=' + $script:cFactory + ' blocked=' + [bool]$blocked }
+    } finally { [AppDomain]::CurrentDomain.SetData($slot, $saved) }
+} $hasG
+& $provModule { $script:DWHostPlatform = $null }
 
 # ============================== output ==============================
 $results | Format-Table -AutoSize -Wrap Id, Kind, Result, Ms, Name, Detail

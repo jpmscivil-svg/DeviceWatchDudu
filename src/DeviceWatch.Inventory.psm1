@@ -181,9 +181,9 @@ function Get-DeviceWatchInventory {
         $fullFirmware=@{}
         try {
             if (-not (Test-DWCancelled $ProgressState)) {
-                foreach ($pd in @(Get-CimInstance -Namespace 'root/Microsoft/Windows/Storage' -ClassName MSFT_PhysicalDisk -Property DeviceId,FirmwareVersion,Size -OperationTimeoutSec (Get-DWRemainingSeconds $ProgressState 15) -ErrorAction Stop)) {
+                foreach ($pd in @(Get-CimInstance -Namespace 'root/Microsoft/Windows/Storage' -ClassName MSFT_PhysicalDisk -Property DeviceId,FirmwareVersion,FriendlyName,Size -OperationTimeoutSec (Get-DWRemainingSeconds $ProgressState 15) -ErrorAction Stop)) {
                     $fw=[string](Get-DWValue $pd 'FirmwareVersion' ''); $dev=[string](Get-DWValue $pd 'DeviceId' '')
-                    if ($fw.Trim() -and $dev) { $fullFirmware[$dev]=$fw.Trim() }
+                    if ($fw.Trim() -and $dev) { $fullFirmware[$dev]=[pscustomobject]@{ Firmware=$fw.Trim(); Name=[string](Get-DWValue $pd 'FriendlyName' ''); Size=[double](Get-DWValue $pd 'Size' 0) } }
                 }
             }
         } catch {}
@@ -194,7 +194,15 @@ function Get-DeviceWatchInventory {
             $diskName=[string]$disk.Model;if ([string]::IsNullOrWhiteSpace($diskName)) { $diskName='Storage device' }
             $version=[string]$disk.FirmwareRevision;if ([string]::IsNullOrWhiteSpace($version)) { $version='Not exposed' }
             # Win32_DiskDrive can truncate NVMe firmware revisions (e.g. 4 of 8 characters); prefer the storage API's value when it extends it.
-            $storageFw=$null; $diskKey=[string](Get-DWValue $disk 'Index' ''); if ($diskKey -and $fullFirmware.ContainsKey($diskKey)) { $storageFw=$fullFirmware[$diskKey] }
+            # The two APIs share the disk number, but that is not treated as proof on its own: the storage
+            # record must also name the same model or report the same capacity before its firmware is used.
+            $storageFw=$null; $diskKey=[string](Get-DWValue $disk 'Index' '')
+            if ($diskKey -and $fullFirmware.ContainsKey($diskKey)) {
+                $pdRec=$fullFirmware[$diskKey]; $w32Size=[double](Get-DWValue $disk 'Size' 0)
+                $sameName=(($pdRec.Name -replace '\s','') -ne '' -and ($pdRec.Name -replace '\s','') -eq ($diskName -replace '\s',''))
+                $sameSize=($w32Size -gt 0 -and $pdRec.Size -gt 0 -and [Math]::Abs($pdRec.Size-$w32Size) -le [Math]::Max(67108864,0.005*$pdRec.Size))
+                if ($sameName -or $sameSize) { $storageFw=$pdRec.Firmware }
+            }
             if ($storageFw -and ($version -eq 'Not exposed' -or ($storageFw.Length -gt $version.Trim().Length -and $storageFw.StartsWith($version.Trim(),[StringComparison]::OrdinalIgnoreCase)))) { $version=$storageFw }
             $diskSizes.Add([pscustomobject]@{ Model=$diskName.Trim(); SizeGB=[Math]::Round(([double](Get-DWValue $disk 'Size' 0))/1e9) })
             $provider=[string]$disk.Manufacturer
@@ -286,12 +294,33 @@ namespace DeviceWatch.Native {
 '@
     Add-Type -TypeDefinition $callbackCode -Language CSharp -ErrorAction Stop
 }
+# Searches whose abort had not settled are parked (see Search-DeviceWatchUpdates). Finish and release any
+# that have since completed; return how many are still pending.
+function Clear-DWParkedSearches {
+    $parked=[AppDomain]::CurrentDomain.GetData('DeviceWatch.UnsettledSearches')
+    if ($null -eq $parked) { return 0 }
+    foreach ($entry in @($parked.ToArray())) {
+        $job=$entry[0]; $searcher=$entry[1]; $done=$false
+        try { $done=[bool]$job.IsCompleted } catch { $done=$false }
+        if (-not $done) { continue }
+        try { if ($null -eq $entry[4] -and $null -ne $searcher) { $entry[4]=$searcher.EndSearch($job) } } catch {}
+        try { $job.CleanUp() } catch {}
+        foreach ($comObject in @($entry[4],$job,$searcher,$entry[2])) { if ($null -ne $comObject -and [Runtime.InteropServices.Marshal]::IsComObject($comObject)) { try { [void][Runtime.InteropServices.Marshal]::ReleaseComObject($comObject) } catch {} } }
+        $parked.Remove($entry)
+    }
+    return $parked.Count
+}
 function Search-DeviceWatchUpdates {
     [CmdletBinding()]
     param([hashtable]$ProgressState,[ValidateRange(5,600)][int]$TimeoutSeconds=120,[scriptblock]$SessionFactory)
     $notices=New-Object 'System.Collections.Generic.List[string]';$updates=New-Object 'System.Collections.Generic.List[object]'
     $checkedAt=[datetime]::UtcNow.ToString('o');$success=$false;$partial=$false;$cancelled=$false;$timedOut=$false
     $session=$null;$searcher=$null;$job=$null;$result=$null;$callback=$null;$scanStage='initialization'
+    if ((Clear-DWParkedSearches) -ge 2) {
+        $notices.Add('Earlier cancelled Windows Update searches have not finished closing. Restart DeviceWatch to search Windows Update again.')
+        if ($null -ne $ProgressState) { $ProgressState['Completed']=$true;$ProgressState['Cancelled']=$false;$ProgressState['Percent']=84;$ProgressState['Phase']='Scan incomplete; review notices.';$ProgressState['Message']=$ProgressState['Phase'] }
+        return [pscustomobject]@{Success=$false;Partial=$false;Cancelled=$false;TimedOut=$false;Updates=@();Notices=@($notices.ToArray());CheckedAt=$checkedAt}
+    }
     try {
         if (Test-DWCancelled $ProgressState) { $cancelled=$true;throw 'DeviceWatchCancelled' }
         Set-DWProgress $ProgressState 'Preparing Windows Update metadata scan...' 35

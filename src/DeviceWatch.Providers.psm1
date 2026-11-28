@@ -312,10 +312,42 @@ function Add-DeviceWatchSupportLinks {
 # ---------------------------------------------------------------------------------------------
 $script:DWCatalogFetcher = $null   # tests replace this inside the module; never exported
 function Invoke-DWCatalogGet {
- param([string]$Url,[int]$TimeoutSec)
- if ($null -ne $script:DWCatalogFetcher) { return [string](& $script:DWCatalogFetcher $Url) }
+ param([string]$Url,[int]$TimeoutSec,[hashtable]$Form)
+ if ($null -ne $script:DWCatalogFetcher) { return [string](& $script:DWCatalogFetcher $Url $Form) }
  [Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+ if ($null -ne $Form) { return [string](Invoke-WebRequest -Uri $Url -Method Post -Body $Form -ContentType 'application/x-www-form-urlencoded' -UseBasicParsing -TimeoutSec $TimeoutSec -Headers @{ 'User-Agent'='DeviceWatch' } -ErrorAction Stop).Content }
  return [string](Invoke-WebRequest -Uri $Url -UseBasicParsing -TimeoutSec $TimeoutSec -Headers @{ 'User-Agent'='DeviceWatch' } -ErrorAction Stop).Content
+}
+# Host platform for driver applicability. Tests set $script:DWHostPlatform inside the module.
+$script:DWHostPlatform = $null
+function Get-DWHostPlatform {
+ if ($null -ne $script:DWHostPlatform) { return $script:DWHostPlatform }
+ $build=0; try { $build=[int](Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -Name CurrentBuildNumber -ErrorAction Stop).CurrentBuildNumber } catch { $build=[Environment]::OSVersion.Version.Build }
+ $arch=if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { [string]$env:PROCESSOR_ARCHITECTURE }
+ return [pscustomobject]@{ Build=$build; Arch=$arch.ToUpperInvariant() }
+}
+# Catalog "Supported products" -> minimum Windows build. $null = not understood (applicability unconfirmed).
+$script:DWWin11Builds=@{ '21H2'=22000; '22H2'=22621; '23H2'=22631; '24H2'=26100; '25H2'=26200 }
+$script:DWWin10Builds=@{ '1507'=10240; '1511'=10586; '1607'=14393; '1703'=15063; '1709'=16299; '1803'=17134; '1809'=17763; '1903'=18362; '1909'=18363; '2004'=19041; '20H2'=19042; '21H1'=19043; '21H2'=19044; '22H2'=19045 }
+function Test-DWCatalogProducts {
+ param([string]$Products,[int]$Build)
+ $entries=[regex]::Matches([string]$Products,'Windows (1[01])(?: Client)?(?:,? version ([0-9A-Za-z]{4}))?')
+ if ($entries.Count -eq 0) { return $null }
+ $unknown=$false
+ foreach ($e in $entries) {
+  $os=$e.Groups[1].Value; $ver=$e.Groups[2].Value
+  $min=if ($os -eq '11') { if ($ver) { $script:DWWin11Builds[$ver.ToUpperInvariant()] } else { 22000 } } else { if ($ver) { $script:DWWin10Builds[$ver.ToUpperInvariant()] } else { 10240 } }
+  if ($null -eq $min) { $unknown=$true; continue }
+  if ($Build -ge [int]$min) { return $true }
+ }
+ if ($unknown) { return $null }
+ return $false
+}
+function Test-DWCatalogArch {
+ param([string]$Arch,[string]$HostArch)
+ $tokens=@([regex]::Matches(([string]$Arch).ToUpperInvariant(),'AMD64|X64|ARM64|X86') | ForEach-Object { if ($_.Value -eq 'X64') {'AMD64'} else { $_.Value } })
+ if ($tokens.Count -eq 0) { return $null }
+ return ($tokens -contains $HostArch.ToUpperInvariant())
 }
 function Get-DWCatalogKey {
  param([string[]]$HardwareIds)
@@ -350,6 +382,35 @@ function Get-DWCatalogRows {
  }
  return ,$rows.ToArray()
 }
+function Get-DWCatalogPaging {
+ param([string]$Html)
+ $m=[regex]::Match($Html,'of\s+(\d+)\s*\(page\s+(\d+)\s+of\s+(\d+)\)')
+ $raw=[regex]::Matches($Html,'<tr id="[0-9a-f-]{36}_R\d+"').Count
+ $form=@{}
+ foreach ($name in @('__VIEWSTATE','__VIEWSTATEGENERATOR','__EVENTVALIDATION')) {
+  $f=[regex]::Match($Html,'<input[^>]*name="'+$name+'"[^>]*value="([^"]*)"'); if ($f.Success) { $form[$name]=[Net.WebUtility]::HtmlDecode($f.Groups[1].Value) }
+ }
+ if ($m.Success) { return [pscustomobject]@{ Total=[int]$m.Groups[1].Value; Page=[int]$m.Groups[2].Value; Pages=[int]$m.Groups[3].Value; Raw=$raw; Form=$form } }
+ # No paging text: a short page is the whole result; a full page (25 rows) is not known to be complete.
+ return [pscustomobject]@{ Total=$raw; Page=1; Pages=$(if ($raw -ge 25) { 0 } else { 1 }); Raw=$raw; Form=$form }
+}
+function Get-DWCatalogSearch {
+ param([string]$Key,[int]$TimeoutSec,[int]$MaxPages=15,[hashtable]$ProgressState)
+ $url='https://www.catalog.update.microsoft.com/Search.aspx?q='+[Uri]::EscapeDataString($Key)
+ $html=Invoke-DWCatalogGet $url $TimeoutSec
+ $rows=New-Object 'System.Collections.Generic.List[object]'; foreach ($r in @(Get-DWCatalogRows $html)) { $rows.Add($r) }
+ $paging=Get-DWCatalogPaging $html; $read=1; $total=$paging.Total; $pages=$paging.Pages
+ while ($pages -gt $read -and $read -lt $MaxPages -and -not (Test-DWProviderStop $ProgressState)) {
+  if (-not $paging.Form.ContainsKey('__VIEWSTATE')) { break }
+  $form=@{ '__EVENTTARGET'='ctl00$catalogBody$nextPageLinkText'; '__EVENTARGUMENT'='' }; foreach ($k in $paging.Form.Keys) { $form[$k]=$paging.Form[$k] }
+  try { $html=Invoke-DWCatalogGet $url $TimeoutSec $form } catch { break }   # later page failed: result is incomplete, not an error
+  $paging=Get-DWCatalogPaging $html
+  if ($paging.Page -ne ($read+1)) { break }   # unexpected page: stop rather than double count
+  foreach ($r in @(Get-DWCatalogRows $html)) { $rows.Add($r) }
+  $read++
+ }
+ return [pscustomobject]@{ Rows=@($rows.ToArray()); Complete=($pages -ge 1 -and $read -ge $pages); Total=$total; PagesRead=$read; Pages=$pages }
+}
 function Get-DWCatalogDetail {
  param([string]$Html)
  $ids=New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
@@ -360,22 +421,26 @@ function Get-DWCatalogDetail {
  }
  $model=[regex]::Match($Html,'id="ScopedViewHandler_driverModel"[^>]*>([\s\S]*?)</span>')
  $models=@(); if ($model.Success) { $models=@(([Net.WebUtility]::HtmlDecode(($model.Groups[1].Value -replace '<[^>]+>',' ').Trim())) -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
- return [pscustomobject]@{ HardwareIds=$ids; Models=$models }
+ $field={ param($id) $f=[regex]::Match($Html,'(?s)<div[^>]*id="'+$id+'"[^>]*>(.*?)</div>'); if ($f.Success) { (([Net.WebUtility]::HtmlDecode(($f.Groups[1].Value -replace '<[^>]+>',' '))) -replace '\s+',' ').Trim() } else { '' } }
+ $arch=((& $field 'archDiv') -replace '^Architecture:\s*','')
+ $products=((& $field 'productsDiv') -replace '^Supported products:\s*','')
+ return [pscustomobject]@{ HardwareIds=$ids; Models=$models; Architecture=$arch; Products=$products }
 }
 function Find-DeviceWatchCatalogDriver {
  [CmdletBinding()]
- param([AllowEmptyCollection()][string[]]$HardwareIds=@(),[AllowEmptyCollection()][string[]]$CompatibleIds=@(),[AllowNull()][string]$InstalledVersion,[int]$TimeoutSec=20,[int]$MaxDetails=3,[hashtable]$ProgressState,[hashtable]$Cache)
+ param([AllowEmptyCollection()][string[]]$HardwareIds=@(),[AllowEmptyCollection()][string[]]$CompatibleIds=@(),[AllowNull()][string]$InstalledVersion,[int]$TimeoutSec=20,[int]$MaxDetails=6,[int]$MaxPages=15,[hashtable]$ProgressState,[hashtable]$Cache)
  if ($null -eq $Cache) { $Cache=@{} }
  $key=Get-DWCatalogKey $HardwareIds
  if (-not $key) { return [pscustomobject]@{ Status='NoKey'; Key=$null } }
  try {
   $searchKey='search|'+$key
-  if (-not $Cache.ContainsKey($searchKey)) { $Cache[$searchKey]=Get-DWCatalogRows (Invoke-DWCatalogGet ('https://www.catalog.update.microsoft.com/Search.aspx?q='+[Uri]::EscapeDataString($key)) $TimeoutSec) }
-  $rows=@($Cache[$searchKey])
-  if ($rows.Count -eq 0) { return [pscustomobject]@{ Status='NotFound'; Key=$key } }
+  if (-not $Cache.ContainsKey($searchKey)) { $Cache[$searchKey]=Get-DWCatalogSearch $key $TimeoutSec $MaxPages $ProgressState }
+  $search=$Cache[$searchKey]; $rows=@($search.Rows); $complete=[bool]$search.Complete
+  $platform=Get-DWHostPlatform
+  if ($rows.Count -eq 0) { if ($complete) { return [pscustomobject]@{ Status='NotFound'; Key=$key } } else { return [pscustomobject]@{ Status='Unverified'; Key=$key; Complete=$false; Total=$search.Total; Checked=0 } } }
   $exact=@($HardwareIds | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) } | ForEach-Object { ([string]$_).Trim() })
   $compat=@($CompatibleIds | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) } | ForEach-Object { ([string]$_).Trim() })
-  $seen=@{}; $checked=0; $compatHit=$null
+  $seen=@{}; $checked=0; $compatHit=$null; $notApplicable=0
   foreach ($row in @($rows | Sort-Object -Property @{Expression={$_.Version};Descending=$true},@{Expression={$_.Id};Descending=$false})) {
    if ($seen.ContainsKey($row.Id)) { continue }; $seen[$row.Id]=$true
    if ($checked -ge $MaxDetails) { break }
@@ -389,14 +454,22 @@ function Find-DeviceWatchCatalogDriver {
     if ($null -eq $compatHit -and @($compat | Where-Object { $detail.HardwareIds.Contains($_) }).Count -gt 0) { $compatHit=$row }
     continue
    }
+   # Same hardware ID is not enough: the package must also target this architecture and Windows build.
+   $archOk=Test-DWCatalogArch $detail.Architecture $platform.Arch
+   $osOk=Test-DWCatalogProducts $(if ($detail.Products) { $detail.Products } else { $row.Products }) $platform.Build
+   if ($archOk -eq $false -or $osOk -eq $false) { $notApplicable++; continue }
    $status='Unknown'
    $installed=ConvertTo-DWCatalogVersion $InstalledVersion
    if ($null -ne $installed) { $status=if ($row.Version -gt $installed) {'Newer'} elseif ($row.Version -eq $installed) {'Current'} else {'InstalledNewer'} }
+   # "Current" means nothing newer exists in the catalog for this device: only claim it after reading every result page.
+   if ($status -in @('Current','InstalledNewer') -and -not $complete) { $status='Incomplete' }
    return [pscustomobject]@{ Status=$status; Key=$key; Version=$row.Version.ToString(); Date=$row.Date; Title=$row.Title; UpdateId=$row.Id
-    Url=('https://www.catalog.update.microsoft.com/ScopedViewInline.aspx?updateid='+$row.Id); Models=@($detail.Models); Checked=$checked }
+    Url=('https://www.catalog.update.microsoft.com/ScopedViewInline.aspx?updateid='+$row.Id); Models=@($detail.Models); Checked=$checked
+    Complete=$complete; Total=$search.Total; ArchConfirmed=($archOk -eq $true); OsConfirmed=($osOk -eq $true); Architecture=$detail.Architecture; Products=$detail.Products; NotApplicable=$notApplicable }
   }
-  if ($null -ne $compatHit) { return [pscustomobject]@{ Status='CompatibleOnly'; Key=$key; Version=$compatHit.Version.ToString(); Title=$compatHit.Title; Checked=$checked } }
-  return [pscustomobject]@{ Status='Unverified'; Key=$key; Checked=$checked }
+  if ($null -ne $compatHit) { return [pscustomobject]@{ Status='CompatibleOnly'; Key=$key; Version=$compatHit.Version.ToString(); Title=$compatHit.Title; Checked=$checked; Complete=$complete } }
+  if ($notApplicable -gt 0 -and $complete -and $checked -lt $MaxDetails) { return [pscustomobject]@{ Status='NotFound'; Key=$key; Checked=$checked; NotApplicable=$notApplicable } }
+  return [pscustomobject]@{ Status='Unverified'; Key=$key; Checked=$checked; Complete=$complete; NotApplicable=$notApplicable }
  } catch { return [pscustomobject]@{ Status='Error'; Key=$key } }
 }
 function Update-DeviceWatchCatalogDrivers {
@@ -420,17 +493,22 @@ function Update-DeviceWatchCatalogDrivers {
    'Newer' {
     $stats.Newer++
     Set-DWProperty $item 'AvailableVersion' $r.Version
+    $checks=@('exact hardware ID: yes'; ('architecture: '+$(if ($r.ArchConfirmed) {'yes ('+$r.Architecture+')'} else {'not stated'})); ('Windows version: '+$(if ($r.OsConfirmed) {'yes'} else {'not confirmed'})); ('all catalog results read: '+$(if ($r.Complete) {'yes'} else {'no (of '+$r.Total+'); a later version may exist'})))
     if (-not $hasOffer) {
-     Set-DWProperty $item 'Status' 'Available'; Set-DWProperty $item 'StatusLabel' 'Newer driver in Microsoft Update Catalog'
+     # Windows Update chooses drivers by ranking, PC-specific targeting and signatures as well as hardware ID,
+     # so a catalog package it has not offered is a possible update, never a verified one.
+     Set-DWProperty $item 'Status' 'Review'; Set-DWProperty $item 'StatusLabel' ('Possible update: '+$r.Version+' in Microsoft catalog')
      Set-DWProperty $item 'SourceName' 'Microsoft Update Catalog'; Set-DWProperty $item 'SourceUrl' $r.Url; Set-DWProperty $item 'ActionTarget' $r.Url; Set-DWProperty $item 'ActionLabel' 'Open catalog entry'
     }
-    Set-DWProperty $item 'MatchDetails' (('Microsoft Update Catalog lists '+$r.Title+' (version '+$r.Version+', '+$r.Date+') for this exact hardware ID. Windows Update has not offered it to this PC, so confirm it is right for your system before installing. '+$details).Trim())
+    Set-DWProperty $item 'MatchDetails' (('Microsoft Update Catalog lists '+$r.Title+' (version '+$r.Version+', '+$r.Date+'). Checks: '+($checks -join '; ')+'. Windows Update has not offered it to this PC; the PC or device maker may target a different package, so confirm it is right for your system before installing. '+$details).Trim())
    }
+   'Incomplete' { $stats.Unverified++; Set-DWProperty $item 'AvailableVersion' 'Not verified'; if (-not $hasOffer) { Set-DWProperty $item 'StatusLabel' 'Catalog check incomplete' }
+    Set-DWProperty $item 'MatchDetails' (($details+' The Microsoft Update Catalog has '+$r.Total+' results for this device family; DeviceWatch could not read them all, so it cannot say whether a newer driver than '+$r.Version+' exists.').Trim()) }
    'Current' { $stats.Current++; Set-DWProperty $item 'AvailableVersion' $r.Version; if (-not $hasOffer) { Set-DWProperty $item 'Status' 'Current'; Set-DWProperty $item 'StatusLabel' 'Matches newest catalog driver' }
     Set-DWProperty $item 'MatchDetails' (('The installed version matches the newest Microsoft Update Catalog driver for this exact hardware ID ('+$r.Version+'). The manufacturer may publish other releases. '+$details).Trim()) }
    'InstalledNewer' { $stats.Current++; Set-DWProperty $item 'AvailableVersion' $r.Version; if (-not $hasOffer) { Set-DWProperty $item 'Status' 'Current'; Set-DWProperty $item 'StatusLabel' 'Newer than catalog driver' }
     Set-DWProperty $item 'MatchDetails' (('The installed version is newer than the newest Microsoft Update Catalog driver for this exact hardware ID ('+$r.Version+'), probably from the manufacturer. '+$details).Trim()) }
-   'NotFound' { $stats.NotFound++; Set-DWProperty $item 'MatchDetails' (($details+' No driver for this device was found in the Microsoft Update Catalog.').Trim()) }
+   'NotFound' { $stats.NotFound++; Set-DWProperty $item 'MatchDetails' (($details+' No driver for this device, Windows version and architecture was found in the Microsoft Update Catalog.').Trim()) }
    'CompatibleOnly' { $stats.Unverified++; Set-DWProperty $item 'MatchDetails' (($details+' The Microsoft Update Catalog has a generic driver ('+$r.Version+') that matches only a compatible ID; not treated as an update for this exact device.').Trim()) }
    'Error' { $stats.Errors++ }
    default { $stats.Unverified++ }
@@ -475,7 +553,13 @@ function Compare-DWSamsungFirmware {
  if ($i.Length -eq $l.Length -and $i.Substring(1) -eq $l.Substring(1) -and [char]::IsDigit($i[0]) -and [char]::IsDigit($l[0])) {
   if ([int][string]$i[0] -lt [int][string]$l[0]) { return 'Newer' } else { return 'InstalledNewer' }
  }
- if ($i.Length -lt $l.Length -and $i.Length -ge 4) { return (Compare-DWSamsungFirmware $i $l.Substring(0,$i.Length)) }
+ if ($i.Length -lt $l.Length -and $i.Length -ge 4) {
+  # Windows showed only part of the revision. An older release digit is still provably older,
+  # but a matching prefix does not prove the hidden part matches.
+  $partial=Compare-DWSamsungFirmware $i $l.Substring(0,$i.Length)
+  if ($partial -eq 'Current') { return 'ProbablyCurrent' }
+  return $partial
+ }
  return 'Unknown'
 }
 function Update-DeviceWatchSamsungFirmware {
@@ -500,6 +584,8 @@ function Update-DeviceWatchSamsungFirmware {
     Set-DWProperty $row 'MatchDetails' ('Installed firmware '+$installed+' matches the latest firmware Samsung lists for the '+$series+' ('+$latest+').') }
    'Newer' { Set-DWProperty $row 'Status' 'Available'; Set-DWProperty $row 'StatusLabel' ('Newer Samsung firmware: '+$latest)
     Set-DWProperty $row 'MatchDetails' ('Samsung lists firmware '+$latest+' for the '+$series+'; this drive reports '+$installed+'. Update with Samsung Magician; back up first.') }
+   'ProbablyCurrent' { Set-DWProperty $row 'Status' 'Review'; Set-DWProperty $row 'StatusLabel' 'Probably current (version shortened by Windows)'
+    Set-DWProperty $row 'MatchDetails' ('Samsung lists '+$latest+'. Windows reports only "'+$installed+'", which matches its start; confirm the full version in Samsung Magician.') }
    'InstalledNewer' { Set-DWProperty $row 'Status' 'Review'; Set-DWProperty $row 'StatusLabel' 'Newer than Samsung''s listed firmware'
     Set-DWProperty $row 'MatchDetails' ('This drive reports '+$installed+', newer than the '+$latest+' Samsung lists for the '+$series+'. Samsung Magician shows the authoritative status.') }
    default { Set-DWProperty $row 'Status' 'Review'; Set-DWProperty $row 'StatusLabel' 'Compare with Samsung Magician'
@@ -521,7 +607,12 @@ function Get-DWAsusBiosReleases {
   foreach ($f in @(Get-DWProperty $group 'Files')) {
    $v=[string](Get-DWProperty $f 'Version')
    if (-not [regex]::IsMatch($v.Trim(),'^[0-9]{1,6}$')) { continue }
-   $out.Add([pscustomobject]@{ Version=[int]$v.Trim(); Date=[string](Get-DWProperty $f 'ReleaseDate'); Notes=(Get-DWText ([string](Get-DWProperty $f 'Description') -replace '<br\s*/?>',' ' -replace '<[^>]+>','') 1500) })
+   # ASUS also publishes beta BIOS with ordinary numbers: require the release flag and no beta wording.
+   $rel=Get-DWProperty $f 'IsRelease'; if ($null -ne $rel -and [string]$rel -ne '1') { continue }
+   if ([regex]::IsMatch(([string](Get-DWProperty $f 'Title'))+' '+([string](Get-DWProperty $f 'Description')),'(?i)\bbeta\b')) { continue }
+   $dl=Get-DWProperty $f 'DownloadUrl'; $dlText=if ($null -eq $dl) { '' } elseif ($dl -is [string]) { $dl } else { [string](Get-DWProperty $dl 'Global') }
+   $ident=([string](Get-DWProperty $f 'Id'))+' '+([string](Get-DWProperty $f 'Title'))+' '+$dlText
+   $out.Add([pscustomobject]@{ Ident=($ident -replace '[^A-Za-z0-9]','').ToUpperInvariant(); Version=[int]$v.Trim(); Date=[string](Get-DWProperty $f 'ReleaseDate'); Notes=(Get-DWText ([string](Get-DWProperty $f 'Description') -replace '<br\s*/?>',' ' -replace '<[^>]+>','') 1500) })
   }
  }
  # Plain pipeline output; callers wrap with @() (a leading comma would nest the array one level deeper).
@@ -537,7 +628,9 @@ function Update-DeviceWatchAsusBios {
  if ($null -ne $ProgressState) { $ProgressState['Phase']='Checking ASUS BIOS releases...' }
  try { $releases=@(Get-DWAsusBiosReleases (Invoke-DWCatalogGet ('https://www.asus.com/support/api/product.asmx/GetPDBIOS?website=global&model='+[Uri]::EscapeDataString($BoardProduct.Trim())) $TimeoutSec)) }
  catch { $notices.Add('The ASUS BIOS list could not be read.'); return [pscustomobject]@{ Items=@($Items); Notices=@($notices.ToArray()) } }
- if ($releases.Count -eq 0) { Set-DWProperty $row 'MatchDetails' ('ASUS did not return BIOS releases for "'+$BoardProduct+'". Check the ASUS support site for this board.'); return [pscustomobject]@{ Items=@($Items); Notices=@() } }
+ $boardKey=($BoardProduct -replace '[^A-Za-z0-9]','').ToUpperInvariant()
+ $releases=@($releases | Where-Object { $_.Ident.Contains($boardKey) })
+ if ($releases.Count -eq 0) { Set-DWProperty $row 'MatchDetails' ('ASUS did not return released (non-beta) BIOS files that name the "'+$BoardProduct+'". Check the ASUS support site for this board.'); return [pscustomobject]@{ Items=@($Items); Notices=@() } }
  $latest=$releases[0]; $installedText=([string](Get-DWProperty $row 'InstalledVersion')).Trim()
  Set-DWProperty $row 'AvailableVersion' ([string]$latest.Version); Set-DWProperty $row 'SourceName' ('ASUS BIOS list for '+$BoardProduct)
  Set-DWProperty $row 'CheckedAt' ([DateTimeOffset]::Now.ToString('o'))
