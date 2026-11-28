@@ -629,18 +629,31 @@ function Update-DWDeviceNames {
     # One row per physical device for parts that only use Windows' own drivers.
     $nullContainer='{00000000-0000-0000-ffff-ffffffffffff}'
     $byContainer=@{}
-    foreach ($item in $cand) { $c=([string]$item.TmpContainer).ToLowerInvariant(); if ($c -and $c -ne $nullContainer) { if (-not $byContainer.ContainsKey($c)) { $byContainer[$c]=New-Object 'System.Collections.Generic.List[object]' }; $byContainer[$c].Add($item) } }
-    foreach ($group in $byContainer.Values) {
+    foreach ($item in $cand) {
+        $c=([string]$item.TmpContainer).ToLowerInvariant()
+        if (-not $c -or $c -eq $nullContainer) { continue }
+        if (-not $byContainer.ContainsKey($c)) { $byContainer[$c]=New-Object System.Collections.ArrayList }
+        [void]$byContainer[$c].Add($item)
+    }
+    foreach ($key in @($byContainer.Keys)) {
+        $group=$byContainer[$key]
         if ($group.Count -lt 2) { continue }
-        $lead=@($group | Where-Object { [string]$_.Name -notmatch $script:DWGenericName } | Sort-Object @{Expression={ if ([string]$_.TmpInstanceId -match '^USB\\') { 0 } else { 1 } }} | Select-Object -First 1)
-        $lead=if ($lead.Count) { $lead[0] } else { $group[0] }
-        $parts=New-Object 'System.Collections.Generic.List[string]'
-        foreach ($part in @($group)) {
-            if ([object]::ReferenceEquals($part,$lead)) { continue }
+        # Lead row: a specifically named part, preferring the USB device itself over its interfaces.
+        $leadIndex=-1
+        for ($i=0; $i -lt $group.Count; $i++) {
+            if ([string]$group[$i].Name -match $script:DWGenericName) { continue }
+            if ($leadIndex -lt 0 -or ([string]$group[$i].TmpInstanceId -match '^USB\\' -and [string]$group[$leadIndex].TmpInstanceId -notmatch '^USB\\')) { $leadIndex=$i }
+        }
+        if ($leadIndex -lt 0) { $leadIndex=0 }
+        $lead=$group[$leadIndex]
+        $parts=New-Object System.Collections.ArrayList
+        for ($i=0; $i -lt $group.Count; $i++) {
+            if ($i -eq $leadIndex) { continue }
+            $part=$group[$i]
             if ([string]$part.Provider -match '^(Microsoft|Microsoft Corporation|Microsoft Windows)$' -and [string]$part.Kind -eq 'driver') {
                 $lead.PrivateHardwareIds=@(@($lead.PrivateHardwareIds)+@($part.PrivateHardwareIds) | Sort-Object -Unique)
                 $lead.PrivateCompatibleIds=@(@($lead.PrivateCompatibleIds)+@($part.PrivateCompatibleIds) | Sort-Object -Unique)
-                $parts.Add([string]$part.Name); [void]$Items.Remove($part)
+                [void]$parts.Add([string]$part.Name); [void]$Items.Remove($part)
             } elseif ([string]$part.Name -match $script:DWGenericName) { $part.Name=[string]$lead.Name+': '+[string]$part.Name }
         }
         if ($parts.Count) { $lead.Description=([string]$lead.Description+' Includes '+$parts.Count+' more Windows entr'+$(if ($parts.Count -eq 1) {'y'} else {'ies'})+' for the same physical device: '+((@($parts) | Select-Object -Unique) -join ', ')+'.').Trim() }
