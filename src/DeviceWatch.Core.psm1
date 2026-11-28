@@ -104,7 +104,8 @@ function Get-DeviceWatchScan {
     if (Test-DWScanStop $ProgressState) {
         if ($ProgressState.DeadlineExceeded) { $notices.Add('Scan time budget exceeded; results may be incomplete.'); $windowsStatus='Scan time budget exceeded' }
     }
-    $items = @(Add-DeviceWatchSupportLinks -Items @($hardware + $utilities) -SystemModel ([string]$inventory.SystemModel))
+    $boardModel = if ($inventory.PSObject.Properties['BoardModel']) { [string]$inventory.BoardModel } else { '' }
+    $items = @(Add-DeviceWatchSupportLinks -Items @($hardware + $utilities) -SystemModel ([string]$inventory.SystemModel) -BoardModel $boardModel)
     $ProgressState.Percent = 100
     $ProgressState.Phase = if ($ProgressState.DeadlineExceeded) {'Scan time budget exceeded'} elseif ($ProgressState.CancelRequested) {'Scan cancelled'} else {'Scan complete'}
     [pscustomobject]@{

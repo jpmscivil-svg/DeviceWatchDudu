@@ -61,21 +61,23 @@ function Get-DeviceWatchInventory {
     $notices=New-Object 'System.Collections.Generic.List[string]'
     $model='Windows PC';$now=[datetime]::UtcNow.ToString('o')
     $diskIndex=0
-    if (Test-DWCancelled $ProgressState) { return [pscustomobject]@{Items=@();Notices=@('Inventory cancelled.');SystemModel=$model} }
+    if (Test-DWCancelled $ProgressState) { return [pscustomobject]@{Items=@();Notices=@('Inventory cancelled.');SystemModel=$model;BoardModel=''} }
     try {
         $system=Get-CimInstance -ClassName Win32_ComputerSystem -Property Manufacturer,Model -OperationTimeoutSec (Get-DWRemainingSeconds $ProgressState 15) -ErrorAction Stop
         $parts=@(@([string]$system.Manufacturer,[string]$system.Model) | Where-Object { ![string]::IsNullOrWhiteSpace($_) })
         if ($parts.Count -gt 0) { $model=($parts -join ' ').Trim() }
     } catch { $notices.Add('The computer manufacturer and model could not be read.') }
-    if ($model -match '^(Windows PC|System manufacturer|To Be Filled By O\.E\.M\.|Default string|System Product Name|Unknown)(\s|$)') {
-        if (-not (Test-DWCancelled $ProgressState)) {
-            try {
-                $board=Get-CimInstance -ClassName Win32_BaseBoard -Property Manufacturer,Product -OperationTimeoutSec (Get-DWRemainingSeconds $ProgressState 15) -ErrorAction Stop
-                $boardModel=([string]$board.Manufacturer+' '+[string]$board.Product).Trim()
-                if ($boardModel -and $boardModel -notmatch '^(Default string|To Be Filled By O\.E\.M\.|Unknown)(\s|$)') { $model=$boardModel }
-            } catch {}
-        }
+    # Always read the motherboard: PC builders (e.g. boutique system integrators) put their own
+    # name and the chipset brand in the system model, while BIOS updates come from the board maker.
+    $boardModel=''
+    if (-not (Test-DWCancelled $ProgressState)) {
+        try {
+            $board=Get-CimInstance -ClassName Win32_BaseBoard -Property Manufacturer,Product -OperationTimeoutSec (Get-DWRemainingSeconds $ProgressState 15) -ErrorAction Stop
+            $candidateBoard=([string]$board.Manufacturer+' '+[string]$board.Product).Trim()
+            if ($candidateBoard -and $candidateBoard -notmatch '^(Default string|To Be Filled By O\.E\.M\.|Unknown|Base Board)(\s|$)') { $boardModel=$candidateBoard }
+        } catch {}
     }
+    if ($boardModel -and $model -match '^(Windows PC|System manufacturer|To Be Filled By O\.E\.M\.|Default string|System Product Name|Unknown)(\s|$)') { $model=$boardModel }
     $driverByDevice=@{}
     try {
         if (Test-DWCancelled $ProgressState) { throw 'Inventory cancelled' }
@@ -174,7 +176,7 @@ function Get-DeviceWatchInventory {
         if ($grouped.ContainsKey($key)) { $existing=$grouped[$key];$existing.PrivateHardwareIds=@(@($existing.PrivateHardwareIds)+@($item.PrivateHardwareIds) | Sort-Object -Unique);$existing.PrivateCompatibleIds=@(@($existing.PrivateCompatibleIds)+@($item.PrivateCompatibleIds) | Sort-Object -Unique) }
         else { $grouped[$key]=$item }
     }
-    return [pscustomobject]@{Items=@($grouped.Values | Sort-Object Kind,Name,InstalledVersion);Notices=@($notices.ToArray());SystemModel=$model}
+    return [pscustomobject]@{Items=@($grouped.Values | Sort-Object Kind,Name,InstalledVersion);Notices=@($notices.ToArray());SystemModel=$model;BoardModel=$boardModel}
 }
 function Set-DWProgress {
     param([hashtable]$State,[string]$Message,[int]$Percent=0)

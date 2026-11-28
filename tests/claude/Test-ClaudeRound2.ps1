@@ -282,6 +282,23 @@ Invoke-ClaudeCase 'C-R03' 'Design' 'OEM SSD inside a branded PC also points to t
     $o = @(Add-DeviceWatchSupportLinks -Items @($i) -SystemModel 'Dell Inc. Synthetic 7000')[0]
     @{ Pass = ($o.SourceName -eq 'Dell' -or [string]$o.MatchDetails -match 'Dell'); Detail = 'source=' + $o.SourceName }
 }
+$hasBoard = (Get-Command Add-DeviceWatchSupportLinks).Parameters.ContainsKey('BoardModel')
+Invoke-ClaudeCase 'C-R04' 'Regression' 'System builder model naming the chipset (PCSpecialist Intel Z790) does not route BIOS to Intel' {
+    $f = New-CRow 'System Firmware' 'firmware'; $f.Provider = 'Microsoft'
+    $b = New-CRow 'System BIOS / UEFI' 'firmware'; $b.Provider = 'American Megatrends Inc.'
+    $o = @(Add-DeviceWatchSupportLinks -Items @($f, $b) -SystemModel 'PCSpecialist Intel Z790 Workstation')
+    @{ Pass = ($o[0].SourceName -ne 'Intel' -and $o[1].SourceName -ne 'Intel'); Detail = 'sources=' + $o[0].SourceName + '/' + $o[1].SourceName }
+}
+Invoke-ClaudeCase 'C-R05' 'Regression' 'BIOS routes to the motherboard maker when known' {
+    $f = New-CRow 'System Firmware' 'firmware'; $f.Provider = 'Microsoft'
+    $o = @(Add-DeviceWatchSupportLinks -Items @($f) -SystemModel 'PCSpecialist Intel Z790 Workstation' -BoardModel 'ASUSTeK COMPUTER INC. Synthetic Z790 Board')
+    @{ Pass = ($o[0].SourceName -eq 'ASUS'); Detail = 'source=' + $o[0].SourceName }
+} $hasBoard
+Invoke-ClaudeCase 'C-R06' 'Regression' 'Intel-built system (text starts with Intel) still routes to Intel' {
+    $f = New-CRow 'System Firmware' 'firmware'; $f.Provider = 'Microsoft'
+    $o = @(Add-DeviceWatchSupportLinks -Items @($f) -SystemModel 'Intel(R) Client Systems Synthetic NUC')
+    @{ Pass = ($o[0].SourceName -eq 'Intel'); Detail = 'source=' + $o[0].SourceName }
+}
 Invoke-ClaudeCase 'C-U01' 'Regression' 'Allow-list rejects homograph, credential, port, query, fragment and lookalike hosts' {
     $bad = @(('https://g' + [char]0x0456 + 'thub.com/x'), 'https://github.com.evil.example/x', 'https://evil.example/github.com', 'https://a@github.com/x', 'https://github.com:8443/x', 'https://github.com/x?id=1', 'https://github.com/x#f', 'http://github.com/x', 'ms-settings:windowsupdate-history', 'file:///C:/x.exe', 'https://github.com\@evil.example/', ' https://github.com/x')
     $allowed = @($bad | Where-Object { Test-DeviceWatchActionTarget $_ })

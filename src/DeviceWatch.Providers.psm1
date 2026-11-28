@@ -253,7 +253,7 @@ function Update-DeviceWatchUtilities {
 }
 function Add-DeviceWatchSupportLinks {
  [CmdletBinding()]
- param([AllowEmptyCollection()][object[]]$Items=@(),[AllowNull()][object]$SystemModel)
+ param([AllowEmptyCollection()][object[]]$Items=@(),[AllowNull()][object]$SystemModel,[AllowNull()][string]$BoardModel)
  $systemText=''
  if ($SystemModel -is [string]) { $systemText=$SystemModel }
  elseif ($null -ne $SystemModel) { $systemText=([string](Get-DWProperty $SystemModel 'Manufacturer'))+' '+([string](Get-DWProperty $SystemModel 'Model')) }
@@ -270,12 +270,20 @@ function Add-DeviceWatchSupportLinks {
    Set-DWProperty $item 'SourceUrl' $profile.Url; Set-DWProperty $item 'SourceName' $profile.Provider
    continue
   }
-  $candidates=@($provider+' '+$name)
-  # Prefer the PC maker for system BIOS; never let it override a known SSD/peripheral maker.
-  if ($name -match '^System (?:BIOS|Firmware)' -and $systemText) { $candidates=@($systemText)+$candidates }
+  # System BIOS/firmware: prefer the motherboard maker, then the PC maker. Chip brands (Intel, AMD,
+  # NVIDIA, Realtek) inside a model name describe the chipset, not who publishes the BIOS, so they
+  # are only accepted when the board/system text starts with that brand (e.g. an Intel NUC).
+  $systemCandidates=@()
+  if ($name -match '^System (?:BIOS|Firmware)') {
+   if (-not [string]::IsNullOrWhiteSpace($BoardModel)) { $systemCandidates+=$BoardModel }
+   if ($systemText) { $systemCandidates+=$systemText }
+  }
+  $candidates=@($systemCandidates)+@($provider+' '+$name)
   $resolved=$false
   foreach ($text in $candidates) {
+   $isSystemCandidate=($systemCandidates -contains $text)
    foreach ($support in $script:Support) {
+    if ($isSystemCandidate -and $support.Name -in @('Intel','AMD','NVIDIA','Realtek') -and $text -notmatch ('^\s*'+[regex]::Escape($support.Name))) { continue }
     $storageRow=([string](Get-DWProperty $item 'Kind') -eq 'firmware' -and
         ([string](Get-DWProperty $item 'Method') -eq 'Windows disk firmware inventory' -or $provider -eq 'Storage manufacturer'))
     $modelMatch=$false

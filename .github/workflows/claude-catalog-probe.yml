@@ -1,0 +1,18 @@
+# CLAUDE-AUTHORED: probe Microsoft Update Catalog page structure (generic hardware IDs only).
+name: Claude catalog probe
+on:
+  workflow_dispatch:
+  push:
+    branches: ['claude/**']
+    paths: ['tests/claude/Probe-ClaudeCatalog.ps1', '.github/workflows/claude-catalog-probe.yml']
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4   # TODO: pin to a full commit SHA
+      - name: Probe catalog
+        shell: powershell
+        run: .\tests\claude\Probe-ClaudeCatalog.ps1
