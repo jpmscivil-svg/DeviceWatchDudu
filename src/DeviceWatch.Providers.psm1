@@ -866,7 +866,7 @@ function Set-DeviceWatchEvidence {
   $derived=switch ($status) { 'Available' { 'Confirmed' } 'Current' { 'Current' } default { 'Unchecked' } }
   Set-DWProperty $item 'Evidence' $derived
  }
- return ,@($Items)
+ # Updates the rows in place and returns nothing (returning the array invites @() nesting at call sites).
 }
 # ---------------------------------------------------------------------------------------------
 # Verified downloads: official manufacturer URLs only, saved to Downloads\DeviceWatch, then

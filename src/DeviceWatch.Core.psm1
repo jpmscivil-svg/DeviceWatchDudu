@@ -127,7 +127,7 @@ function Get-DeviceWatchScan {
     }
     $boardModel = if ($inventory.PSObject.Properties['BoardModel']) { [string]$inventory.BoardModel } else { '' }
     $items = @(Add-DeviceWatchSupportLinks -Items @($hardware + $utilities) -SystemModel ([string]$inventory.SystemModel) -BoardModel $boardModel)
-    $items = @(Set-DeviceWatchEvidence $items)
+    Set-DeviceWatchEvidence $items
     $ProgressState.Percent = 100
     $ProgressState.Phase = if ($ProgressState.DeadlineExceeded) {'Scan time budget exceeded'} elseif ($ProgressState.CancelRequested) {'Scan cancelled'} else {'Scan complete'}
     [pscustomobject]@{
@@ -233,7 +233,7 @@ function Invoke-DeviceWatchItemCheck {
         $copy | Add-Member -NotePropertyName CheckedAt -NotePropertyValue ([DateTimeOffset]::Now.ToString('o')) -Force
         if ($ProgressState.CancelRequested) { return [pscustomobject]@{ Item=$Item; Notices=@('Check cancelled; the previous result was kept.'); Checked=$false } }
         if ($ProgressState.DeadlineExceeded) { $notices.Add('The online check reached its time limit; results may be incomplete.') }
-        [void](Set-DeviceWatchEvidence @($copy))
+        Set-DeviceWatchEvidence @($copy)
         $ProgressState.Percent=100; $ProgressState.Phase='Online check complete.'
         return [pscustomobject]@{ Item=$copy; Notices=@($notices.ToArray() | Select-Object -Unique); Checked=$true }
     } finally { Set-DeviceWatchOnlineRefresh $false }
@@ -267,7 +267,7 @@ function Get-DeviceWatchDemoResult {
             Category=$(switch ($d[1]) { 'firmware' { 'Storage firmware' } 'utility' { 'Hardware utilities' } default { 'Graphics' } })
         }
     }
-    $items = @(Set-DeviceWatchEvidence $items)
+    Set-DeviceWatchEvidence $items
     [pscustomobject]@{
         Items=$items; Notices=@('Demo mode: synthetic examples. No hardware scan or network request was made.')
         Specs=@([pscustomobject]@{Label='Computer';Value='Example PC'},[pscustomobject]@{Label='Processor';Value='Example 8-core processor'},[pscustomobject]@{Label='Memory';Value='32 GB'})
