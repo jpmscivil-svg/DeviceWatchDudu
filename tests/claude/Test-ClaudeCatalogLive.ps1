@@ -40,13 +40,22 @@ try {
 $asusRel = & $prov { Get-DWAsusBiosReleases (Invoke-DWCatalogGet ('https://www.asus.com/support/api/product.asmx/GetPDBIOS?website=global&model=' + [Uri]::EscapeDataString('ProArt Z790-CREATOR WIFI')) 30) }
 Write-Output ('LIVE ASUS releases parsed: ' + @($asusRel).Count + '; newest=' + @($asusRel)[0].Version + ' (' + @($asusRel)[0].Date + ')')
 if (@($asusRel).Count -lt 1) { Write-Output 'LIVE FAIL: ASUS BIOS list not parsed'; $fail++ }
-# Probe (informational): candidate manufacturer support pages.
-foreach ($u in @('https://www.asus.com/supportonly/ProArt%20Z790-CREATOR%20WIFI/HelpDesk_BIOS/', 'https://www.asus.com/supportonly/proart-z790-creator-wifi/helpdesk_bios/', 'https://www.asus.com/motherboards-components/motherboards/proart/proart-z790-creator-wifi/helpdesk_bios/', 'https://www.asus.com/support/api/product.asmx/GetPDSupportUrl?website=global&model=ProArt%20Z790-CREATOR%20WIFI', 'https://www.asus.com/support/api/product.asmx/GetPDLevel?website=global&model=ProArt%20Z790-CREATOR%20WIFI',
-    'https://semiconductor.samsung.com/consumer-storage/internal-ssd/990-pro/', 'https://semiconductor.samsung.com/consumer-storage/internal-ssd/990pro/', 'https://semiconductor.samsung.com/consumer-storage/internal-ssd/870-evo/', 'https://semiconductor.samsung.com/consumer-storage/internal-ssd/960-pro/', 'https://semiconductor.samsung.com/consumer-storage/internal-ssd/990-evo-plus/')) {
-    try { $r = Invoke-WebRequest -UseBasicParsing -TimeoutSec 30 -Uri $u -MaximumRedirection 5 -Headers @{ 'User-Agent' = 'DeviceWatch' }
-        $t = [regex]::Match($r.Content, '(?is)<title>(.*?)</title>').Groups[1].Value -replace '\s+', ' '
-        $final = try { $r.BaseResponse.ResponseUri.AbsoluteUri } catch { '?' }
-        Write-Output ('PROBE LINK ' + $r.StatusCode + ' len=' + $r.Content.Length + ' final=' + $final + ' title=' + $t.Trim() + ' z790=' + ($r.Content -match '(?i)Z790-CREATOR') + ' 990=' + ($r.Content -match '(?i)990 PRO') + ' head=' + (($r.Content.Substring(0, [Math]::Min(160, $r.Content.Length))) -replace '\s+', ' ') + ' <= ' + $u)
-    } catch { Write-Output ('PROBE LINK error ' + $_.Exception.Message + ' <= ' + $u) }
-}
+# Probe (informational): how firmware capsules are indexed.
+try {
+    foreach ($q in @('Intel Corporation - Firmware', 'Firmware UEFI')) {
+        $s = & $prov { param($k) Get-DWCatalogSearch $k 30 1 $null } $q
+        Write-Output ('PROBE FW search "' + $q + '" total=' + $s.Total + ' rows=' + @($s.Rows).Count + ' first=' + (@($s.Rows) | Select-Object -First 3 | ForEach-Object { $_.Title + ' [' + $_.Classification + '|' + $_.Products + ']' }) -join ' ; ')
+    }
+    $html = & $prov { Invoke-DWCatalogGet ('https://www.catalog.update.microsoft.com/Search.aspx?q=' + [Uri]::EscapeDataString('Intel Corporation - Firmware')) 30 }
+    $gid = [regex]::Match($html, '<tr id="([0-9a-f-]{36})_R\d+"').Groups[1].Value
+    $dh = & $prov { param($g) Invoke-DWCatalogGet ('https://www.catalog.update.microsoft.com/ScopedViewInline.aspx?updateid=' + $g) 30 } $gid
+    $d = & $prov { param($x) Get-DWCatalogDetail $x } $dh
+    $uefi = @($d.HardwareIds | Where-Object { $_ -like 'uefi*' })
+    Write-Output ('PROBE FW detail ids=' + ($uefi -join ',') + ' class=' + [regex]::Match($dh, '(?s)id="classificationDiv"[^>]*>(.*?)</div>').Groups[1].Value.Trim() + ' provider=' + (([regex]::Match($dh, '(?s)id="driverProviderDiv"[^>]*>(.*?)</div>').Groups[1].Value) -replace '<[^>]+>', ' ' -replace '\s+', ' ') + ' model=' + ($d.Models -join '|'))
+    $guid = [regex]::Match(($uefi -join ' '), '\{?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\}?').Groups[1].Value
+    foreach ($q in @($guid, ('{' + $guid + '}'), ('UEFI\RES_{' + $guid + '}'), ('RES_{' + $guid + '}'))) {
+        $s = & $prov { param($k) Get-DWCatalogSearch $k 30 1 $null } $q
+        Write-Output ('PROBE FW by "' + $q + '" total=' + $s.Total + ' rows=' + @($s.Rows).Count)
+    }
+} catch { Write-Output ('PROBE FW error ' + $_.Exception.Message) }
 if ($fail) { exit 1 } else { Write-Output 'LIVE PASS' }
