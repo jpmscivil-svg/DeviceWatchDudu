@@ -12,6 +12,14 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4   # TODO: pin to a full commit SHA
+        with:
+          fetch-depth: 0
+      - name: Isolate WUA cancel crash (current vs baseline vs direct-protocol variants)
+        shell: powershell
+        run: |
+          $b = Join-Path $env:RUNNER_TEMP 'baseline-Inventory.psm1'
+          git show 31f5ffd4db7635d675e1e05d925793436eec5609:src/DeviceWatch.Inventory.psm1 | Set-Content -LiteralPath $b -Encoding UTF8
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\claude\Test-ClaudeWuaCancelCrash.ps1 -CurrentModule (Resolve-Path .\src\DeviceWatch.Inventory.psm1).Path -BaselineModule $b
       - name: Real WUA search cases (isolated child processes)
         shell: powershell
         run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\claude\Test-ClaudeWuaIsolated.ps1 -RepoRoot .
