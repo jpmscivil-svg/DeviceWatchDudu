@@ -322,29 +322,47 @@ function Merge-DeviceWatchUpdates {
         }
         [pscustomobject]@{ Offer=$offer; Ids=$ids; IsFirmware=$isFirmware }
     })
+    # Index exact identifiers by offer kind. OrdinalIgnoreCase matches the public
+    # hardware comparison; HashSet prevents repeated IDs duplicating an offer.
+    $offerIndexById=[System.Collections.Generic.Dictionary[string,object]]::new([StringComparer]::OrdinalIgnoreCase)
+    for ($i=0;$i -lt $classifiedOffers.Count;$i++) {
+        $entry=$classifiedOffers[$i]
+        $kind=if ($entry.IsFirmware) {'firmware'} else {'driver'}
+        foreach ($id in $entry.Ids) {
+            if ([string]::IsNullOrWhiteSpace([string]$id)) { continue }
+            $key=$kind+'|'+([string]$id).Trim()
+            if (-not $offerIndexById.ContainsKey($key)) { $offerIndexById[$key]=[System.Collections.Generic.HashSet[int]]::new() }
+            [void]$offerIndexById[$key].Add($i)
+        }
+    }
     $checkedAt=Get-DWValue $ScanResult 'CheckedAt'
     foreach ($item in $Items) {
         $values=@{}
         foreach ($field in @('Id','Name','Kind','InstalledVersion','AvailableVersion','Status','StatusLabel','Provider','Description','MatchDetails','Cost','SourceName','SourceUrl','ActionLabel','ActionTarget','ReleaseNotes','Method','CheckedAt','WindowsUpdateTitle','PrivateHardwareIds','PrivateCompatibleIds')) {
             $value=Get-DWValue $item $field;if ($null -ne $value) { $values[$field]=$value }
         }
-        $copy=New-DWItem $values;$matchedOffers=New-Object 'System.Collections.Generic.List[object]';$compatibleOnly=$false
-        for ($offerIndex=0;$offerIndex -lt $offers.Count;$offerIndex++) {
-            $entry=$classifiedOffers[$offerIndex];$offer=$entry.Offer;$offerIds=$entry.Ids
-            $offerIsFirmware=$entry.IsFirmware
-            if (($copy.Kind -eq 'firmware') -ne $offerIsFirmware) { continue }
-            foreach ($hardwareId in $offerIds) {
-                if (Test-DeviceWatchHardwareMatch -HardwareIds @($copy.PrivateHardwareIds) -CandidateHardwareId ([string]$hardwareId)) {
-                    $matchedOffers.Add($offer);[void]$matchedUpdateIds.Add($offerIndex);break
-                }
+        $copy=New-DWItem $values
+        $matchedOffers=New-Object 'System.Collections.Generic.List[object]'
+        $hardwareMatches=[System.Collections.Generic.HashSet[int]]::new()
+        $allMatches=[System.Collections.Generic.HashSet[int]]::new()
+        $kind=if ($copy.Kind -eq 'firmware') {'firmware'} else {'driver'}
+        foreach ($id in @($copy.PrivateHardwareIds)) {
+            if ([string]::IsNullOrWhiteSpace([string]$id)) { continue }
+            $key=$kind+'|'+([string]$id).Trim()
+            if ($offerIndexById.ContainsKey($key)) {
+                $hardwareMatches.UnionWith($offerIndexById[$key])
+                $allMatches.UnionWith($offerIndexById[$key])
             }
-            if (-not $matchedUpdateIds.Contains($offerIndex) -or -not $matchedOffers.Contains($offer)) {
-                foreach ($hardwareId in $offerIds) {
-                    if (Test-DeviceWatchHardwareMatch -HardwareIds @($copy.PrivateCompatibleIds) -CandidateHardwareId ([string]$hardwareId)) {
-                        $matchedOffers.Add($offer);[void]$matchedUpdateIds.Add($offerIndex);$compatibleOnly=$true;break
-                    }
-                }
-            }
+        }
+        foreach ($id in @($copy.PrivateCompatibleIds)) {
+            if ([string]::IsNullOrWhiteSpace([string]$id)) { continue }
+            $key=$kind+'|'+([string]$id).Trim()
+            if ($offerIndexById.ContainsKey($key)) { $allMatches.UnionWith($offerIndexById[$key]) }
+        }
+        $compatibleOnly=($allMatches.Count -gt $hardwareMatches.Count)
+        foreach ($offerIndex in @($allMatches | Sort-Object)) {
+            $matchedOffers.Add($classifiedOffers[$offerIndex].Offer)
+            [void]$matchedUpdateIds.Add($offerIndex)
         }
         if ($matchedOffers.Count -gt 0) {
             $copy.Status='Available';$copy.StatusLabel='Windows offer available';$copy.AvailableVersion='Not supplied by Windows'
