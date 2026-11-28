@@ -532,7 +532,7 @@ $controls.AddPortable.Add_Click({
 $controls.ShowNotices.Add_Click({
     $notes = @($script:dw.Notices)
     if ($notes.Count -eq 0) {
-        $notes = @('DeviceWatch reads local hardware and utility versions. Online scans use the configured Windows update service and supported publishers. It never downloads or installs updates. Firmware support links are not proof of an available compatible release.')
+        $notes = @('DeviceWatch reads local hardware and utility versions. Online scans use the configured Windows update service and supported publishers. It never installs updates; files are downloaded only when you choose Download and verify. Each result shows its evidence: confirmed, possible, current, not checked or could not be established.')
     }
     Show-DWMessage ($notes -join ([Environment]::NewLine + [Environment]::NewLine)) 'Scan notes'
 })

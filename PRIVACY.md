@@ -18,9 +18,22 @@ A scan asks the configured Windows update service for applicable offers through 
 
 When online checks are enabled, DeviceWatch also looks up third-party drivers in the public Microsoft Update Catalog website. Each lookup sends only a device's vendor/device identifier (for example `PCI\VEN_8086&DEV_7A70`, a model identifier, not a serial number) and reads the catalog's public pages; Windows Update already shares device identifiers with Microsoft for driver matching. A newer version is reported only when the catalog's own supported-hardware list contains the device's exact hardware ID. Clear **Check online** to skip these lookups.
 
+Other online checks send only public model or component identifiers, never an inventory:
+
+- NVIDIA GPUs: the GPU product name (for example "Quadro P2200") to NVIDIA's public driver service.
+- ASUS motherboards: the board model name to ASUS's public BIOS list and the board's support page.
+- Samsung SSDs: no identifier is sent; Samsung's public firmware page is read and compared locally.
+- Unnamed UEFI firmware: the firmware resource GUID to the Microsoft Update Catalog and, if not listed there, to the public LVFS firmware database (fwupd.org).
+
+Public responses are kept in memory for up to 30 minutes so repeated checks do not repeat requests; "Refresh online data" and a per-device "Check online" fetch fresh copies. Nothing is written to disk.
+
+Downloads happen only when you choose **Download and verify**: the file comes from the manufacturer's own download server, is saved to `Downloads\DeviceWatch`, and is checked (NVIDIA's Authenticode signature, or the SHA-256 checksum ASUS publishes). A file that fails verification is deleted. DeviceWatch never runs or installs a download.
+
+The Windows Update search can optionally run in a separate PowerShell process (`-IsolatedWindowsUpdate`); results return over that process's standard output and are not written to disk.
+
 Supported utility release checks request public publisher metadata and compare versions locally. They do not upload an inventory or selected executable. Opening a permitted support/download page contacts that website through your browser. The destination receives normal connection information such as the IP address. DeviceWatch does not append serial numbers, usernames or file paths to these links.
 
-There is no AI service or API key requirement and no inventory upload to a language model or third-party driver catalogue.
+There is no AI service or API key requirement and no inventory upload to a language model or any third-party catalogue or database.
 
 ## Source and diagnostics
 

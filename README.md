@@ -10,8 +10,8 @@ Double-click `Start-DeviceWatch.cmd` on Windows 10 or Windows 11, then start a s
 
 | Area | What DeviceWatch checks |
 | --- | --- |
-| Drivers | Installed versions, applicable offers from the PC's configured Windows update service, and the newest driver for each device's exact hardware ID in the Microsoft Update Catalog. |
-| Firmware | Installed BIOS/UEFI and disk firmware versions where Windows exposes them; matching UEFI resource offers from Windows Update, unmatched offers listed separately, and official manufacturer support links. |
+| Drivers | Installed versions, applicable offers from the PC's configured Windows update service, the newest driver for each device's exact hardware ID in the Microsoft Update Catalog (reported as a *possible* update unless Windows offers it), and NVIDIA's own driver service for NVIDIA GPUs. Devices are shown by the name they report themselves, with one row per physical device. |
+| Firmware | Installed BIOS/UEFI and disk firmware versions where Windows exposes them; matching UEFI resource offers from Windows Update; ASUS motherboard BIOS releases (release channel, exact board) and Samsung SSD firmware compared online; unnamed UEFI firmware identified from the Microsoft Update Catalog or LVFS when they list its exact GUID. Verified downloads (signature or published checksum) on request; nothing is flashed or installed. |
 | Utilities | Recognised hardware utilities, including Fan Control and Libre Hardware Monitor, with supported official release checks. |
 | Portable utilities | **Add portable utility** reads a supported executable's version metadata without running it. Its path remains session-only. |
 
