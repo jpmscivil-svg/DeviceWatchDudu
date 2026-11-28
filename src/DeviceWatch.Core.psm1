@@ -4,34 +4,63 @@ Set-StrictMode -Version 2.0
 Import-Module (Join-Path $PSScriptRoot 'DeviceWatch.Inventory.psm1')
 Import-Module (Join-Path $PSScriptRoot 'DeviceWatch.Providers.psm1')
 
+# Random local key; never part of an inventory or public source.
+function Get-DWLocalIdentityKey {
+    param([string]$Path = (Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'DeviceWatch\identity.key'))
+    $key=New-Object byte[] 32; $rng=[Security.Cryptography.RandomNumberGenerator]::Create()
+    try { $rng.GetBytes($key) } finally { $rng.Dispose() }
+    try {
+        [void][IO.Directory]::CreateDirectory((Split-Path -Parent $Path))
+        if (-not [IO.File]::Exists($Path)) {
+            try {
+                $out=[IO.File]::Open($Path,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+                try { $out.Write($key,0,$key.Length) } finally { $out.Dispose() }
+            } catch [IO.IOException] { if (-not [IO.File]::Exists($Path)) { throw } }
+        }
+        $stored=[IO.File]::ReadAllBytes($Path)
+        if ($stored.Length -ne 32) { throw 'Invalid identity key.' }
+        return [pscustomobject]@{Key=$stored;Persistent=$true}
+    } catch { return [pscustomobject]@{Key=$key;Persistent=$false} }
+}
+function Test-DWScanStop {
+    param([hashtable]$State)
+    if ([datetime]::UtcNow -ge [datetime]$State.DeadlineUtc) { $State.DeadlineExceeded=$true }
+    return ($State.CancelRequested -or $State.DeadlineExceeded)
+}
 function Get-DeviceWatchScan {
     [CmdletBinding()]
     param(
         [switch]$Online,
         [hashtable]$ProgressState = @{},
         [string[]]$PortablePaths = @(),
-        [int]$WindowsUpdateTimeoutSeconds = 120
+        [int]$WindowsUpdateTimeoutSeconds = 120,
+        [ValidateRange(5,900)][int]$OverallTimeoutSeconds = 240
     )
     if (-not $ProgressState.ContainsKey('CancelRequested')) { $ProgressState.CancelRequested = $false }
+    $ProgressState.DeadlineUtc=[datetime]::UtcNow.AddSeconds($OverallTimeoutSeconds)
+    $ProgressState.DeadlineExceeded=$false
     $notices = New-Object 'System.Collections.Generic.List[string]'
     $ProgressState.Phase = 'Reading installed hardware and firmware...'
     $ProgressState.Percent = 8
-    $inventory = Get-DeviceWatchInventory
+    $identity=Get-DWLocalIdentityKey
+    if (-not $identity.Persistent) { $notices.Add('Device identity storage unavailable; device ignore choices may not survive restart.') }
+    $inventory = Get-DeviceWatchInventory -ProgressState $ProgressState -IdentityKey $identity.Key
     foreach ($notice in @($inventory.Notices)) { if ($notice) { $notices.Add([string]$notice) } }
     $hardware = @($inventory.Items)
     $ProgressState.Phase = 'Reading hardware utilities...'
     $ProgressState.Percent = 25
-    $utilities = @(Get-DeviceWatchUtilities)
+    $utilities = @()
+    if (-not (Test-DWScanStop $ProgressState)) { $utilities = @(Get-DeviceWatchUtilities -ProgressState $ProgressState) }
     foreach ($portablePath in $PortablePaths) {
-        if ($ProgressState.CancelRequested) { break }
+        if (Test-DWScanStop $ProgressState) { break }
         try {
             $portable = Get-DeviceWatchPortableUtility -FilePath $portablePath
             if ($null -ne $portable) { $utilities += $portable }
         } catch { $notices.Add('A selected portable utility could not be read. Select it again to check its installed version.') }
     }
-    $utilities = @($utilities | Group-Object Id | ForEach-Object { $_.Group[0] })
+    $utilities = @($utilities | Group-Object Id | ForEach-Object { $_.Group[-1] })
     $windowsStatus = 'Not checked online'
-    if ($Online -and -not $ProgressState.CancelRequested) {
+    if ($Online -and -not (Test-DWScanStop $ProgressState)) {
         $ProgressState.Phase = 'Checking the configured Windows update service...'
         $ProgressState.Percent = 35
         $updateScan = Search-DeviceWatchUpdates -ProgressState $ProgressState -TimeoutSeconds $WindowsUpdateTimeoutSeconds
@@ -40,7 +69,7 @@ function Get-DeviceWatchScan {
         if ($updateScan.Success) { $windowsStatus = 'Windows update check completed' }
         elseif ($updateScan.Cancelled) { $windowsStatus = 'Windows update check cancelled' }
         else { $windowsStatus = 'Windows update check incomplete' }
-        if (-not $ProgressState.CancelRequested) {
+        if (-not (Test-DWScanStop $ProgressState)) {
             $ProgressState.Phase = 'Checking supported utility publishers...'
             $ProgressState.Percent = 85
             $utilityScan = Update-DeviceWatchUtilities -Items $utilities -ProgressState $ProgressState
@@ -54,16 +83,19 @@ function Get-DeviceWatchScan {
     if ($ProgressState.CancelRequested) {
         $notices.Add('Scan cancelled. Displayed results may be incomplete.')
     }
+    if (Test-DWScanStop $ProgressState) {
+        if ($ProgressState.DeadlineExceeded) { $notices.Add('Scan time budget exceeded; results may be incomplete.'); $windowsStatus='Scan time budget exceeded' }
+    }
     $items = @(Add-DeviceWatchSupportLinks -Items @($hardware + $utilities) -SystemModel ([string]$inventory.SystemModel))
     $ProgressState.Percent = 100
-    $ProgressState.Phase = 'Scan complete'
+    $ProgressState.Phase = if ($ProgressState.DeadlineExceeded) {'Scan time budget exceeded'} elseif ($ProgressState.CancelRequested) {'Scan cancelled'} else {'Scan complete'}
     [pscustomobject]@{
         Items = $items
         Notices = @($notices | Select-Object -Unique)
         SystemModel = [string]$inventory.SystemModel
         OnlineRequested = [bool]$Online
         WindowsUpdateStatus = $windowsStatus
-        Cancelled = [bool]$ProgressState.CancelRequested
+        Cancelled = [bool]($ProgressState.CancelRequested -or $ProgressState.DeadlineExceeded)
         FinishedAtUtc = [DateTime]::UtcNow.ToString('o')
     }
 }
@@ -91,14 +123,17 @@ function Write-DeviceWatchPreferences {
     [CmdletBinding()]
     param([string[]]$IgnoredIds = @(), [string]$Path = (Get-DeviceWatchPreferencesPath))
     $safeIds = @($IgnoredIds | Where-Object { $_ -cmatch '^[a-f0-9]{64}$' } | Select-Object -Unique)
+    $temporary=$null
     try {
         $directory = Split-Path -Parent $Path
         [void][IO.Directory]::CreateDirectory($directory)
         $content = [pscustomobject]@{ SchemaVersion = 1; IgnoredIds = $safeIds } | ConvertTo-Json -Depth 3
         $temporary = Join-Path $directory ('preferences-' + [Guid]::NewGuid().ToString('N') + '.tmp')
         [IO.File]::WriteAllText($temporary, $content, (New-Object Text.UTF8Encoding($false)))
-        Move-Item -LiteralPath $temporary -Destination $Path -Force -ErrorAction Stop
+        if ([IO.File]::Exists($Path)) { [IO.File]::Replace($temporary,$Path,$null) }
+        else { [IO.File]::Move($temporary,$Path) }
     } catch { throw 'Ignore preferences could not be saved. Your current choices remain active for this session.' }
+    finally { if ($temporary -and [IO.File]::Exists($temporary)) { try { [IO.File]::Delete($temporary) } catch {} } }
 }
 
 function Get-DeviceWatchDemoResult {
