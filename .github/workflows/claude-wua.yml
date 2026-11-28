@@ -1,0 +1,17 @@
+# CLAUDE-AUTHORED: real Windows Update Agent integration (search only), each case in its own process.
+name: Claude WUA integration
+on:
+  workflow_dispatch:
+  push:
+    branches: ['claude/**']
+permissions:
+  contents: read
+jobs:
+  wua:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4   # TODO: pin to a full commit SHA
+      - name: Real WUA search cases (isolated child processes)
+        shell: powershell
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\claude\Test-ClaudeWuaIsolated.ps1 -RepoRoot .

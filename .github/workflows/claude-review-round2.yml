@@ -4,14 +4,12 @@
 name: Claude review round 2
 on:
   workflow_dispatch:
-  push:
-    branches: ['claude/**']
 permissions:
   contents: read
 jobs:
   claude-review:
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 100
     env:
       BASELINE: 31f5ffd4db7635d675e1e05d925793436eec5609
       OUT: ${{ github.workspace }}\claude-results
@@ -54,16 +52,16 @@ jobs:
         shell: powershell
         continue-on-error: true
         timeout-minutes: 30
-        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\claude\Test-ClaudeWuaIntegration.ps1 -RepoRoot . -OutFile "$env:OUT\claude-wua.json" *>&1 | Tee-Object "$env:OUT\claude-wua.txt"
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\claude\Test-ClaudeWuaIsolated.ps1 -RepoRoot . *>&1 | Tee-Object "$env:OUT\claude-wua.txt"
       - name: Claude matcher benchmark (baseline vs branch)
         shell: powershell
         continue-on-error: true
-        timeout-minutes: 25
+        timeout-minutes: 40
         run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\claude\Measure-ClaudeMerge.ps1 -BaselineModule "$env:RUNNER_TEMP\baseline\src\DeviceWatch.Inventory.psm1" -CurrentModule ".\src\DeviceWatch.Inventory.psm1" -OutFile "$env:OUT\claude-merge.json" *>&1 | Tee-Object "$env:OUT\claude-merge.txt"
       - name: Claude UI filter benchmark (baseline vs branch)
         shell: powershell
         continue-on-error: true
-        timeout-minutes: 10
+        timeout-minutes: 20
         run: |
           powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File .\tests\claude\Measure-ClaudeView.ps1 -RepoRoot . -Label current -OutFile "$env:OUT\claude-view-current.json" *>&1 | Tee-Object "$env:OUT\claude-view-current.txt"
           powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File .\tests\claude\Measure-ClaudeView.ps1 -RepoRoot "$env:RUNNER_TEMP\baseline" -Label baseline -OutFile "$env:OUT\claude-view-baseline.json" *>&1 | Tee-Object "$env:OUT\claude-view-baseline.txt"

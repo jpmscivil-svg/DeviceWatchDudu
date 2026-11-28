@@ -9,7 +9,7 @@
 #>
 [CmdletBinding()]
 param([Parameter(Mandatory = $true)][string]$BaselineModule, [Parameter(Mandatory = $true)][string]$CurrentModule,
-      [string]$OutFile = '', [int]$CaseLimitSeconds = 90, [int]$Runs = 7)
+      [string]$OutFile = '', [int]$CaseLimitSeconds = 90, [int]$Runs = 7, [long]$MaxBaselineWork = 450000)
 $ErrorActionPreference = 'Stop'
 [AppDomain]::MonitoringIsEnabled = $true
 $grid = @()
@@ -18,6 +18,7 @@ $grid += , @(250, 5, 6, 'heavy', 'ordinary-pc'); $grid += , @(250, 5, 6, 'unmatc
 foreach ($u in 1, 20, 100, 400) { $grid += , @(1000, $u, 4, 'unmatched', 'vary-U') }
 foreach ($h in 1, 4, 16) { $grid += , @(1000, 100, $h, 'unmatched', 'vary-H') }
 foreach ($n in 200, 1000, 2000, 5000) { $grid += , @($n, 20, 4, 'unmatched', 'vary-N') }
+$grid += , @(1000, 20, 4, 'heavy', 'heavy-1000')
 
 $worker = @'
 param($ModulePath, $N, $U, $H, $Mode, $Runs)
@@ -63,6 +64,10 @@ foreach ($g in $grid) {
     $n = $g[0]; $u = $g[1]; $h = $g[2]; $mode = $g[3]; $series = $g[4]; $sigs = @{}
     foreach ($impl in 'baseline', 'current') {
         $path = if ($impl -eq 'baseline') { $BaselineModule } else { $CurrentModule }
+        if ($impl -eq 'baseline' -and ($n * $u * $h) -gt $MaxBaselineWork) {
+            $rowsOut.Add([pscustomobject]@{ Series = $series; N = $n; U = $u; H = $h; Mode = $mode; Impl = $impl; Status = 'SKIPPED predicted>60s'; Runs = 0; WarmupMs = $null; MedianMs = $null; P95Ms = $null; AllocatedMB = $null; RetainedMB = $null; Rows = $null; Available = $null; Equivalent = '' })
+            Write-Output ('CLAUDE-MERGE-ROW ' + ($rowsOut[$rowsOut.Count - 1] | ConvertTo-Json -Compress)); continue
+        }
         $rs = [RunspaceFactory]::CreateRunspace(); $rs.Open(); $ps = [PowerShell]::Create(); $ps.Runspace = $rs
         [void]$ps.AddScript($worker).AddArgument($path).AddArgument($n).AddArgument($u).AddArgument($h).AddArgument($mode).AddArgument($Runs)
         $a = $ps.BeginInvoke(); $status = 'OK'; $r = $null
@@ -78,6 +83,7 @@ foreach ($g in $grid) {
         Write-Host ('{0,-11} {1,5} {2,4} {3,3} {4,-9} {5,-8} {6}' -f $series, $n, $u, $h, $mode, $impl, $status)
     }
     if ($sigs.ContainsKey('baseline') -and $sigs.ContainsKey('current')) { $rowsOut[$rowsOut.Count - 1].Equivalent = [string]($sigs.baseline -ceq $sigs.current) }
+    foreach ($row in @($rowsOut | Where-Object { $_.N -eq $n -and $_.U -eq $u -and $_.H -eq $h -and $_.Mode -eq $mode -and $_.Series -eq $series })) { Write-Output ('CLAUDE-MERGE-ROW ' + ($row | ConvertTo-Json -Compress)) }
 }
 $rowsOut | Format-Table -AutoSize
 $rowsOut | Format-Table -AutoSize Series, N, U, H, Mode, Impl, P95Ms, AllocatedMB, RetainedMB, Rows, Available, Equivalent
