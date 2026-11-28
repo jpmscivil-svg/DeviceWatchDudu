@@ -29,7 +29,7 @@ Add-Type -TypeDefinition $cb
 Emit ('BEGIN ' + $Variant)
 for ($n = 1; $n -le $Cycles; $n++) {
   $sw = [Diagnostics.Stopwatch]::StartNew()
-  if ($Variant -like 'product-*') {
+  if ($Variant -like '*product-*') {
     $st = [hashtable]::Synchronized(@{ CancelRequested = $false })
     $rs = [RunspaceFactory]::CreateRunspace(); $rs.ApartmentState = 'MTA'; $rs.Open(); $ps = [PowerShell]::Create(); $ps.Runspace = $rs
     [void]$ps.AddScript('param($m,$s) Import-Module $m -Force; $r = Search-DeviceWatchUpdates -ProgressState $s -TimeoutSeconds 120; $r.Cancelled').AddArgument($Module).AddArgument($st)
