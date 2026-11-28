@@ -11,6 +11,9 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+      - name: Check public source (no local data or credentials)
+        shell: powershell
+        run: .\tools\Test-PublicSource.ps1
       - name: Test with Windows PowerShell 5.1
         shell: powershell
         run: .\tests\Test-DeviceWatch.ps1
