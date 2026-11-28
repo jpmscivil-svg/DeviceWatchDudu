@@ -89,6 +89,20 @@ function Update-DWDetails {
     else { $c.IgnoreItem.Content = 'Ignore this item' }
 }
 
+# Compute labels once for each result, rather than at every search keystroke.
+function Initialize-DWDisplay {
+    foreach ($item in @($script:dw.Items)) {
+        $label = [string](Get-DWValue $item 'StatusLabel' 'Needs checking')
+        $colour = switch ([string]$item.Status) { 'Available' { '#346B50' } 'Current' { '#346B50' } 'Review' { '#8A6427' } default { '#68786D' } }
+        if ($script:dw.Ignored.ContainsKey([string]$item.Id)) { $label = 'Ignored - excluded from the main list'; $colour = '#68786D' }
+        $kindLabel = switch ([string]$item.Kind) { 'driver' {'Driver'} 'firmware' {'Firmware'} default {'Utility'} }
+        $item | Add-Member NoteProperty DescriptionLine ($kindLabel + ' / ' + [string]$item.Provider) -Force
+        $item | Add-Member NoteProperty VersionLine ([string]$item.InstalledVersion + '  ->  ' + [string]$item.AvailableVersion) -Force
+        $item | Add-Member NoteProperty DisplayStatus $label -Force
+        $item | Add-Member NoteProperty StatusColor $colour -Force
+        $item | Add-Member NoteProperty SearchText (@($item.Name,$item.Provider,$item.InstalledVersion,$item.AvailableVersion) -join ' ') -Force
+    }
+}
 function Update-DWView {
     $c = $script:dw.Controls
     $selectedId = ''
@@ -99,16 +113,7 @@ function Update-DWView {
         $isIgnored = $script:dw.Ignored.ContainsKey([string]$item.Id)
         $inCategory = if ($script:dw.Category -eq 'ignored') { $isIgnored } else { -not $isIgnored -and ($script:dw.Category -eq 'all' -or $script:dw.Category -eq $item.Kind) }
         if (-not $inCategory) { continue }
-        $searchText = @($item.Name, $item.Provider, $item.InstalledVersion, $item.AvailableVersion) -join ' '
-        if ($query -and $searchText.IndexOf($query, [StringComparison]::OrdinalIgnoreCase) -lt 0) { continue }
-        $label = [string](Get-DWValue $item 'StatusLabel' 'Needs checking')
-        $colour = switch ([string]$item.Status) { 'Available' { '#346B50' } 'Current' { '#346B50' } 'Review' { '#8A6427' } default { '#68786D' } }
-        if ($isIgnored) { $label = 'Ignored - excluded from the main list'; $colour = '#68786D' }
-        $kindLabel = switch ([string]$item.Kind) { 'driver' {'Driver'} 'firmware' {'Firmware'} default {'Utility'} }
-        $item | Add-Member NoteProperty DescriptionLine ($kindLabel + ' / ' + [string]$item.Provider) -Force
-        $item | Add-Member NoteProperty VersionLine ([string]$item.InstalledVersion + '  ->  ' + [string]$item.AvailableVersion) -Force
-        $item | Add-Member NoteProperty DisplayStatus $label -Force
-        $item | Add-Member NoteProperty StatusColor $colour -Force
+        if ($query -and $item.SearchText.IndexOf($query, [StringComparison]::OrdinalIgnoreCase) -lt 0) { continue }
         $visible.Add($item)
     }
     $c.DeviceList.ItemsSource = $visible.ToArray()
@@ -143,6 +148,7 @@ function Update-DWView {
 function Set-DWResult {
     param($Result)
     $script:dw.Items = @($Result.Items)
+    Initialize-DWDisplay
     $script:dw.Notices = @($Result.Notices)
     $script:dw.SystemModel = [string]$Result.SystemModel
     $script:dw.HasScanned = $true
@@ -173,7 +179,7 @@ function Start-DWScan {
     $c.ScanProgress.Visibility = 'Visible'
     $c.StatusText.Text = 'Starting scan...'
     $script:dw.Runspace = [RunspaceFactory]::CreateRunspace()
-    $script:dw.Runspace.ApartmentState = 'STA'
+    $script:dw.Runspace.ApartmentState = 'MTA'
     $script:dw.Runspace.ThreadOptions = 'ReuseThread'
     $script:dw.Runspace.Open()
     $script:dw.Worker = [PowerShell]::Create()
@@ -226,12 +232,24 @@ foreach ($navName in @('NavAll','NavDrivers','NavFirmware','NavUtilities','NavIg
         Update-DWView
     })
 }
-$controls.SearchBox.Add_TextChanged({ Update-DWView })
+$searchTimer=New-Object Windows.Threading.DispatcherTimer
+$searchTimer.Interval=[TimeSpan]::FromMilliseconds(200)
+$script:dw.SearchTimer=$searchTimer
+$searchTimer.Add_Tick({ $script:dw.SearchTimer.Stop(); if (-not $script:dw.Closing) { Update-DWView } })
+$controls.SearchBox.Add_TextChanged({ $script:dw.SearchTimer.Stop(); $script:dw.SearchTimer.Start() })
 $controls.DeviceList.Add_SelectionChanged({ Update-DWDetails })
 $controls.ScanAll.Add_Click({
     try { Start-DWScan } catch {
+        $script:dw.Timer.Stop()
+        if ($null -ne $script:dw.Worker) { try { if ($null -eq $script:dw.Async -or $script:dw.Async.IsCompleted) { $script:dw.Worker.Dispose() } else { [void]$script:dw.Worker.BeginStop($null,$null) } } catch {} }
+        if ($null -ne $script:dw.Runspace -and ($null -eq $script:dw.Async -or $script:dw.Async.IsCompleted)) { try { $script:dw.Runspace.Dispose() } catch {} }
+        $script:dw.Worker=$null; $script:dw.Runspace=$null; $script:dw.Async=$null
         $script:dw.Busy = $false
         $script:dw.Controls.ScanAll.IsEnabled = $true
+        $script:dw.Controls.AddPortable.IsEnabled = $true
+        $script:dw.Controls.OnlineCheck.IsEnabled = $true
+        $script:dw.Controls.CancelScan.Visibility = 'Collapsed'
+        $script:dw.Controls.ScanProgress.Visibility = 'Collapsed'
         Show-DWMessage 'The scanner could not start. Close DeviceWatch and open it again.'
     }
 })
@@ -247,6 +265,7 @@ $controls.IgnoreItem.Add_Click({
     if ($null -eq $item) { return }
     $id = [string]$item.Id
     if ($script:dw.Ignored.ContainsKey($id)) { $script:dw.Ignored.Remove($id) } else { $script:dw.Ignored[$id] = $true }
+    Initialize-DWDisplay
     Update-DWView
     if (-not $script:dw.Demo -and -not $script:dw.SmokeTest) {
         try { Write-DeviceWatchPreferences -IgnoredIds @($script:dw.Ignored.Keys) }
@@ -272,6 +291,7 @@ $controls.AddPortable.Add_Click({
         $script:dw.PortablePaths = @($script:dw.PortablePaths + $dialog.FileName | Select-Object -Unique)
         $enriched = @(Add-DeviceWatchSupportLinks -Items @($item) -SystemModel $script:dw.SystemModel)
         $script:dw.Items = @($script:dw.Items | Where-Object Id -ne $item.Id) + $enriched
+        Initialize-DWDisplay
         $script:dw.HasScanned = $true
         $script:dw.Category = 'utility'
         Update-DWView
@@ -288,6 +308,7 @@ $controls.ShowNotices.Add_Click({
 $window.Add_Closing({
     $script:dw.Closing = $true
     $script:dw.Timer.Stop()
+    $script:dw.SearchTimer.Stop()
     if ($script:dw.Busy -and $null -ne $script:dw.Progress) {
         $script:dw.Progress.CancelRequested = $true
         try { [void]$script:dw.Worker.BeginStop($null, $null) } catch {}
@@ -309,6 +330,12 @@ if ($SmokeTest) {
 try { [void]$window.ShowDialog() }
 finally {
     $script:dw.Timer.Stop()
+    $script:dw.SearchTimer.Stop()
+    if ($null -ne $script:dw.Async -and $script:dw.Async.AsyncWaitHandle.WaitOne(500)) {
+        try { [void]$script:dw.Worker.EndInvoke($script:dw.Async) } catch {}
+        try { $script:dw.Worker.Dispose() } catch {}
+        try { $script:dw.Runspace.Dispose() } catch {}
+    }
     # Matching IDs, selected executable paths and results are discarded on exit.
     $script:dw.Items = @()
     $script:dw.PortablePaths = @()
