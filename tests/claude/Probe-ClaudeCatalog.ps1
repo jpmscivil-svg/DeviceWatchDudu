@@ -24,8 +24,9 @@ foreach ($q in $forms) {
     $count = [regex]::Match($p.Html, 'searchDuration"[^>]*>([^<]*)<').Groups[1].Value.Trim()
     $rows = @(Get-Rows $p.Html)
     Write-Output ('QUERY ' + $q + ' | ok=' + $p.Ok + ' ms=' + $p.Ms + ' | ' + $count + ' | parsed=' + $rows.Count)
+    if ($rows.Count -eq 0) { $i = $p.Html.IndexOf('<tr id='); Write-Output ('  RAW-TR: ' + ($(if ($i -ge 0) { $p.Html.Substring($i, [Math]::Min(500, $p.Html.Length - $i)) } else { 'no <tr id= found' }) -replace '\s+', ' ')); $ids = @([regex]::Matches($p.Html, 'goToDetails\("([0-9a-f-]{36})"\)') | ForEach-Object { $_.Groups[1].Value }); Write-Output ('  goToDetails ids: ' + $ids.Count); if (-not $firstId -and $ids.Count) { $firstId = $ids[0] } }
     foreach ($r in ($rows | Select-Object -First 4)) { Write-Output ('   ' + $r.Title + ' | ' + $r.Class + ' | ' + $r.Date + ' | v' + $r.Version + ' | ' + ($r.Products.Substring(0, [Math]::Min(60, $r.Products.Length)))) }
-    if (-not $firstId -and $rows.Count -gt 0 -and $q -like '"PCI*7A70"') { $firstId = $rows[0].Id }
+    if (-not $firstId -and $rows.Count -gt 0) { $firstId = $rows[0].Id }
 }
 if ($firstId) {
     foreach ($u in @("https://www.catalog.update.microsoft.com/ScopedViewInline.aspx?updateid=$firstId")) {
