@@ -23,3 +23,6 @@ jobs:
       - name: Real WUA search cases (isolated child processes)
         shell: powershell
         run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\claude\Test-ClaudeWuaIsolated.ps1 -RepoRoot .
+      - name: Windows Update process isolation prototype (fail-closed)
+        shell: powershell
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\claude\Test-ClaudeIsolation.ps1 -RepoRoot .

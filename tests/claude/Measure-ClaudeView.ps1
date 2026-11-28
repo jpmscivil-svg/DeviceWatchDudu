@@ -41,7 +41,13 @@ foreach ($size in $Sizes) {
     $mem1 = [GC]::GetTotalMemory($true)
     $controls.DeviceList.SelectedIndex = [Math]::Min(5, $controls.DeviceList.Items.Count - 1); $selId = [string]$controls.DeviceList.SelectedItem.Id
     Invoke-SearchStep 'Synthetic'; $kept = ([string]$controls.DeviceList.SelectedItem.Id -ceq $selId)
-    $sw.Restart(); $script:dw.Ignored[('{0:d64}' -f 1)] = $true; if ($debounced) { Initialize-DWDisplay }; Update-DWView; $sw.Stop(); $ignoreMs = $sw.Elapsed.TotalMilliseconds
+    # Ignore exactly as the button does in this checkout: 0.5.0+ updates one row (Set-DWIgnored); older builds rebuild everything.
+    if (Get-Command Set-DWIgnored -ErrorAction SilentlyContinue) {
+        Invoke-SearchStep ''
+        $samples = New-Object 'System.Collections.Generic.List[double]'
+        foreach ($k in 1..5) { $controls.DeviceList.SelectedIndex = [Math]::Min(3, $controls.DeviceList.Items.Count - 1); $it = $controls.DeviceList.SelectedItem; $sw.Restart(); Set-DWIgnored $it; $sw.Stop(); $samples.Add($sw.Elapsed.TotalMilliseconds) }
+        $ignoreMs = Get-Pct $samples.ToArray() 0.5
+    } else { $sw.Restart(); $script:dw.Ignored[('{0:d64}' -f 1)] = $true; if ($debounced) { Initialize-DWDisplay }; Update-DWView; $sw.Stop(); $ignoreMs = $sw.Elapsed.TotalMilliseconds }
     $sw.Restart(); $script:dw.Category = 'driver'; Update-DWView; $sw.Stop(); $categoryMs = $sw.Elapsed.TotalMilliseconds; $script:dw.Category = 'all'
     $report.Add([pscustomobject]@{ Label = $Label; Debounced = $debounced; Rows = $size; ResultDisplayMs = [Math]::Round($resultMs, 1)
         KeystrokeMedianMs = (Get-Pct $times.ToArray() 0.5); KeystrokeP95Ms = (Get-Pct $times.ToArray() 0.95); Steps = $times.Count

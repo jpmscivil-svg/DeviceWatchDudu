@@ -85,6 +85,10 @@ function Test-DeviceWatchActionTarget {
  if ($Target -ceq 'ms-settings:windowsupdate-optionalupdates' -or $Target -ceq 'ms-settings:windowsupdate') { return $true }
  if ($Target -match '[\x00-\x20\x7F\\]') { return $false }
  if ($Target -cmatch '^https://www\.catalog\.update\.microsoft\.com/ScopedViewInline\.aspx\?updateid=[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$') { return $true }
+ # Model-specific pages, only in the exact forms DeviceWatch builds after verifying them online.
+ if ($Target -cmatch '^https://www\.asus\.com/supportonly/(?:[A-Za-z0-9._-]|%20){2,80}/HelpDesk_BIOS/$') { return $true }
+ if ($Target -cmatch '^https://www\.nvidia\.com/en-us/drivers/details/[0-9]{1,9}/$') { return $true }
+ if ($Target -cmatch '^https://fwupd\.org/lvfs/devices/[A-Za-z0-9._-]{3,120}$') { return $true }
  $uri=$null
  if (-not [uri]::TryCreate($Target,[UriKind]::Absolute,[ref]$uri)) { return $false }
  if ($uri.Scheme -ne 'https' -or $uri.Port -ne 443 -or $uri.UserInfo -or $uri.Query -or $uri.Fragment) { return $false }
@@ -314,8 +318,30 @@ $script:DWCatalogFetcher = $null   # tests replace this inside the module; never
 function Invoke-DWCatalogGet {
  param([string]$Url,[int]$TimeoutSec)
  if ($null -ne $script:DWCatalogFetcher) { return [string](& $script:DWCatalogFetcher $Url) }
+ # Public pages are cached in memory for this app session (shared by scan and per-device workers).
+ $cache=Get-DWOnlineCache
+ $hit=$null
+ if (-not $script:DWCacheRefresh -and $cache.TryGetValue($Url,[ref]$hit) -and ([datetime]::UtcNow - $hit.Item2).TotalMinutes -lt 30) { return [string]$hit.Item1 }
  [Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
- return [string](Invoke-WebRequest -Uri $Url -UseBasicParsing -TimeoutSec $TimeoutSec -Headers @{ 'User-Agent'='DeviceWatch' } -ErrorAction Stop).Content
+ $content=[string](Invoke-WebRequest -Uri $Url -UseBasicParsing -TimeoutSec ([Math]::Max(1,$TimeoutSec)) -Headers @{ 'User-Agent'='DeviceWatch' } -ErrorAction Stop).Content
+ if ($content.Length -lt 4MB) { $cache[$Url]=[Tuple]::Create($content,[datetime]::UtcNow) }
+ return $content
+}
+$script:DWCacheRefresh=$false
+function Get-DWOnlineCache {
+ $c=[AppDomain]::CurrentDomain.GetData('DeviceWatch.OnlineCache')
+ if ($null -eq $c) { $c=New-Object 'System.Collections.Concurrent.ConcurrentDictionary[string,object]'; [AppDomain]::CurrentDomain.SetData('DeviceWatch.OnlineCache',$c) }
+ return ,$c
+}
+function Clear-DeviceWatchOnlineCache { $c=Get-DWOnlineCache; $n=$c.Count; $c.Clear(); return $n }
+function Set-DeviceWatchOnlineRefresh { param([bool]$Refresh) $script:DWCacheRefresh=$Refresh }
+# Seconds left for one request before a deadline (UTC); 0 = no time left. No deadline = the normal timeout.
+function Get-DWRequestTimeout {
+ param([AllowNull()][object]$Deadline,[int]$TimeoutSec)
+ if ($null -eq $Deadline) { return $TimeoutSec }
+ $left=([datetime]$Deadline - [datetime]::UtcNow).TotalSeconds
+ if ($left -lt 1) { return 0 }
+ return [int][Math]::Min($TimeoutSec,[Math]::Floor($left))
 }
 # Host platform for driver applicability. Tests set $script:DWHostPlatform inside the module.
 $script:DWHostPlatform = $null
@@ -350,6 +376,7 @@ function Test-DWCatalogArch {
 }
 function Get-DWCatalogKey {
  param([string[]]$HardwareIds)
+ foreach ($id in @($HardwareIds)) { $g=[regex]::Match([string]$id,'^UEFI\\RES_\{([0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12})\}'); if ($g.Success) { return $g.Groups[1].Value.ToLowerInvariant() } }
  foreach ($pattern in @('^PCI\\VEN_[0-9A-F]{4}&DEV_[0-9A-F]{4}','^HDAUDIO\\FUNC_[0-9A-F]{2}&VEN_[0-9A-F]{4}&DEV_[0-9A-F]{4}','^USB\\VID_[0-9A-F]{4}&PID_[0-9A-F]{4}','^HID\\VID_[0-9A-F]{4}&PID_[0-9A-F]{4}','^INTELAUDIO\\FUNC_[0-9A-F]{2}&VEN_[0-9A-F]{4}&DEV_[0-9A-F]{4}','^ACPI\\[A-Z0-9]{4,12}$')) {
   foreach ($id in @($HardwareIds)) {
    $m=[regex]::Match(([string]$id).Trim(),$pattern,[Text.RegularExpressions.RegexOptions]::IgnoreCase)
@@ -385,25 +412,34 @@ function Get-DWCatalogPaging {
  param([string]$Html)
  $m=[regex]::Match($Html,'of\s+(\d+)\s*\(page\s+(\d+)\s+of\s+(\d+)\)')
  $raw=[regex]::Matches($Html,'<tr id="[0-9a-f-]{36}_R\d+"').Count
- if ($m.Success) { return [pscustomobject]@{ Total=[int]$m.Groups[1].Value; Page=[int]$m.Groups[2].Value; Pages=[int]$m.Groups[3].Value; Raw=$raw } }
+ $ids=@([regex]::Matches($Html,'<tr id="([0-9a-f-]{36})_R\d+"') | ForEach-Object { $_.Groups[1].Value })
+ if ($m.Success) { return [pscustomobject]@{ Total=[int]$m.Groups[1].Value; Page=[int]$m.Groups[2].Value; Pages=[int]$m.Groups[3].Value; Raw=$raw; Ids=$ids; HasPaging=$true } }
  # No paging text: a short page is the whole result; a full page (25 rows) is not known to be complete.
- return [pscustomobject]@{ Total=$raw; Page=1; Pages=$(if ($raw -ge 25) { 0 } else { 1 }); Raw=$raw }
+ return [pscustomobject]@{ Total=$raw; Page=1; Pages=$(if ($raw -ge 25) { 0 } else { 1 }); Raw=$raw; Ids=$ids; HasPaging=$false }
 }
 function Get-DWCatalogSearch {
- param([string]$Key,[int]$TimeoutSec,[int]$MaxPages=15,[hashtable]$ProgressState)
+ param([string]$Key,[int]$TimeoutSec,[int]$MaxPages=15,[hashtable]$ProgressState,[AllowNull()][object]$Deadline)
  $url='https://www.catalog.update.microsoft.com/Search.aspx?q='+[Uri]::EscapeDataString($Key)
- $html=Invoke-DWCatalogGet $url $TimeoutSec
+ $t=Get-DWRequestTimeout $Deadline $TimeoutSec; if ($t -le 0) { throw 'DeviceWatchDeadline' }
+ $html=Invoke-DWCatalogGet $url $t
  $rows=New-Object 'System.Collections.Generic.List[object]'; $pageRows=Get-DWCatalogRows $html; foreach ($r in $pageRows) { $rows.Add($r) }   # Get-DWCatalogRows returns one array object; @() would nest it
- $paging=Get-DWCatalogPaging $html; $read=1; $total=$paging.Total; $pages=$paging.Pages
+ $paging=Get-DWCatalogPaging $html; $read=1; $total=$paging.Total; $pages=$paging.Pages; $consistent=$true
+ $seenIds=New-Object 'System.Collections.Generic.HashSet[string]'; $rawRows=0
+ foreach ($id in @($paging.Ids)) { [void]$seenIds.Add($id); $rawRows++ }
  while ($pages -gt $read -and $read -lt $MaxPages -and -not (Test-DWProviderStop $ProgressState)) {
+  $t=Get-DWRequestTimeout $Deadline $TimeoutSec; if ($t -le 0) { break }   # deadline: stop paging, result is incomplete
   # The catalog pages with a zero-based "p" query parameter (Search.aspx?q=KEY&p=1 is page 2).
-  try { $html=Invoke-DWCatalogGet ($url+'&p='+$read) $TimeoutSec } catch { break }   # later page failed: result is incomplete, not an error
+  try { $html=Invoke-DWCatalogGet ($url+'&p='+$read) $t } catch { break }   # later page failed: result is incomplete, not an error
   $paging=Get-DWCatalogPaging $html
-  if ($paging.Page -ne ($read+1)) { break }   # unexpected page: stop rather than double count
+  if (-not $paging.HasPaging -or $paging.Page -ne ($read+1)) { break }   # malformed or unexpected page: stop rather than double count
+  if ($paging.Total -ne $total -or $paging.Pages -ne $pages) { $consistent=$false; break }   # result set changed between pages
+  foreach ($id in @($paging.Ids)) { [void]$seenIds.Add($id); $rawRows++ }
   $pageRows=Get-DWCatalogRows $html; foreach ($r in $pageRows) { $rows.Add($r) }
   $read++
  }
- return [pscustomobject]@{ Rows=@($rows.ToArray()); Complete=($pages -ge 1 -and $read -ge $pages); Total=$total; PagesRead=$read; Pages=$pages }
+ # Complete only if every page was read AND the distinct rows seen equal the count the catalog announced.
+ $complete=($consistent -and $pages -ge 1 -and $read -ge $pages -and $seenIds.Count -eq $total -and $rawRows -eq $total)
+ return [pscustomobject]@{ Rows=@($rows.ToArray()); Complete=$complete; Total=$total; PagesRead=$read; Pages=$pages; DistinctSeen=$seenIds.Count; RowsSeen=$rawRows }
 }
 function Get-DWCatalogDetail {
  param([string]$Html)
@@ -418,17 +454,20 @@ function Get-DWCatalogDetail {
  $field={ param($id) $f=[regex]::Match($Html,'(?s)<div[^>]*id="'+$id+'"[^>]*>(.*?)</div>'); if ($f.Success) { (([Net.WebUtility]::HtmlDecode(($f.Groups[1].Value -replace '<[^>]+>',' '))) -replace '\s+',' ').Trim() } else { '' } }
  $arch=((& $field 'archDiv') -replace '^Architecture:\s*','')
  $products=((& $field 'productsDiv') -replace '^Supported products:\s*','')
- return [pscustomobject]@{ HardwareIds=$ids; Models=$models; Architecture=$arch; Products=$products }
+ $provider=((& $field 'driverProviderDiv') -replace '^Driver Provider:\s*','')
+ $title=[regex]::Match($Html,'(?s)<span[^>]*id="ScopedViewHandler_titleText"[^>]*>(.*?)</span>'); $titleText=if ($title.Success) { ([Net.WebUtility]::HtmlDecode(($title.Groups[1].Value -replace '<[^>]+>',' ')) -replace '\s+',' ').Trim() } else { '' }
+ return [pscustomobject]@{ HardwareIds=$ids; Models=$models; Architecture=$arch; Products=$products; Provider=$provider; Title=$titleText }
 }
 function Find-DeviceWatchCatalogDriver {
  [CmdletBinding()]
- param([AllowEmptyCollection()][string[]]$HardwareIds=@(),[AllowEmptyCollection()][string[]]$CompatibleIds=@(),[AllowNull()][string]$InstalledVersion,[int]$TimeoutSec=20,[int]$MaxDetails=6,[int]$MaxPages=15,[hashtable]$ProgressState,[hashtable]$Cache)
+ param([AllowEmptyCollection()][string[]]$HardwareIds=@(),[AllowEmptyCollection()][string[]]$CompatibleIds=@(),[AllowNull()][string]$InstalledVersion,[int]$TimeoutSec=20,[int]$MaxDetails=6,[int]$MaxPages=15,[hashtable]$ProgressState,[hashtable]$Cache,[AllowNull()][object]$Deadline)
  if ($null -eq $Cache) { $Cache=@{} }
  $key=Get-DWCatalogKey $HardwareIds
  if (-not $key) { return [pscustomobject]@{ Status='NoKey'; Key=$null } }
  try {
   $searchKey='search|'+$key
-  if (-not $Cache.ContainsKey($searchKey)) { $Cache[$searchKey]=Get-DWCatalogSearch $key $TimeoutSec $MaxPages $ProgressState }
+  if ((Get-DWRequestTimeout $Deadline $TimeoutSec) -le 0) { return [pscustomobject]@{ Status='Stopped'; Key=$key } }
+  if (-not $Cache.ContainsKey($searchKey)) { $Cache[$searchKey]=Get-DWCatalogSearch $key $TimeoutSec $MaxPages $ProgressState $Deadline }
   $search=$Cache[$searchKey]; $rows=@($search.Rows); $complete=[bool]$search.Complete
   $platform=Get-DWHostPlatform
   if ($rows.Count -eq 0) { if ($complete) { return [pscustomobject]@{ Status='NotFound'; Key=$key } } else { return [pscustomobject]@{ Status='Unverified'; Key=$key; Complete=$false; Total=$search.Total; Checked=0 } } }
@@ -439,9 +478,10 @@ function Find-DeviceWatchCatalogDriver {
    if ($seen.ContainsKey($row.Id)) { continue }; $seen[$row.Id]=$true
    if ($checked -ge $MaxDetails) { break }
    if (Test-DWProviderStop $ProgressState) { return [pscustomobject]@{ Status='Stopped'; Key=$key } }
+   $t=Get-DWRequestTimeout $Deadline $TimeoutSec; if ($t -le 0) { return [pscustomobject]@{ Status='Stopped'; Key=$key; Checked=$checked } }
    $checked++
    $detailKey='detail|'+$row.Id
-   if (-not $Cache.ContainsKey($detailKey)) { $Cache[$detailKey]=Get-DWCatalogDetail (Invoke-DWCatalogGet ('https://www.catalog.update.microsoft.com/ScopedViewInline.aspx?updateid='+$row.Id) $TimeoutSec) }
+   if (-not $Cache.ContainsKey($detailKey)) { $Cache[$detailKey]=Get-DWCatalogDetail (Invoke-DWCatalogGet ('https://www.catalog.update.microsoft.com/ScopedViewInline.aspx?updateid='+$row.Id) $t) }
    $detail=$Cache[$detailKey]
    $hit=@($exact | Where-Object { $detail.HardwareIds.Contains($_) }).Count -gt 0
    if (-not $hit) {
@@ -457,6 +497,8 @@ function Find-DeviceWatchCatalogDriver {
    if ($null -ne $installed) { $status=if ($row.Version -gt $installed) {'Newer'} elseif ($row.Version -eq $installed) {'Current'} else {'InstalledNewer'} }
    # "Current" means nothing newer exists in the catalog for this device: only claim it after reading every result page.
    if ($status -in @('Current','InstalledNewer') -and -not $complete) { $status='Incomplete' }
+   # ...and only when the package is confirmed for this architecture and Windows build.
+   elseif ($status -in @('Current','InstalledNewer') -and -not ($archOk -eq $true -and $osOk -eq $true)) { $status='CurrentUnconfirmed' }
    return [pscustomobject]@{ Status=$status; Key=$key; Version=$row.Version.ToString(); Date=$row.Date; Title=$row.Title; UpdateId=$row.Id
     Url=('https://www.catalog.update.microsoft.com/ScopedViewInline.aspx?updateid='+$row.Id); Models=@($detail.Models); Checked=$checked
     Complete=$complete; Total=$search.Total; ArchConfirmed=($archOk -eq $true); OsConfirmed=($osOk -eq $true); Architecture=$detail.Architecture; Products=$detail.Products; NotApplicable=$notApplicable }
@@ -464,23 +506,27 @@ function Find-DeviceWatchCatalogDriver {
   if ($null -ne $compatHit) { return [pscustomobject]@{ Status='CompatibleOnly'; Key=$key; Version=$compatHit.Version.ToString(); Title=$compatHit.Title; Checked=$checked; Complete=$complete } }
   if ($notApplicable -gt 0 -and $complete -and $checked -lt $MaxDetails) { return [pscustomobject]@{ Status='NotFound'; Key=$key; Checked=$checked; NotApplicable=$notApplicable } }
   return [pscustomobject]@{ Status='Unverified'; Key=$key; Checked=$checked; Complete=$complete; NotApplicable=$notApplicable }
- } catch { return [pscustomobject]@{ Status='Error'; Key=$key } }
+ } catch { if ([string]$_.Exception.Message -eq 'DeviceWatchDeadline') { return [pscustomobject]@{ Status='Stopped'; Key=$key } }; return [pscustomobject]@{ Status='Error'; Key=$key } }
 }
 function Update-DeviceWatchCatalogDrivers {
  [CmdletBinding()]
  param([AllowEmptyCollection()][object[]]$Items=@(),[hashtable]$ProgressState,[int]$BudgetSeconds=120,[int]$TimeoutSec=20)
  $notices=New-Object 'System.Collections.Generic.List[string]'; $cache=@{}
  $stats=@{ Checked=0; Newer=0; Current=0; NotFound=0; Unverified=0; Errors=0; Skipped=0 }
- $budget=[Diagnostics.Stopwatch]::StartNew()
+ $budget=[Diagnostics.Stopwatch]::StartNew(); $deadline=[datetime]::UtcNow.AddSeconds($BudgetSeconds)
  foreach ($item in $Items) {
-  if ((Get-DWProperty $item 'Kind') -ne 'driver') { continue }
+  $kind=[string](Get-DWProperty $item 'Kind')
+  if ($kind -eq 'firmware') { Update-DWCatalogFirmwareIdentity $item $ProgressState $deadline $TimeoutSec $cache; continue }
+  if ($kind -ne 'driver') { continue }
   $provider=[string](Get-DWProperty $item 'Provider')
   if ($provider -match '^(Microsoft|Microsoft Corporation|Microsoft Windows)$') { continue }
   if ((Test-DWProviderStop $ProgressState) -or $budget.Elapsed.TotalSeconds -ge $BudgetSeconds) { $stats.Skipped++; continue }
   if ($null -ne $ProgressState) { $ProgressState['Phase']='Checking Microsoft Update Catalog for newer drivers...' }
-  $r=Find-DeviceWatchCatalogDriver -HardwareIds @(Get-DWProperty $item 'PrivateHardwareIds') -CompatibleIds @(Get-DWProperty $item 'PrivateCompatibleIds') -InstalledVersion ([string](Get-DWProperty $item 'InstalledVersion')) -TimeoutSec $TimeoutSec -ProgressState $ProgressState -Cache $cache
+  $r=Find-DeviceWatchCatalogDriver -HardwareIds @(Get-DWProperty $item 'PrivateHardwareIds') -CompatibleIds @(Get-DWProperty $item 'PrivateCompatibleIds') -InstalledVersion ([string](Get-DWProperty $item 'InstalledVersion')) -TimeoutSec $TimeoutSec -ProgressState $ProgressState -Cache $cache -Deadline $deadline
   if ($r.Status -eq 'NoKey') { continue }
+  if ($r.Status -eq 'Stopped') { $stats.Skipped++; continue }
   $stats.Checked++
+  Set-DWProperty $item 'CheckedAt' ([DateTimeOffset]::Now.ToString('o'))
   $hasOffer=([string](Get-DWProperty $item 'Status') -eq 'Available')
   $details=[string](Get-DWProperty $item 'MatchDetails')
   switch ($r.Status) {
@@ -491,20 +537,22 @@ function Update-DeviceWatchCatalogDrivers {
     if (-not $hasOffer) {
      # Windows Update chooses drivers by ranking, PC-specific targeting and signatures as well as hardware ID,
      # so a catalog package it has not offered is a possible update, never a verified one.
-     Set-DWProperty $item 'Status' 'Review'; Set-DWProperty $item 'StatusLabel' ('Possible update: '+$r.Version+' in Microsoft catalog')
+     Set-DWProperty $item 'Status' 'Review'; Set-DWProperty $item 'StatusLabel' ('Possible update: '+$r.Version+' in Microsoft catalog'); Set-DWProperty $item 'Evidence' 'Possible'
      Set-DWProperty $item 'SourceName' 'Microsoft Update Catalog'; Set-DWProperty $item 'SourceUrl' $r.Url; Set-DWProperty $item 'ActionTarget' $r.Url; Set-DWProperty $item 'ActionLabel' 'Open catalog entry'
     }
     Set-DWProperty $item 'MatchDetails' (('Microsoft Update Catalog lists '+$r.Title+' (version '+$r.Version+', '+$r.Date+'). Checks: '+($checks -join '; ')+'. Windows Update has not offered it to this PC; the PC or device maker may target a different package, so confirm it is right for your system before installing. '+$details).Trim())
    }
-   'Incomplete' { $stats.Unverified++; Set-DWProperty $item 'AvailableVersion' 'Not verified'; if (-not $hasOffer) { Set-DWProperty $item 'StatusLabel' 'Catalog check incomplete' }
+   'CurrentUnconfirmed' { $stats.Unverified++; Set-DWProperty $item 'AvailableVersion' $r.Version; if (-not $hasOffer) { Set-DWProperty $item 'Status' 'Review'; Set-DWProperty $item 'StatusLabel' 'Matches catalog; compatibility not confirmed'; Set-DWProperty $item 'Evidence' 'Unavailable' }
+    Set-DWProperty $item 'MatchDetails' (($details+' The newest Microsoft Update Catalog driver for this hardware ID is '+$r.Version+', but the catalog does not confirm it targets this Windows version and architecture, so DeviceWatch does not call this current.').Trim()) }
+   'Incomplete' { $stats.Unverified++; Set-DWProperty $item 'AvailableVersion' 'Not verified'; if (-not $hasOffer) { Set-DWProperty $item 'StatusLabel' 'Catalog check incomplete'; Set-DWProperty $item 'Evidence' 'Unavailable' }
     Set-DWProperty $item 'MatchDetails' (($details+' The Microsoft Update Catalog has '+$r.Total+' results for this device family; DeviceWatch could not read them all, so it cannot say whether a newer driver than '+$r.Version+' exists.').Trim()) }
-   'Current' { $stats.Current++; Set-DWProperty $item 'AvailableVersion' $r.Version; if (-not $hasOffer) { Set-DWProperty $item 'Status' 'Current'; Set-DWProperty $item 'StatusLabel' 'Matches newest catalog driver' }
+   'Current' { $stats.Current++; Set-DWProperty $item 'AvailableVersion' $r.Version; if (-not $hasOffer) { Set-DWProperty $item 'Status' 'Current'; Set-DWProperty $item 'StatusLabel' 'Matches newest catalog driver'; Set-DWProperty $item 'Evidence' 'Current' }
     Set-DWProperty $item 'MatchDetails' (('The installed version matches the newest Microsoft Update Catalog driver for this exact hardware ID ('+$r.Version+'). The manufacturer may publish other releases. '+$details).Trim()) }
-   'InstalledNewer' { $stats.Current++; Set-DWProperty $item 'AvailableVersion' $r.Version; if (-not $hasOffer) { Set-DWProperty $item 'Status' 'Current'; Set-DWProperty $item 'StatusLabel' 'Newer than catalog driver' }
+   'InstalledNewer' { $stats.Current++; Set-DWProperty $item 'AvailableVersion' $r.Version; if (-not $hasOffer) { Set-DWProperty $item 'Status' 'Current'; Set-DWProperty $item 'StatusLabel' 'Newer than catalog driver'; Set-DWProperty $item 'Evidence' 'Current' }
     Set-DWProperty $item 'MatchDetails' (('The installed version is newer than the newest Microsoft Update Catalog driver for this exact hardware ID ('+$r.Version+'), probably from the manufacturer. '+$details).Trim()) }
    'NotFound' { $stats.NotFound++; Set-DWProperty $item 'MatchDetails' (($details+' No driver for this device, Windows version and architecture was found in the Microsoft Update Catalog.').Trim()) }
    'CompatibleOnly' { $stats.Unverified++; Set-DWProperty $item 'MatchDetails' (($details+' The Microsoft Update Catalog has a generic driver ('+$r.Version+') that matches only a compatible ID; not treated as an update for this exact device.').Trim()) }
-   'Error' { $stats.Errors++ }
+   'Error' { $stats.Errors++; if (-not $hasOffer) { Set-DWProperty $item 'Evidence' 'Unavailable' } }
    default { $stats.Unverified++ }
   }
  }
@@ -552,6 +600,8 @@ function Compare-DWSamsungFirmware {
   # but a matching prefix does not prove the hidden part matches.
   $partial=Compare-DWSamsungFirmware $i $l.Substring(0,$i.Length)
   if ($partial -eq 'Current') { return 'ProbablyCurrent' }
+  # An older release digit is very likely older, but the hidden part is unknown: never a confirmed update.
+  if ($partial -eq 'Newer') { return 'ProbablyNewer' }
   return $partial
  }
  return 'Unknown'
@@ -564,7 +614,7 @@ function Update-DeviceWatchSamsungFirmware {
  if ($rows.Count -eq 0 -or (Test-DWProviderStop $ProgressState)) { return [pscustomobject]@{ Items=@($Items); Notices=@() } }
  if ($null -ne $ProgressState) { $ProgressState['Phase']='Checking Samsung SSD firmware list...' }
  try { $list=Get-DWSamsungFirmwareList (Invoke-DWCatalogGet $script:SamsungToolsUrl $TimeoutSec) }
- catch { $notices.Add('The Samsung SSD firmware list could not be read.'); return [pscustomobject]@{ Items=@($Items); Notices=@($notices.ToArray()) } }
+ catch { foreach ($r in $rows) { Set-DWProperty $r 'Evidence' 'Unavailable' }; $notices.Add('The Samsung SSD firmware list could not be read.'); return [pscustomobject]@{ Items=@($Items); Notices=@($notices.ToArray()) } }
  if ($list.Count -eq 0) { $notices.Add('The Samsung SSD firmware list format was not recognised; firmware was not compared.'); return [pscustomobject]@{ Items=@($Items); Notices=@($notices.ToArray()) } }
  foreach ($row in $rows) {
   $series=ConvertTo-DWSamsungSeries ([string](Get-DWProperty $row 'Name'))
@@ -574,15 +624,17 @@ function Update-DeviceWatchSamsungFirmware {
   Set-DWProperty $row 'SourceUrl' $script:SamsungToolsUrl; Set-DWProperty $row 'ActionTarget' $script:SamsungToolsUrl; Set-DWProperty $row 'ActionLabel' 'Open Samsung firmware page'
   Set-DWProperty $row 'CheckedAt' ([DateTimeOffset]::Now.ToString('o'))
   switch (Compare-DWSamsungFirmware $installed $latest) {
-   'Current' { Set-DWProperty $row 'Status' 'Current'; Set-DWProperty $row 'StatusLabel' 'Latest Samsung firmware installed'
+   'Current' { Set-DWProperty $row 'Status' 'Current'; Set-DWProperty $row 'StatusLabel' 'Latest Samsung firmware installed'; Set-DWProperty $row 'Evidence' 'Current'
     Set-DWProperty $row 'MatchDetails' ('Installed firmware '+$installed+' matches the latest firmware Samsung lists for the '+$series+' ('+$latest+').') }
-   'Newer' { Set-DWProperty $row 'Status' 'Available'; Set-DWProperty $row 'StatusLabel' ('Newer Samsung firmware: '+$latest)
+   'Newer' { Set-DWProperty $row 'Status' 'Available'; Set-DWProperty $row 'StatusLabel' ('Newer Samsung firmware: '+$latest); Set-DWProperty $row 'Evidence' 'Confirmed'
     Set-DWProperty $row 'MatchDetails' ('Samsung lists firmware '+$latest+' for the '+$series+'; this drive reports '+$installed+'. Update with Samsung Magician; back up first.') }
-   'ProbablyCurrent' { Set-DWProperty $row 'Status' 'Review'; Set-DWProperty $row 'StatusLabel' 'Probably current (version shortened by Windows)'
+   'ProbablyNewer' { Set-DWProperty $row 'Status' 'Review'; Set-DWProperty $row 'StatusLabel' ('Possible update: Samsung lists '+$latest); Set-DWProperty $row 'Evidence' 'Possible'
+    Set-DWProperty $row 'MatchDetails' ('Samsung lists '+$latest+' for the '+$series+'. Windows reports only "'+$installed+'", whose release digit is lower, so an update is likely; confirm the full version in Samsung Magician.') }
+   'ProbablyCurrent' { Set-DWProperty $row 'Status' 'Review'; Set-DWProperty $row 'StatusLabel' 'Probably current (version shortened by Windows)'; Set-DWProperty $row 'Evidence' 'Unavailable'
     Set-DWProperty $row 'MatchDetails' ('Samsung lists '+$latest+'. Windows reports only "'+$installed+'", which matches its start; confirm the full version in Samsung Magician.') }
-   'InstalledNewer' { Set-DWProperty $row 'Status' 'Review'; Set-DWProperty $row 'StatusLabel' 'Newer than Samsung''s listed firmware'
+   'InstalledNewer' { Set-DWProperty $row 'Status' 'Review'; Set-DWProperty $row 'StatusLabel' 'Newer than Samsung''s listed firmware'; Set-DWProperty $row 'Evidence' 'Unavailable'
     Set-DWProperty $row 'MatchDetails' ('This drive reports '+$installed+', newer than the '+$latest+' Samsung lists for the '+$series+'. Samsung Magician shows the authoritative status.') }
-   default { Set-DWProperty $row 'Status' 'Review'; Set-DWProperty $row 'StatusLabel' 'Compare with Samsung Magician'
+   default { Set-DWProperty $row 'Status' 'Review'; Set-DWProperty $row 'StatusLabel' 'Compare with Samsung Magician'; Set-DWProperty $row 'Evidence' 'Unavailable'
     Set-DWProperty $row 'MatchDetails' ('Samsung lists '+$latest+' for the '+$series+'; this drive reports '+$installed+', which does not follow the same numbering. Samsung Magician shows the authoritative status.') }
   }
  }
@@ -602,11 +654,19 @@ function Get-DWAsusBiosReleases {
    $v=[string](Get-DWProperty $f 'Version')
    if (-not [regex]::IsMatch($v.Trim(),'^[0-9]{1,6}$')) { continue }
    # ASUS also publishes beta BIOS with ordinary numbers: require the release flag and no beta wording.
-   $rel=Get-DWProperty $f 'IsRelease'; if ($null -ne $rel -and [string]$rel -ne '1') { continue }
+   $rel=Get-DWProperty $f 'IsRelease'; if ([string]$rel -ne '1') { continue }   # missing flag = not proven a release
    if ([regex]::IsMatch(([string](Get-DWProperty $f 'Title'))+' '+([string](Get-DWProperty $f 'Description')),'(?i)\bbeta\b')) { continue }
    $dl=Get-DWProperty $f 'DownloadUrl'; $dlText=if ($null -eq $dl) { '' } elseif ($dl -is [string]) { $dl } else { [string](Get-DWProperty $dl 'Global') }
-   $ident=([string](Get-DWProperty $f 'Id'))+' '+([string](Get-DWProperty $f 'Title'))+' '+$dlText
-   $out.Add([pscustomobject]@{ Ident=($ident -replace '[^A-Za-z0-9]','').ToUpperInvariant(); Version=[int]$v.Trim(); Date=[string](Get-DWProperty $f 'ReleaseDate'); Notes=(Get-DWText ([string](Get-DWProperty $f 'Description') -replace '<br\s*/?>',' ' -replace '<[^>]+>','') 1500) })
+   # Board identity from every place ASUS names it; each must parse, and all must agree (exact, not substring).
+   $names=New-Object 'System.Collections.Generic.List[string]'
+   foreach ($fileName in @(([string](Get-DWProperty $f 'Id') -split '@')[-1], ([regex]::Match($dlText,'[^/?]+(?=\?|$)').Value))) {
+    if ([string]::IsNullOrWhiteSpace($fileName)) { continue }
+    $fm=[regex]::Match($fileName,'^(.+?)-ASUS-[0-9A-Za-z]+\.(?:zip|cap|CAP)$'); if ($fm.Success) { $names.Add(($fm.Groups[1].Value -replace '[^A-Za-z0-9]','').ToUpperInvariant()) } else { $names.Add('?') }
+   }
+   $ft=[regex]::Match([string](Get-DWProperty $f 'Title'),'^(.+?)\s+BIOS\s+[0-9]+\s*$'); if ($ft.Success) { $names.Add(($ft.Groups[1].Value -replace '[^A-Za-z0-9]','').ToUpperInvariant()) }
+   $distinct=@($names | Select-Object -Unique)
+   $ident=if ($distinct.Count -eq 1 -and $distinct[0] -ne '?') { $distinct[0] } else { '' }
+   $out.Add([pscustomobject]@{ Ident=$ident; DownloadUrl=$dlText; Sha256=([string](Get-DWProperty $f 'sha256')).Trim().ToLowerInvariant(); FileSize=[string](Get-DWProperty $f 'FileSize'); Version=[int]$v.Trim(); Date=[string](Get-DWProperty $f 'ReleaseDate'); Notes=(Get-DWText ([string](Get-DWProperty $f 'Description') -replace '<br\s*/?>',' ' -replace '<[^>]+>','') 1500) })
   }
  }
  # Plain pipeline output; callers wrap with @() (a leading comma would nest the array one level deeper).
@@ -621,24 +681,247 @@ function Update-DeviceWatchAsusBios {
  $row=$bios[0]
  if ($null -ne $ProgressState) { $ProgressState['Phase']='Checking ASUS BIOS releases...' }
  try { $releases=@(Get-DWAsusBiosReleases (Invoke-DWCatalogGet ('https://www.asus.com/support/api/product.asmx/GetPDBIOS?website=global&model='+[Uri]::EscapeDataString($BoardProduct.Trim())) $TimeoutSec)) }
- catch { $notices.Add('The ASUS BIOS list could not be read.'); return [pscustomobject]@{ Items=@($Items); Notices=@($notices.ToArray()) } }
+ catch { Set-DWProperty $row 'Evidence' 'Unavailable'; $notices.Add('The ASUS BIOS list could not be read.'); return [pscustomobject]@{ Items=@($Items); Notices=@($notices.ToArray()) } }
  $boardKey=($BoardProduct -replace '[^A-Za-z0-9]','').ToUpperInvariant()
- $releases=@($releases | Where-Object { $_.Ident.Contains($boardKey) })
- if ($releases.Count -eq 0) { Set-DWProperty $row 'MatchDetails' ('ASUS did not return released (non-beta) BIOS files that name the "'+$BoardProduct+'". Check the ASUS support site for this board.'); return [pscustomobject]@{ Items=@($Items); Notices=@() } }
+ # Exact board identity: "Z790-CREATOR" files never satisfy a "Z790-CREATOR WIFI" board, or the reverse.
+ $releases=@($releases | Where-Object { $_.Ident -ceq $boardKey })
+ if ($releases.Count -eq 0) { Set-DWProperty $row 'Evidence' 'Unavailable'; Set-DWProperty $row 'MatchDetails' ('ASUS did not return released (non-beta) BIOS files that name the "'+$BoardProduct+'". Check the ASUS support site for this board.'); return [pscustomobject]@{ Items=@($Items); Notices=@() } }
  $latest=$releases[0]; $installedText=([string](Get-DWProperty $row 'InstalledVersion')).Trim()
  Set-DWProperty $row 'AvailableVersion' ([string]$latest.Version); Set-DWProperty $row 'SourceName' ('ASUS BIOS list for '+$BoardProduct)
  Set-DWProperty $row 'CheckedAt' ([DateTimeOffset]::Now.ToString('o'))
  if (-not [regex]::IsMatch($installedText,'^[0-9]{1,6}$')) {
-  Set-DWProperty $row 'StatusLabel' 'Compare with ASUS BIOS list'
+  Set-DWProperty $row 'StatusLabel' 'Compare with ASUS BIOS list'; Set-DWProperty $row 'Evidence' 'Unavailable'
   Set-DWProperty $row 'MatchDetails' ('ASUS lists BIOS '+$latest.Version+' ('+$latest.Date+') for the '+$BoardProduct+'; this PC reports "'+$installedText+'", which does not use the same numbering.')
  } elseif ([int]$installedText -lt $latest.Version) {
-  Set-DWProperty $row 'Status' 'Available'; Set-DWProperty $row 'StatusLabel' ('Newer ASUS BIOS: '+$latest.Version+' ('+$latest.Date+')')
+  Set-DWProperty $row 'Status' 'Available'; Set-DWProperty $row 'StatusLabel' ('Newer ASUS BIOS: '+$latest.Version+' ('+$latest.Date+')'); Set-DWProperty $row 'Evidence' 'Confirmed'
+  if ($latest.DownloadUrl -and $latest.Sha256 -match '^[0-9a-f]{64}$') { Set-DWProperty $row 'DownloadUrl' $latest.DownloadUrl; Set-DWProperty $row 'DownloadSha256' $latest.Sha256; Set-DWProperty $row 'DownloadSize' $latest.FileSize }
   Set-DWProperty $row 'MatchDetails' ('ASUS lists BIOS '+$latest.Version+' released '+$latest.Date+' for the '+$BoardProduct+'; this PC has '+$installedText+'. Read the release notes first: BIOS updates can also update Intel ME or AMD AGESA and may not be reversible. Use ASUS EZ Flash or BIOS FlashBack as ASUS describes.')
   Set-DWProperty $row 'ReleaseNotes' ('ASUS release notes for '+$latest.Version+': '+$latest.Notes)
  } else {
-  Set-DWProperty $row 'Status' 'Current'; Set-DWProperty $row 'StatusLabel' 'Latest ASUS BIOS installed'
+  Set-DWProperty $row 'Status' 'Current'; Set-DWProperty $row 'StatusLabel' 'Latest ASUS BIOS installed'; Set-DWProperty $row 'Evidence' 'Current'
   Set-DWProperty $row 'MatchDetails' ('This PC has BIOS '+$installedText+'; the newest ASUS lists for the '+$BoardProduct+' is '+$latest.Version+' ('+$latest.Date+').')
  }
+ # Board-specific ASUS BIOS page, linked only after the page itself confirms the exact board name.
+ $page=Get-DWVerifiedAsusPage $BoardProduct $TimeoutSec
+ if ($page) { Set-DWProperty $row 'SourceUrl' $page; Set-DWProperty $row 'ActionTarget' $page; Set-DWProperty $row 'ActionLabel' 'Open this board''s ASUS BIOS page' }
  return [pscustomobject]@{ Items=@($Items); Notices=@($notices.ToArray()) }
 }
-Export-ModuleMember -Function Get-DeviceWatchUtilities,Get-DeviceWatchPortableUtility,Update-DeviceWatchUtilities,Add-DeviceWatchSupportLinks,Test-DeviceWatchActionTarget,Compare-DeviceWatchVersion,Find-DeviceWatchCatalogDriver,Update-DeviceWatchCatalogDrivers,Update-DeviceWatchSamsungFirmware,Update-DeviceWatchAsusBios
+function Get-DWVerifiedAsusPage {
+ param([string]$BoardProduct,[int]$TimeoutSec=20)
+ $model=([string]$BoardProduct).Trim()
+ if ($model -notmatch '^[A-Za-z0-9 ._-]{2,60}$') { return $null }
+ $url='https://www.asus.com/supportonly/'+([Uri]::EscapeDataString($model))+'/HelpDesk_BIOS/'
+ if (-not (Test-DeviceWatchActionTarget $url)) { return $null }
+ try { $html=Invoke-DWCatalogGet $url $TimeoutSec } catch { return $null }
+ $title=[regex]::Match($html,'(?is)<title>\s*(.*?)\s*</title>').Groups[1].Value
+ $named=([regex]::Match([Net.WebUtility]::HtmlDecode($title),'^(.+?)\s+-\s+Support').Groups[1].Value -replace '[^A-Za-z0-9]','').ToUpperInvariant()
+ if ($named -and $named -ceq ($model -replace '[^A-Za-z0-9]','').ToUpperInvariant()) { return $url }
+ return $null
+}
+# ---------------------------------------------------------------------------------------------
+# UEFI firmware resources ("Device Firmware"): Windows exposes only a GUID. If a Microsoft Update
+# Catalog package lists this exact resource ID, its title and provider identify the part.
+# ---------------------------------------------------------------------------------------------
+function Update-DWCatalogFirmwareIdentity {
+ param($Item,[hashtable]$ProgressState,[datetime]$Deadline,[int]$TimeoutSec,[hashtable]$Cache)
+ $ids=@(@(Get-DWProperty $Item 'PrivateHardwareIds') | Where-Object { [string]$_ -match '^UEFI\\RES_\{' })
+ if ($ids.Count -eq 0 -or [string](Get-DWProperty $Item 'Name') -eq 'System BIOS / UEFI') { return }
+ $guid=Get-DWCatalogKey $ids
+ if (-not $guid -or (Test-DWProviderStop $ProgressState)) { return }
+ if ($null -ne $ProgressState) { $ProgressState['Phase']='Identifying firmware components...' }
+ $t=Get-DWRequestTimeout $Deadline $TimeoutSec; if ($t -le 0) { return }
+ try {
+  $key='fwsearch|'+$guid
+  if (-not $Cache.ContainsKey($key)) { $Cache[$key]=Get-DWCatalogSearch $guid $TimeoutSec 4 $ProgressState $Deadline }
+  $hit=$null
+  foreach ($row in @($Cache[$key].Rows | Select-Object -First 4)) {
+   $t=Get-DWRequestTimeout $Deadline $TimeoutSec; if ($t -le 0) { break }
+   $detail=Get-DWCatalogDetail (Invoke-DWCatalogGet ('https://www.catalog.update.microsoft.com/ScopedViewInline.aspx?updateid='+$row.Id) $t)
+   if (@($ids | Where-Object { $detail.HardwareIds.Contains(([string]$_).Trim()) }).Count -gt 0 -or $detail.HardwareIds.Contains('UEFI\RES_{'+$guid+'}')) { $hit=[pscustomobject]@{ Row=$row; Detail=$detail }; break }
+  }
+  Set-DWProperty $Item 'CheckedAt' ([DateTimeOffset]::Now.ToString('o'))
+  if ($null -eq $hit) {
+   # Second vendor-published source: the LVFS firmware database, matched on the exact GUID.
+   $lv=Get-DWLvfsIdentity $guid $Deadline $TimeoutSec
+   if ($null -ne $lv) {
+    if ([string](Get-DWProperty $Item 'Name') -match '^(Device Firmware|Device firmware|Firmware)$') { Set-DWProperty $Item 'Name' (($lv.Name -replace '(?i)\s+(firmware\s+)?update$','')+' firmware') }
+    Set-DWProperty $Item 'Description' ((([string](Get-DWProperty $Item 'Description'))+' Identified from the LVFS firmware database (fwupd.org): "'+$lv.Name+'".').Trim())
+    Set-DWProperty $Item 'SourceName' 'LVFS firmware database'; Set-DWProperty $Item 'SourceUrl' $lv.Url; Set-DWProperty $Item 'ActionTarget' $lv.Url; Set-DWProperty $Item 'ActionLabel' 'Open firmware entry'
+    Set-DWProperty $Item 'MatchDetails' ('The LVFS entry "'+$lv.Name+'" lists this exact firmware resource ID. DeviceWatch does not claim an update from it; check the maker''s release notes.')
+    return
+   }
+   Set-DWProperty $Item 'MatchDetails' ((([string](Get-DWProperty $Item 'MatchDetails'))+' Neither the Microsoft Update Catalog nor the LVFS firmware database lists this firmware resource ({'+$guid+'}), so its maker could not be confirmed.').Trim())
+   return
+  }
+  $maker=if ($hit.Detail.Provider) { $hit.Detail.Provider } else { ([regex]::Match($hit.Row.Title,'^(.+?)\s+-\s+Firmware').Groups[1].Value) }
+  if ($maker -and [string](Get-DWProperty $Item 'Name') -match '^(Device Firmware|Device firmware|Firmware)$') { Set-DWProperty $Item 'Name' ($maker+' firmware') }
+  Set-DWProperty $Item 'Description' ((([string](Get-DWProperty $Item 'Description'))+' Identified from Microsoft Update Catalog: "'+$hit.Row.Title+'".').Trim())
+  $url='https://www.catalog.update.microsoft.com/ScopedViewInline.aspx?updateid='+$hit.Row.Id
+  Set-DWProperty $Item 'SourceName' 'Microsoft Update Catalog'; Set-DWProperty $Item 'SourceUrl' $url; Set-DWProperty $Item 'ActionTarget' $url; Set-DWProperty $Item 'ActionLabel' 'Open catalog entry'
+  Set-DWProperty $Item 'MatchDetails' ('The catalog package "'+$hit.Row.Title+'" (version '+$hit.Row.Version+') lists this exact firmware resource. Catalog package versions use a different numbering from the installed firmware revision, so DeviceWatch does not claim an update; check the maker''s release notes.')
+ } catch {}
+}
+function Get-DWLvfsIdentity {
+ param([string]$Guid,[AllowNull()][object]$Deadline,[int]$TimeoutSec=20)
+ if ($Guid -notmatch '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$') { return $null }
+ $t=Get-DWRequestTimeout $Deadline $TimeoutSec; if ($t -le 0) { return $null }
+ try { $html=Invoke-DWCatalogGet ('https://fwupd.org/lvfs/search?value='+$Guid) $t } catch { return $null }
+ foreach ($m in @([regex]::Matches($html,'(?is)<a[^>]*href="/lvfs/devices/([A-Za-z0-9._-]{3,120})"[^>]*>\s*([^<]{2,160}?)\s*</a>') | Select-Object -First 3)) {
+  $t=Get-DWRequestTimeout $Deadline $TimeoutSec; if ($t -le 0) { break }
+  $page='https://fwupd.org/lvfs/devices/'+$m.Groups[1].Value
+  try { $dev=Invoke-DWCatalogGet $page $t } catch { continue }
+  if ($dev.IndexOf($Guid,[StringComparison]::OrdinalIgnoreCase) -ge 0) { return [pscustomobject]@{ Name=([Net.WebUtility]::HtmlDecode($m.Groups[2].Value)).Trim(); Url=$page } }
+ }
+ return $null
+}
+# ---------------------------------------------------------------------------------------------
+# NVIDIA GPUs: NVIDIA's public driver service, for the exact product name Windows reports.
+# Windows writes NVIDIA driver 582.99 as 32.0.15.8299 (last digit of the 3rd part + 4th part).
+# ---------------------------------------------------------------------------------------------
+function ConvertTo-DWNvidiaVersion {
+ param([string]$WindowsVersion)
+ $m=[regex]::Match([string]$WindowsVersion,'^\s*\d+\.\d+\.(\d+)\.(\d{1,4})\s*$')
+ if (-not $m.Success) { return $null }
+ $digits=([int]$m.Groups[1].Value % 10).ToString()+([int]$m.Groups[2].Value).ToString('0000')
+ return ([int]$digits.Substring(0,3)).ToString()+'.'+$digits.Substring(3,2)
+}
+function Get-DWNvidiaProduct {
+ param([string]$DeviceName,[int]$TimeoutSec=20)
+ $want=(([string]$DeviceName -replace '(?i)^\s*NVIDIA\s+','') -replace '[^A-Za-z0-9]','').ToUpperInvariant()
+ if (-not $want) { return @() }
+ $xml=Invoke-DWCatalogGet 'https://www.nvidia.com/Download/API/lookupValueSearch.aspx?TypeID=3' $TimeoutSec
+ $hits=New-Object 'System.Collections.Generic.List[object]'
+ foreach ($m in [regex]::Matches($xml,'(?s)<LookupValue[^>]*ParentID="(\d+)"[^>]*>\s*<Name>([^<]+)</Name>\s*<Value>(\d+)</Value>')) {
+  $name=[Net.WebUtility]::HtmlDecode($m.Groups[2].Value)
+  if ((($name -replace '(?i)^\s*NVIDIA\s+','') -replace '[^A-Za-z0-9]','').ToUpperInvariant() -ceq $want) { $hits.Add([pscustomobject]@{ Psid=$m.Groups[1].Value; Pfid=$m.Groups[3].Value; Name=$name }) }
+ }
+ return @($hits.ToArray())
+}
+function Get-DWNvidiaLatest {
+ param([string]$Psid,[string]$Pfid,[int]$Build,[int]$TimeoutSec=20)
+ $os=if ($Build -ge 22000) { '135' } else { '57' }
+ $json=Invoke-DWCatalogGet ('https://gfwsl.geforce.com/services_toolkit/services/com/nvidia/services/AjaxDriverService.php?func=DriverManualLookup&psid='+$Psid+'&pfid='+$Pfid+'&osID='+$os+'&languageCode=1033&beta=0&isWHQL=1&dltype=-1&dch=1&upCRD=0&qnf=0&sort1=0&numberOfResults=5') $TimeoutSec
+ $data=$json | ConvertFrom-Json
+ $best=$null
+ foreach ($entry in @($data.IDS)) {
+  $d=$entry.downloadInfo
+  if ([string]$d.IsBeta -ne '0' -or [string]$d.IsWHQL -ne '1' -or [string]$d.Version -notmatch '^\d{3}\.\d{2}$') { continue }
+  if ($null -eq $best -or [version]([string]$d.Version) -gt [version]([string]$best.Version)) { $best=$d }
+ }
+ if ($null -eq $best) { return $null }
+ $dec={ param($s) [Uri]::UnescapeDataString([string]$s) }
+ return [pscustomobject]@{ Version=[string]$best.Version; Display=(& $dec $best.DisplayVersion); Date=[string]$best.ReleaseDateTime; DetailsUrl=[string]$best.DetailsURL; DownloadUrl=[string]$best.DownloadURL; Size=[string]$best.DownloadURLFileSize; Name=(& $dec $best.Name); Os=$os }
+}
+function Update-DeviceWatchNvidiaDrivers {
+ [CmdletBinding()]
+ param([AllowEmptyCollection()][object[]]$Items=@(),[hashtable]$ProgressState,[int]$TimeoutSec=20)
+ $notices=New-Object 'System.Collections.Generic.List[string]'
+ $gpus=@($Items | Where-Object { [string](Get-DWProperty $_ 'Kind') -eq 'driver' -and [string](Get-DWProperty $_ 'Provider') -match '(?i)^NVIDIA' -and @(@(Get-DWProperty $_ 'PrivateHardwareIds') | Where-Object { [string]$_ -match '^PCI\\VEN_10DE&' }).Count -gt 0 -and [string](Get-DWProperty $_ 'Category') -eq 'Graphics' })
+ if ($gpus.Count -eq 0 -or (Test-DWProviderStop $ProgressState)) { return [pscustomobject]@{ Items=@($Items); Notices=@() } }
+ if ($null -ne $ProgressState) { $ProgressState['Phase']='Checking NVIDIA driver releases...' }
+ $platform=Get-DWHostPlatform
+ foreach ($gpu in $gpus) {
+  if (Test-DWProviderStop $ProgressState) { break }
+  $installedWin=[string](Get-DWProperty $gpu 'InstalledVersion'); $installed=ConvertTo-DWNvidiaVersion $installedWin
+  try {
+   if ($platform.Arch -ne 'AMD64') { continue }   # NVIDIA's service lists x64 Windows packages only
+   $products=@(Get-DWNvidiaProduct ([string](Get-DWProperty $gpu 'Name')) $TimeoutSec)
+   if ($products.Count -eq 0) { Set-DWProperty $gpu 'MatchDetails' ((([string](Get-DWProperty $gpu 'MatchDetails'))+' NVIDIA''s driver service has no product named exactly "'+(Get-DWProperty $gpu 'Name')+'".').Trim()); Set-DWProperty $gpu 'Evidence' 'Unavailable'; continue }
+   $results=@($products | ForEach-Object { Get-DWNvidiaLatest $_.Psid $_.Pfid $platform.Build $TimeoutSec } | Where-Object { $null -ne $_ })
+   $versions=@($results | ForEach-Object { $_.Version } | Select-Object -Unique)
+   Set-DWProperty $gpu 'CheckedAt' ([DateTimeOffset]::Now.ToString('o'))
+   if ($versions.Count -ne 1) { Set-DWProperty $gpu 'MatchDetails' ((([string](Get-DWProperty $gpu 'MatchDetails'))+' NVIDIA''s driver service did not give one unambiguous release for this GPU.').Trim()); Set-DWProperty $gpu 'Evidence' 'Unavailable'; continue }
+   $latest=$results[0]
+   Set-DWProperty $gpu 'AvailableVersion' ($latest.Version+' ('+$latest.Display+')')
+   Set-DWProperty $gpu 'SourceName' ('NVIDIA driver service: '+$latest.Name)
+   if (Test-DeviceWatchActionTarget $latest.DetailsUrl) { Set-DWProperty $gpu 'SourceUrl' $latest.DetailsUrl; Set-DWProperty $gpu 'ActionTarget' $latest.DetailsUrl; Set-DWProperty $gpu 'ActionLabel' 'Open this driver on nvidia.com' }
+   $osText=if ($latest.Os -eq '135') { 'Windows 11' } else { 'Windows 10 64-bit' }
+   if ($null -eq $installed) {
+    Set-DWProperty $gpu 'Status' 'Review'; Set-DWProperty $gpu 'StatusLabel' ('NVIDIA lists '+$latest.Version); Set-DWProperty $gpu 'Evidence' 'Unavailable'
+    Set-DWProperty $gpu 'MatchDetails' ('NVIDIA lists '+$latest.Display+' ('+$latest.Date+') for this GPU on '+$osText+'; the installed version "'+$installedWin+'" could not be converted to NVIDIA numbering.')
+   } elseif ([version]$installed -lt [version]$latest.Version) {
+    if ([string](Get-DWProperty $gpu 'Status') -ne 'Available') { Set-DWProperty $gpu 'Status' 'Available' }
+    Set-DWProperty $gpu 'StatusLabel' ('Newer NVIDIA driver: '+$latest.Version); Set-DWProperty $gpu 'Evidence' 'Confirmed'
+    Set-DWProperty $gpu 'MatchDetails' ('NVIDIA lists '+$latest.Display+' ('+$latest.Date+', WHQL) for the '+(Get-DWProperty $gpu 'Name')+' on '+$osText+'. Installed: '+$installed+' (Windows shows '+$installedWin+').')
+    if ($latest.DownloadUrl -match '^https://(?:us|international)\.download\.nvidia\.com/Windows/[A-Za-z0-9_./-]+\.exe$') { Set-DWProperty $gpu 'DownloadUrl' $latest.DownloadUrl; Set-DWProperty $gpu 'DownloadSigner' 'NVIDIA Corporation'; Set-DWProperty $gpu 'DownloadSize' $latest.Size }
+   } else {
+    if ([string](Get-DWProperty $gpu 'Status') -eq 'Available') { continue }   # keep a Windows Update offer visible; its details explain it
+    Set-DWProperty $gpu 'Status' 'Current'; Set-DWProperty $gpu 'StatusLabel' ('Latest NVIDIA driver installed ('+$installed+')'); Set-DWProperty $gpu 'Evidence' 'Current'
+    Set-DWProperty $gpu 'MatchDetails' ('Installed '+$installed+' (Windows shows '+$installedWin+') matches or is newer than the newest WHQL driver NVIDIA lists for this GPU on '+$osText+': '+$latest.Display+', '+$latest.Date+'.')
+   }
+  } catch { Set-DWProperty $gpu 'Evidence' 'Unavailable'; $notices.Add('NVIDIA''s driver service could not be read.') }
+ }
+ return [pscustomobject]@{ Items=@($Items); Notices=@($notices.ToArray() | Select-Object -Unique) }
+}
+# ---------------------------------------------------------------------------------------------
+# Evidence model: Confirmed / Possible / Current / Unchecked / Unavailable. Providers set it
+# explicitly; anything they did not touch is derived conservatively from Status.
+# ---------------------------------------------------------------------------------------------
+function Set-DeviceWatchEvidence {
+ param([AllowEmptyCollection()][object[]]$Items=@())
+ foreach ($item in $Items) {
+  $e=[string](Get-DWProperty $item 'Evidence')
+  if ($e -in @('Confirmed','Possible','Current','Unavailable')) { continue }
+  $status=[string](Get-DWProperty $item 'Status')
+  $derived=switch ($status) { 'Available' { 'Confirmed' } 'Current' { 'Current' } default { 'Unchecked' } }
+  Set-DWProperty $item 'Evidence' $derived
+ }
+ return ,@($Items)
+}
+# ---------------------------------------------------------------------------------------------
+# Verified downloads: official manufacturer URLs only, saved to Downloads\DeviceWatch, then
+# verified (Authenticode signer or published SHA-256). Never executed. Failed files are deleted.
+# ---------------------------------------------------------------------------------------------
+function Test-DeviceWatchDownloadUrl {
+ param([AllowNull()][string]$Url)
+ if ([string]::IsNullOrWhiteSpace($Url) -or $Url -match '[\x00-\x20\x7F\\]') { return $false }
+ if ($Url -cmatch '^https://(?:us|international)\.download\.nvidia\.com/Windows/[A-Za-z0-9_./-]+\.exe$') { return $true }
+ if ($Url -cmatch '^https://dlcdnets\.asus\.com/pub/ASUS/[A-Za-z0-9_./-]+\.(?:zip|ZIP)(?:\?[A-Za-z0-9_.=&%-]*)?$') { return $true }
+ return $false
+}
+function Save-DeviceWatchDownload {
+ [CmdletBinding()]
+ param([Parameter(Mandatory=$true)][string]$Url,[string]$ExpectedSha256,[string]$ExpectedSigner,[hashtable]$ProgressState,[string]$Folder)
+ if (-not (Test-DeviceWatchDownloadUrl $Url)) { throw 'This download address is not an approved manufacturer source.' }
+ if (-not $ExpectedSha256 -and -not $ExpectedSigner) { throw 'No way to verify this file; it was not downloaded.' }
+ if (-not $Folder) { $Folder=Join-Path ([Environment]::GetFolderPath('UserProfile')) 'Downloads\DeviceWatch' }
+ [void][IO.Directory]::CreateDirectory($Folder)
+ $name=[IO.Path]::GetFileName(([uri]$Url).AbsolutePath)
+ if ($name -notmatch '^[A-Za-z0-9_.-]{3,160}$') { throw 'Unexpected file name.' }
+ $target=Join-Path $Folder $name; $partial=$target+'.partial'
+ Add-Type -AssemblyName System.Net.Http
+ $client=New-Object System.Net.Http.HttpClient; $client.Timeout=[TimeSpan]::FromMinutes(60); $client.DefaultRequestHeaders.UserAgent.ParseAdd('DeviceWatch')
+ $ok=$false
+ try {
+  $response=$client.GetAsync($Url,[System.Net.Http.HttpCompletionOption]::ResponseHeadersRead).GetAwaiter().GetResult()
+  if (-not $response.IsSuccessStatusCode) { throw ('The server returned '+[int]$response.StatusCode+'.') }
+  if ($response.RequestMessage.RequestUri.AbsoluteUri -ne $Url -and -not (Test-DeviceWatchDownloadUrl $response.RequestMessage.RequestUri.AbsoluteUri)) { throw 'The download was redirected to an unapproved address.' }
+  $length=$response.Content.Headers.ContentLength
+  $in=$response.Content.ReadAsStreamAsync().GetAwaiter().GetResult(); $out=[IO.File]::Create($partial)
+  try {
+   $buffer=New-Object byte[] 1048576; $done=0L
+   while (($n=$in.Read($buffer,0,$buffer.Length)) -gt 0) {
+    if ($null -ne $ProgressState -and $ProgressState['CancelRequested']) { throw 'DeviceWatchCancelled' }
+    $out.Write($buffer,0,$n); $done+=$n
+    if ($null -ne $ProgressState) { $ProgressState['Percent']=$(if ($length) { [int](100*$done/$length) } else { 50 }); $ProgressState['Phase']=('Downloading '+$name+' - '+[Math]::Round($done/1MB)+' MB'+$(if ($length) { ' of '+[Math]::Round($length/1MB)+' MB' } else { '' })) }
+   }
+  } finally { $out.Dispose(); $in.Dispose() }
+  if ($null -ne $ProgressState) { $ProgressState['Phase']='Verifying '+$name+'...' }
+  if ($ExpectedSha256) {
+   $hash=(Get-FileHash -LiteralPath $partial -Algorithm SHA256).Hash.ToLowerInvariant()
+   if ($hash -ne $ExpectedSha256.ToLowerInvariant()) { throw 'The file does not match the checksum the manufacturer publishes.' }
+  }
+  if (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target -Force }
+  Move-Item -LiteralPath $partial -Destination $target
+  if ($ExpectedSigner) {
+   $sig=Get-AuthenticodeSignature -LiteralPath $target
+   if ($sig.Status -ne 'Valid' -or $null -eq $sig.SignerCertificate -or $sig.SignerCertificate.Subject -notmatch ('(^|,\s*)O="?'+[regex]::Escape($ExpectedSigner)+'"?(,|$)')) { Remove-Item -LiteralPath $target -Force -ErrorAction SilentlyContinue; throw ('The file is not validly signed by '+$ExpectedSigner+'.') }
+  }
+  $ok=$true
+  return [pscustomobject]@{ Path=$target; Verified=$(if ($ExpectedSigner) { 'Signed by '+$ExpectedSigner } else { 'SHA-256 matches the manufacturer''s checksum' }) }
+ } finally {
+  $client.Dispose()
+  if (-not $ok) { Remove-Item -LiteralPath $partial -Force -ErrorAction SilentlyContinue }
+ }
+}
+Export-ModuleMember -Function Get-DeviceWatchUtilities,Get-DeviceWatchPortableUtility,Update-DeviceWatchUtilities,Add-DeviceWatchSupportLinks,Test-DeviceWatchActionTarget,Compare-DeviceWatchVersion,Find-DeviceWatchCatalogDriver,Update-DeviceWatchCatalogDrivers,Update-DeviceWatchSamsungFirmware,Update-DeviceWatchAsusBios,Update-DeviceWatchNvidiaDrivers,Set-DeviceWatchEvidence,Clear-DeviceWatchOnlineCache,Set-DeviceWatchOnlineRefresh,Test-DeviceWatchDownloadUrl,Save-DeviceWatchDownload

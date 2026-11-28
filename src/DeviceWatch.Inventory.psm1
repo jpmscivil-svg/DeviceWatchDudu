@@ -130,7 +130,7 @@ function Get-DeviceWatchInventory {
         if ([string]::IsNullOrWhiteSpace($provider)) { $provider='Unknown' }
         $isFirmware=($class -ieq 'Firmware' -or $instanceId -match '^UEFI\\')
         $isMicrosoft=($provider -match '^(Microsoft|Microsoft Corporation|Microsoft Windows)$')
-        $isHardware=($instanceId -match '^(PCI|USB|USBSTOR|ACPI|HDAUDIO|INTELAUDIO|DISPLAY|SCSI|IDE|SD|HID|BTH|UEFI)\\')
+        $isHardware=($instanceId -match '^(PCI|USB|USBSTOR|ACPI|HDAUDIO|INTELAUDIO|DISPLAY|SCSI|IDE|SD|HID|BTH|BTHENUM|BTHLE|BTHLEDEVICE|BTHHFENUM|UEFI)\\')
         if (!$isFirmware -and $isMicrosoft -and !$isHardware -and [int]$entity.ConfigManagerErrorCode -eq 0) { continue }
         if (!$isFirmware -and $isMicrosoft -and $class -in @('SoftwareDevice','SoftwareComponent','AudioEndpoint','Volume','VolumeSnapshot')) { continue }
         if (!$isFirmware -and $isMicrosoft -and $name -match '^(WAN Miniport|Microsoft (Kernel Debug|Wi-Fi Direct Virtual|Virtual|Hyper-V)|Remote Desktop|Generic volume|Storage volume)') { continue }
@@ -146,6 +146,12 @@ function Get-DeviceWatchInventory {
                 if ([string]$hardwareId -match '^UEFI\\RES_\{[0-9A-Fa-f-]+\}&REV_([0-9A-Fa-f]+)$') { $installedVersion='Resource 0x'+$Matches[1].ToUpperInvariant();break }
             }
             $description='Firmware resource reported by Windows. Resource revision uses the device manufacturer format.'
+            $esrtGuid=[regex]::Match(($hardwareIds -join ' '),'UEFI\\RES_(\{[0-9A-Fa-f-]{36}\})').Groups[1].Value
+            if ($esrtGuid) {
+                $description+=' Firmware resource ID '+$esrtGuid.ToLowerInvariant()+'.'
+                try { $esrtType=[int](Get-ItemProperty -LiteralPath ('HKLM:\HARDWARE\UEFI\ESRT\'+$esrtGuid) -Name Type -ErrorAction Stop).Type
+                    $description+=' The UEFI firmware table classes it as '+$(switch ($esrtType) { 1 {'system firmware'} 2 {'device firmware'} 3 {'a UEFI driver'} default {'unknown firmware'} })+'.' } catch {}
+            }
             $details='A firmware driver-package version is not the actual firmware version. Check the device publisher for release availability.'
             $method='Windows UEFI firmware resource';$statusLabel='Vendor check needed'
         } else {
@@ -155,13 +161,15 @@ function Get-DeviceWatchInventory {
             if ($null -ne $signed) { if ($signed) { $description+=' Windows reports a signed driver.' } else { $description+=' Windows does not report this driver as signed.' } }
         }
         if ([int]$entity.ConfigManagerErrorCode -ne 0) { $description+=' Windows reports device problem code '+[string]$entity.ConfigManagerErrorCode+'.' }
-        $items.Add((New-DWItem @{
+        $newItem=(New-DWItem @{
             Id=(Get-DWPublicId $kind $name $provider $rowIdentity $IdentityKey)
             Name=$name;Kind=$kind;InstalledVersion=$installedVersion;Provider=$provider
             Description=$description;MatchDetails=$details;Method=$method;CheckedAt=$now
             StatusLabel=$statusLabel;PrivateHardwareIds=$hardwareIds;PrivateCompatibleIds=$compatibleIds
             Category=$(if ($isFirmware -and $name -match '^System Firmware$') { 'System firmware (BIOS/UEFI)' } else { Get-DWCategory $class $kind })
-        }))
+        })
+        $newItem | Add-Member -NotePropertyName TmpInstanceId -NotePropertyValue $instanceId
+        $items.Add($newItem)
     }
     try {
         if (Test-DWCancelled $ProgressState) { throw 'Inventory cancelled' }
@@ -202,7 +210,9 @@ function Get-DeviceWatchInventory {
                 $sameName=(($pdRec.Name -replace '\s','') -ne '' -and ($pdRec.Name -replace '\s','') -eq ($diskName -replace '\s',''))
                 $sameSize=($w32Size -gt 0 -and $pdRec.Size -gt 0 -and [Math]::Abs($pdRec.Size-$w32Size) -le [Math]::Max([double]67108864,0.005*$pdRec.Size))
                 # [double] above: an Int32 first argument makes PowerShell pick Max(int,int), which overflows on large disks.
-                if ($sameName -or $sameSize) { $storageFw=$pdRec.Firmware }
+                $nameKnown=(($pdRec.Name -replace '\s','') -ne '' -and ($diskName -replace '\s','') -ne '')
+                # Capacity can corroborate only when one side has no model name; two different names never match.
+                if ($sameName -or (-not $nameKnown -and $sameSize)) { $storageFw=$pdRec.Firmware }
             }
             if ($storageFw -and ($version -eq 'Not exposed' -or ($storageFw.Length -gt $version.Trim().Length -and $storageFw.StartsWith($version.Trim(),[StringComparison]::OrdinalIgnoreCase)))) { $version=$storageFw }
             $diskSizes.Add([pscustomobject]@{ Model=$diskName.Trim(); SizeGB=[Math]::Round(([double](Get-DWValue $disk 'Size' 0))/1e9) })
@@ -246,13 +256,16 @@ function Get-DeviceWatchInventory {
         try { $os=Get-CimInstance -ClassName Win32_OperatingSystem -Property Caption,Version,BuildNumber -OperationTimeoutSec (Get-DWRemainingSeconds $ProgressState 15) -ErrorAction Stop
             $specs.Add([pscustomobject]@{ Label='Windows'; Value=(([string]$os.Caption).Trim()+' (build '+[string]$os.BuildNumber+')') }) } catch {}
     }
+    if (-not (Test-DWCancelled $ProgressState)) { try { Update-DWDeviceNames $items $ProgressState } catch {} }
     $grouped=@{}
     foreach ($item in $items) {
         $key=$item.Id+'|'+$item.InstalledVersion
         if ($grouped.ContainsKey($key)) { $existing=$grouped[$key];$existing.PrivateHardwareIds=@(@($existing.PrivateHardwareIds)+@($item.PrivateHardwareIds) | Sort-Object -Unique);$existing.PrivateCompatibleIds=@(@($existing.PrivateCompatibleIds)+@($item.PrivateCompatibleIds) | Sort-Object -Unique) }
         else { $grouped[$key]=$item }
     }
-    return [pscustomobject]@{Items=@($grouped.Values | Sort-Object Kind,Name,InstalledVersion);Notices=@($notices.ToArray());SystemModel=$model;BoardModel=$boardModel;BoardMaker=$boardMaker;BoardProduct=$boardProduct;Specs=@($specs.ToArray())}
+    $final=@(Merge-DWIdenticalRows @($grouped.Values))
+    foreach ($item in $final) { if ($item.PSObject.Properties['TmpInstanceId']) { $item.PSObject.Properties.Remove('TmpInstanceId') } }
+    return [pscustomobject]@{Items=@($final | Sort-Object Kind,Name,InstalledVersion);Notices=@($notices.ToArray());SystemModel=$model;BoardModel=$boardModel;BoardMaker=$boardMaker;BoardProduct=$boardProduct;Specs=@($specs.ToArray())}
 }
 function Set-DWProgress {
     param([hashtable]$State,[string]$Message,[int]$Percent=0)
@@ -559,4 +572,137 @@ function Merge-DeviceWatchUpdates {
     }
     return @($merged.ToArray())
 }
-Export-ModuleMember -Function Get-DeviceWatchInventory,Search-DeviceWatchUpdates,Merge-DeviceWatchUpdates,Test-DeviceWatchHardwareMatch
+# ---------------------------------------------------------------------------------------------
+# Device naming. Windows often shows inbox-driver devices by class ("USB Input Device",
+# "Generic PnP Monitor"). The device's own reported product string (bus-reported description)
+# and a monitor's EDID name are trustworthy, local and specific. Parts of one physical device
+# (same container ID) that only use Windows' own drivers are shown as one row.
+# ---------------------------------------------------------------------------------------------
+$script:DWGenericName='^(USB (Input|Composite|Audio|Mass Storage|Serial|Video|Printing Support) Device.*|USB Audio Class.*|HID[- ]compliant .+|HID Keyboard Device|Generic (PnP |Non-PnP )?Monitor|Generic USB (Hub|Audio)|USB Root Hub.*|Generic Bluetooth .+|Bluetooth (LE )?(Device|Peripheral).*|Unknown USB Device.*|Standard (PS/2 )?Keyboard|Microsoft Bluetooth .+|Device Firmware|USB Serial Device.*|Audio Endpoint|Digital Audio Interface.*)$'
+function Get-DWDeviceProperties {
+    param([string[]]$InstanceIds,[hashtable]$ProgressState)
+    $out=@{}
+    if ($InstanceIds.Count -eq 0 -or -not (Get-Command Get-PnpDeviceProperty -ErrorAction SilentlyContinue)) { return $out }
+    for ($i=0; $i -lt $InstanceIds.Count; $i+=40) {
+        if ((Test-DWCancelled $ProgressState) -or (Get-DWRemainingSeconds $ProgressState 30) -lt 3) { break }
+        $chunk=@($InstanceIds[$i..([Math]::Min($i+39,$InstanceIds.Count-1))])
+        try {
+            foreach ($p in @(Get-PnpDeviceProperty -InstanceId $chunk -KeyName 'DEVPKEY_Device_BusReportedDeviceDesc','DEVPKEY_Device_ContainerId' -ErrorAction SilentlyContinue)) {
+                $id=([string]$p.InstanceId).ToUpperInvariant(); if (-not $out.ContainsKey($id)) { $out[$id]=@{} }
+                if ($null -ne $p.Data -and [string]$p.Data) { $out[$id][[string]$p.KeyName]=([string]$p.Data).Trim() }
+            }
+        } catch {}
+    }
+    return $out
+}
+function Get-DWMonitorNames {
+    param([hashtable]$ProgressState)
+    $out=@{}
+    try {
+        foreach ($m in @(Get-CimInstance -Namespace 'root/wmi' -ClassName WmiMonitorID -OperationTimeoutSec (Get-DWRemainingSeconds $ProgressState 10) -ErrorAction Stop)) {
+            $decode={ param($codes) (-join @(@($codes) | Where-Object { [int]$_ -gt 31 } | ForEach-Object { [char][int]$_ })).Trim() }
+            $name=& $decode $m.UserFriendlyName; $maker=& $decode $m.ManufacturerName
+            $inst=([string]$m.InstanceName -replace '_\d+$','').ToUpperInvariant()
+            if ($inst -and $name) { $out[$inst]=[pscustomobject]@{ Name=$name; Maker=$maker } }
+        }
+    } catch {}
+    return $out
+}
+function Update-DWDeviceNames {
+    param($Items,[hashtable]$ProgressState)
+    $cand=@($Items | Where-Object { $_.PSObject.Properties['TmpInstanceId'] -and [string]$_.TmpInstanceId -match '^(USB|HID|BTHENUM|BTHLE|BTHLEDEVICE|BTHHFENUM|DISPLAY|SWD)\\' })
+    if ($cand.Count -eq 0) { return }
+    $props=Get-DWDeviceProperties @($cand | ForEach-Object { [string]$_.TmpInstanceId }) $ProgressState
+    $monitors=if (@($cand | Where-Object { [string]$_.TmpInstanceId -match '^DISPLAY\\' }).Count) { Get-DWMonitorNames $ProgressState } else { @{} }
+    foreach ($item in $cand) {
+        $id=([string]$item.TmpInstanceId).ToUpperInvariant(); $p=if ($props.ContainsKey($id)) { $props[$id] } else { @{} }
+        $item | Add-Member -NotePropertyName TmpContainer -NotePropertyValue ([string]$p['DEVPKEY_Device_ContainerId']) -Force
+        if ([string]$item.Name -notmatch $script:DWGenericName) { continue }
+        $better=''
+        if ($monitors.ContainsKey($id)) { $mon=$monitors[$id]; $better=$mon.Name }
+        elseif ($p.ContainsKey('DEVPKEY_Device_BusReportedDeviceDesc')) { $better=$p['DEVPKEY_Device_BusReportedDeviceDesc'] }
+        if ($better -and $better -notmatch $script:DWGenericName -and $better -ne [string]$item.Name -and $better.Length -le 120) {
+            $item.Description=('Windows lists this as "'+$item.Name+'"; the device reports its own name. '+$item.Description).Trim()
+            $item.Name=$better
+        }
+    }
+    # One row per physical device for parts that only use Windows' own drivers.
+    $nullContainer='{00000000-0000-0000-ffff-ffffffffffff}'
+    $byContainer=@{}
+    foreach ($item in $cand) { $c=([string]$item.TmpContainer).ToLowerInvariant(); if ($c -and $c -ne $nullContainer) { if (-not $byContainer.ContainsKey($c)) { $byContainer[$c]=New-Object 'System.Collections.Generic.List[object]' }; $byContainer[$c].Add($item) } }
+    foreach ($group in $byContainer.Values) {
+        if ($group.Count -lt 2) { continue }
+        $lead=@($group | Where-Object { [string]$_.Name -notmatch $script:DWGenericName } | Sort-Object @{Expression={ if ([string]$_.TmpInstanceId -match '^USB\\') { 0 } else { 1 } }} | Select-Object -First 1)
+        $lead=if ($lead.Count) { $lead[0] } else { $group[0] }
+        $parts=New-Object 'System.Collections.Generic.List[string]'
+        foreach ($part in @($group)) {
+            if ([object]::ReferenceEquals($part,$lead)) { continue }
+            if ([string]$part.Provider -match '^(Microsoft|Microsoft Corporation|Microsoft Windows)$' -and [string]$part.Kind -eq 'driver') {
+                $lead.PrivateHardwareIds=@(@($lead.PrivateHardwareIds)+@($part.PrivateHardwareIds) | Sort-Object -Unique)
+                $lead.PrivateCompatibleIds=@(@($lead.PrivateCompatibleIds)+@($part.PrivateCompatibleIds) | Sort-Object -Unique)
+                $parts.Add([string]$part.Name); [void]$Items.Remove($part)
+            } elseif ([string]$part.Name -match $script:DWGenericName) { $part.Name=[string]$lead.Name+': '+[string]$part.Name }
+        }
+        if ($parts.Count) { $lead.Description=([string]$lead.Description+' Includes '+$parts.Count+' more Windows entr'+$(if ($parts.Count -eq 1) {'y'} else {'ies'})+' for the same physical device: '+((@($parts) | Select-Object -Unique) -join ', ')+'.').Trim() }
+    }
+    foreach ($item in $cand) { if ($item.PSObject.Properties['TmpContainer']) { $item.PSObject.Properties.Remove('TmpContainer') } }
+}
+# Windows lists one Processor entry per logical processor; identical ones are shown once with a count.
+function Merge-DWIdenticalRows {
+    param([object[]]$Rows)
+    $byKey=[ordered]@{}
+    foreach ($r in $Rows) {
+        $k=@([string]$r.Kind,[string]$r.Name,[string]$r.Provider,[string]$r.InstalledVersion,[string]$r.Category,(@($r.PrivateHardwareIds | Sort-Object) -join ';')) -join '|'
+        if ($byKey.Contains($k)) { $byKey[$k].Add($r) } else { $l=New-Object 'System.Collections.Generic.List[object]'; $l.Add($r); $byKey[$k]=$l }
+    }
+    foreach ($list in $byKey.Values) {
+        $first=$list[0]
+        # Only logical processors are folded: they are threads of one CPU package. Identical
+        # peripherals stay separate rows - each is a physical device that can be ignored on its own.
+        if ($list.Count -gt 1 -and [string]$first.Kind -eq 'driver' -and [string]$first.Category -eq 'Processor') {
+            $first.Name=[string]$first.Name+' ('+$list.Count+' logical processors)'
+            $first.Description=([string]$first.Description+' Windows lists one entry per logical processor ('+$list.Count+'); they are shown once.').Trim()
+            $first
+        } else { foreach ($r in $list) { $r } }
+    }
+}
+# ---------------------------------------------------------------------------------------------
+# Prototype: run the Windows Update search in a separate powershell.exe process, so a COM
+# failure (or a hung search) can only end that process. Results come back on stdout as JSON.
+# ---------------------------------------------------------------------------------------------
+function Invoke-DeviceWatchUpdateSearchIsolated {
+    [CmdletBinding()]
+    param([hashtable]$ProgressState,[ValidateRange(5,600)][int]$TimeoutSeconds=120)
+    $notices=New-Object 'System.Collections.Generic.List[string]';$checkedAt=[datetime]::UtcNow.ToString('o')
+    $fail={ param($msg,$cancelled,$timedOut) if ($msg) { $notices.Add($msg) }; [pscustomobject]@{Success=$false;Partial=$false;Cancelled=[bool]$cancelled;TimedOut=[bool]$timedOut;Updates=@();Notices=@($notices.ToArray());CheckedAt=$checkedAt;Isolated=$true} }
+    if (Test-DWCancelled $ProgressState) { return (& $fail 'The Windows Update scan was cancelled. Availability remains unverified.' $true $false) }
+    $module=(Join-Path $PSScriptRoot 'DeviceWatch.Inventory.psm1').Replace("'","''")
+    $child="`$ErrorActionPreference='Stop'; Import-Module '$module'; `$r=Search-DeviceWatchUpdates -TimeoutSeconds $TimeoutSeconds; `$j=`$r | ConvertTo-Json -Depth 6 -Compress; [Console]::Out.WriteLine('DWRESULT:'+[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(`$j)))"
+    $psi=New-Object Diagnostics.ProcessStartInfo
+    $psi.FileName=Join-Path $PSHOME 'powershell.exe'
+    $psi.Arguments='-NoProfile -NonInteractive -MTA -ExecutionPolicy Bypass -EncodedCommand '+[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($child))
+    $psi.UseShellExecute=$false;$psi.RedirectStandardOutput=$true;$psi.RedirectStandardError=$true;$psi.CreateNoWindow=$true
+    Set-DWProgress $ProgressState 'Checking the configured Windows update source (separate process)...' 38
+    $proc=[Diagnostics.Process]::Start($psi)
+    if ($null -ne $ProgressState) { $ProgressState['IsolatedPid']=$proc.Id }
+    $outTask=$proc.StandardOutput.ReadToEndAsync(); $errTask=$proc.StandardError.ReadToEndAsync()
+    $sw=[Diagnostics.Stopwatch]::StartNew(); $stopReason=''
+    try {
+        while (-not $proc.WaitForExit(200)) {
+            if (Test-DWCancelled $ProgressState) { $stopReason=$(if ($null -ne $ProgressState -and $ProgressState.ContainsKey('DeadlineExceeded') -and $ProgressState.DeadlineExceeded) {'deadline'} else {'cancel'}); break }
+            if ($sw.Elapsed.TotalSeconds -gt ($TimeoutSeconds+30)) { $stopReason='timeout'; break }
+            Set-DWProgress $ProgressState 'Checking the configured Windows update source (separate process)...' ([Math]::Min(68,38+[int]($sw.Elapsed.TotalSeconds/[Math]::Max(1,$TimeoutSeconds)*30)))
+        }
+        if ($stopReason) { try { $proc.Kill() } catch {}; [void]$proc.WaitForExit(5000) }
+        $text=''; try { if ($outTask.Wait(5000)) { $text=$outTask.Result } } catch {}
+    } finally { if ($null -ne $ProgressState) { $ProgressState.Remove('IsolatedPid') } }
+    if ($stopReason -eq 'cancel') { return (& $fail 'The Windows Update scan was cancelled. Availability remains unverified.' $true $false) }
+    if ($stopReason) { return (& $fail 'The Windows Update scan exceeded its time budget. Availability remains unverified.' $false $true) }
+    $line=@($text -split "`r?`n" | Where-Object { $_.StartsWith('DWRESULT:') } | Select-Object -Last 1)
+    if ($line.Count -eq 0) { return (& $fail ('The Windows Update check process stopped unexpectedly (exit 0x'+([int]$proc.ExitCode).ToString('X8')+'). DeviceWatch itself was not affected; availability remains unverified.') $false $false) }
+    try { $r=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($line[0].Substring(9))) | ConvertFrom-Json }
+    catch { return (& $fail 'The Windows Update check process returned an unreadable result. Availability remains unverified.' $false $false) }
+    $updates=@(foreach ($u in @($r.Updates)) { if ($null -ne $u) { $u | Add-Member -NotePropertyName HardwareIds -NotePropertyValue @($u.HardwareIds) -Force; $u } })
+    return [pscustomobject]@{Success=[bool]$r.Success;Partial=[bool]$r.Partial;Cancelled=[bool]$r.Cancelled;TimedOut=[bool]$r.TimedOut;Updates=$updates;Notices=@(@($r.Notices) | Where-Object { $_ });CheckedAt=[string]$r.CheckedAt;Isolated=$true}
+}
+Export-ModuleMember -Function Get-DeviceWatchInventory,Search-DeviceWatchUpdates,Merge-DeviceWatchUpdates,Test-DeviceWatchHardwareMatch,Invoke-DeviceWatchUpdateSearchIsolated

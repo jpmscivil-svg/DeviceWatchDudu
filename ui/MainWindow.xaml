@@ -134,7 +134,8 @@
             </DockPanel>
           </StackPanel>
           <StackPanel Grid.Column="1" Margin="20,0,0,0" VerticalAlignment="Bottom" HorizontalAlignment="Right">
-            <CheckBox x:Name="OnlineCheck" IsChecked="True" Content="Check online" Foreground="#4F6657" Margin="0,0,0,10" ToolTip="Checks your configured Windows update service and supported utility publishers. No updates are installed."/>
+            <CheckBox x:Name="OnlineCheck" IsChecked="True" Content="Check online" Foreground="#4F6657" Margin="0,0,0,4" ToolTip="Checks your configured Windows update service and supported publishers. No updates are installed."/>
+            <TextBlock x:Name="RefreshOnline" Text="Refresh online data" Foreground="#346B50" FontSize="11" Cursor="Hand" TextDecorations="Underline" Margin="0,0,0,10" ToolTip="Forget online answers saved during this session and scan again with fresh data"/>
             <Button x:Name="AddPortable" Content="Add portable utility" Padding="11,7"/>
           </StackPanel>
         </Grid>
@@ -170,10 +171,10 @@
                       <Setter Property="Template">
                         <Setter.Value>
                           <ControlTemplate TargetType="{x:Type GroupItem}">
-                            <Expander IsExpanded="True" BorderThickness="0,0,0,1" BorderBrush="#E2E8E3" Background="#F5F7F5" Padding="0">
+                            <Expander IsExpanded="{Binding Name.IsExpanded, Mode=TwoWay}" BorderThickness="0,0,0,1" BorderBrush="#E2E8E3" Background="#F5F7F5" Padding="0">
                               <Expander.Header>
                                 <StackPanel Orientation="Horizontal" Margin="4,7">
-                                  <TextBlock Text="{Binding Name}" FontWeight="SemiBold" Foreground="#24332A"/>
+                                  <TextBlock Text="{Binding Name.Title}" FontWeight="SemiBold" Foreground="#24332A"/>
                                   <TextBlock Text="{Binding ItemCount, StringFormat=' ({0})'}" Foreground="#68786D"/>
                                 </StackPanel>
                               </Expander.Header>
@@ -204,7 +205,10 @@
                 <TextBlock Text="Installed version" Foreground="#68786D" FontSize="11"/>
                 <TextBlock x:Name="DetailInstalled" Text="-" FontFamily="Consolas" TextWrapping="Wrap" Margin="0,4,0,13"/>
                 <TextBlock Text="Available version / result" Foreground="#68786D" FontSize="11"/>
-                <TextBlock x:Name="DetailAvailable" Text="Not checked" FontFamily="Consolas" TextWrapping="Wrap" Margin="0,4,0,17"/>
+                <TextBlock x:Name="DetailAvailable" Text="Not checked" FontFamily="Consolas" TextWrapping="Wrap" Margin="0,4,0,13"/>
+                <TextBlock Text="Evidence" Foreground="#68786D" FontSize="11"/>
+                <TextBlock x:Name="DetailEvidence" Text="-" TextWrapping="Wrap" FontWeight="SemiBold" Margin="0,4,0,2"/>
+                <TextBlock x:Name="DetailChecked" Text="" Foreground="#68786D" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,13"/>
                 <TextBlock Text="Compatibility" Foreground="#68786D" FontSize="11"/>
                 <TextBlock x:Name="DetailMatch" Text="-" TextWrapping="Wrap" Margin="0,4,0,14"/>
                 <TextBlock Text="Cost / licence" Foreground="#68786D" FontSize="11"/>
@@ -213,6 +217,8 @@
                 <TextBlock x:Name="DetailSource" Text="-" TextWrapping="Wrap" Margin="0,4,0,14"/>
                 <TextBlock x:Name="DetailNotes" Text="" Foreground="#506257" FontSize="11" TextWrapping="Wrap" Margin="0,4,0,17"/>
                 <Button x:Name="OpenSource" Content="Open official source" Style="{StaticResource PrimaryButton}" IsEnabled="False" HorizontalContentAlignment="Center"/>
+                <Button x:Name="DownloadItem" Content="Download" Visibility="Collapsed" HorizontalContentAlignment="Center" Margin="0,9,0,0" ToolTip="Downloads from the manufacturer, verifies the file and saves it to Downloads\DeviceWatch. Nothing is installed."/>
+                <Button x:Name="CheckItemOnline" Content="Check online" IsEnabled="False" HorizontalContentAlignment="Center" Margin="0,9,0,0" ToolTip="Check only this device against its official sources"/>
                 <Button x:Name="IgnoreItem" Content="Ignore this item" Background="Transparent" BorderThickness="0" Foreground="#68786D" HorizontalContentAlignment="Center" Margin="0,9,0,0" IsEnabled="False"/>
               </StackPanel>
             </ScrollViewer>

@@ -49,7 +49,8 @@ function Get-DeviceWatchScan {
         [hashtable]$ProgressState = @{},
         [string[]]$PortablePaths = @(),
         [int]$WindowsUpdateTimeoutSeconds = 120,
-        [ValidateRange(5,900)][int]$OverallTimeoutSeconds = 360
+        [ValidateRange(5,900)][int]$OverallTimeoutSeconds = 360,
+        [switch]$IsolateWindowsUpdate
     )
     if (-not $ProgressState.ContainsKey('CancelRequested')) { $ProgressState.CancelRequested = $false }
     $ProgressState.DeadlineUtc=[datetime]::UtcNow.AddSeconds($OverallTimeoutSeconds)
@@ -80,9 +81,10 @@ function Get-DeviceWatchScan {
     if ($Online -and -not (Test-DWScanStop $ProgressState)) {
         $ProgressState.Phase = 'Checking the configured Windows update service...'
         $ProgressState.Percent = 35
-        $updateScan = Search-DeviceWatchUpdates -ProgressState $ProgressState -TimeoutSeconds $WindowsUpdateTimeoutSeconds
+        $updateScan = if ($IsolateWindowsUpdate) { Invoke-DeviceWatchUpdateSearchIsolated -ProgressState $ProgressState -TimeoutSeconds $WindowsUpdateTimeoutSeconds } else { Search-DeviceWatchUpdates -ProgressState $ProgressState -TimeoutSeconds $WindowsUpdateTimeoutSeconds }
         foreach ($notice in @($updateScan.Notices)) { if ($notice) { $notices.Add([string]$notice) } }
         $hardware = @(Merge-DeviceWatchUpdates -Items $hardware -ScanResult $updateScan)
+        Save-DWBaseState $hardware
         if ($updateScan.Success) { $windowsStatus = 'Windows update check completed' }
         elseif ($updateScan.TimedOut) { $windowsStatus = 'Windows update check timed out'; $windowsTimedOut=$true }
         elseif ($updateScan.Cancelled) { $windowsStatus = 'Windows update check cancelled' }
@@ -101,16 +103,20 @@ function Get-DeviceWatchScan {
             $boardProduct = if ($inventory.PSObject.Properties['BoardProduct']) { [string]$inventory.BoardProduct } else { '' }
             $asusScan = Update-DeviceWatchAsusBios -Items $hardware -BoardMaker $boardMaker -BoardProduct $boardProduct -ProgressState $ProgressState
             foreach ($notice in @($asusScan.Notices)) { if ($notice) { $notices.Add([string]$notice) } }
+            $nvidiaScan = Update-DeviceWatchNvidiaDrivers -Items $hardware -ProgressState $ProgressState
+            foreach ($notice in @($nvidiaScan.Notices)) { if ($notice) { $notices.Add([string]$notice) } }
         }
         if (-not (Test-DWScanStop $ProgressState)) {
             $ProgressState.Phase = 'Checking supported utility publishers...'
             $ProgressState.Percent = 85
+            Save-DWBaseState $utilities
             $utilityScan = Update-DeviceWatchUtilities -Items $utilities -ProgressState $ProgressState
             $utilities = @($utilityScan.Items)
             foreach ($notice in @($utilityScan.Notices)) { if ($notice) { $notices.Add([string]$notice) } }
         }
     }
     if (-not $Online) {
+        Save-DWBaseState @($hardware + $utilities)
         $notices.Add('Local inventory only. Enable online checks and scan again to look for update offers.')
     }
     if ($ProgressState.CancelRequested) {
@@ -121,12 +127,15 @@ function Get-DeviceWatchScan {
     }
     $boardModel = if ($inventory.PSObject.Properties['BoardModel']) { [string]$inventory.BoardModel } else { '' }
     $items = @(Add-DeviceWatchSupportLinks -Items @($hardware + $utilities) -SystemModel ([string]$inventory.SystemModel) -BoardModel $boardModel)
+    $items = @(Set-DeviceWatchEvidence $items)
     $ProgressState.Percent = 100
     $ProgressState.Phase = if ($ProgressState.DeadlineExceeded) {'Scan time budget exceeded'} elseif ($ProgressState.CancelRequested) {'Scan cancelled'} else {'Scan complete'}
     [pscustomobject]@{
         Items = $items
         Notices = @($notices | Select-Object -Unique)
         SystemModel = [string]$inventory.SystemModel
+        BoardMaker = $(if ($inventory.PSObject.Properties['BoardMaker']) { [string]$inventory.BoardMaker } else { '' })
+        BoardProduct = $(if ($inventory.PSObject.Properties['BoardProduct']) { [string]$inventory.BoardProduct } else { '' })
         Specs = @($(if ($inventory.PSObject.Properties['Specs']) { $inventory.Specs } else { @() }))
         OnlineRequested = [bool]$Online
         WindowsUpdateStatus = $windowsStatus
@@ -172,6 +181,63 @@ function Write-DeviceWatchPreferences {
     finally { if ($temporary -and [IO.File]::Exists($temporary)) { try { [IO.File]::Delete($temporary) } catch {} } }
 }
 
+# The state each row had before any online publisher check, so a per-device "Check online" starts
+# from the same evidence as a full scan (Windows Update offers stay; publisher results are redone).
+$script:DWBaseFields=@('Name','Description','Status','StatusLabel','AvailableVersion','MatchDetails','SourceName','SourceUrl','ActionTarget','ActionLabel','ReleaseNotes','Evidence','DownloadUrl','DownloadSha256','DownloadSigner','DownloadSize')
+function Save-DWBaseState {
+    param([AllowEmptyCollection()][object[]]$Items=@())
+    foreach ($item in $Items) {
+        if ($null -eq $item -or $item.PSObject.Properties['PrivateBaseState']) { continue }
+        $state=@{}; foreach ($f in $script:DWBaseFields) { $p=$item.PSObject.Properties[$f]; $state[$f]=if ($null -ne $p) { $p.Value } else { $null } }
+        $item | Add-Member -NotePropertyName PrivateBaseState -NotePropertyValue $state -Force
+    }
+}
+function Test-DeviceWatchItemCheckable {
+    [CmdletBinding()]
+    param($Item,[string]$BoardMaker='')
+    $kind=[string]$Item.Kind; $name=[string]$Item.Name; $provider=[string]$Item.Provider
+    $ids=@($(if ($Item.PSObject.Properties['PrivateHardwareIds']) { $Item.PrivateHardwareIds } else { @() }))
+    if ($kind -eq 'utility') { return [pscustomobject]@{ Supported=$true; Reason='' } }
+    if ($kind -eq 'firmware') {
+        if ($name -eq 'System BIOS / UEFI') { if ($BoardMaker -match '(?i)\bASUS|ASUSTeK') { return [pscustomobject]@{ Supported=$true; Reason='' } } else { return [pscustomobject]@{ Supported=$false; Reason='Online BIOS checks currently cover ASUS motherboards.' } } }
+        if ([string]$Item.Method -eq 'Windows disk firmware inventory') { if ($name -match '(?i)^Samsung') { return [pscustomobject]@{ Supported=$true; Reason='' } } else { return [pscustomobject]@{ Supported=$false; Reason='Online SSD firmware checks currently cover Samsung drives.' } } }
+        if (@($ids | Where-Object { [string]$_ -match '^UEFI\\RES_\{' }).Count) { return [pscustomobject]@{ Supported=$true; Reason='' } }
+        return [pscustomobject]@{ Supported=$false; Reason='Windows does not expose enough about this firmware to look it up.' }
+    }
+    if ($provider -match '^(Microsoft|Microsoft Corporation|Microsoft Windows)$') { return [pscustomobject]@{ Supported=$false; Reason='Uses a driver built into Windows; Windows Update covers it.' } }
+    if (@($ids | Where-Object { [string]$_ -match '^(PCI|HDAUDIO|USB|HID|INTELAUDIO|ACPI)\\' }).Count) { return [pscustomobject]@{ Supported=$true; Reason='' } }
+    return [pscustomobject]@{ Supported=$false; Reason='No public lookup is available for this kind of device.' }
+}
+function Invoke-DeviceWatchItemCheck {
+    [CmdletBinding()]
+    param([Parameter(Mandatory=$true)]$Item,[string]$BoardMaker='',[string]$BoardProduct='',[hashtable]$ProgressState=@{},[switch]$Refresh)
+    if (-not $ProgressState.ContainsKey('CancelRequested')) { $ProgressState.CancelRequested=$false }
+    $ProgressState.DeadlineUtc=[datetime]::UtcNow.AddSeconds(120); $ProgressState.DeadlineExceeded=$false
+    $copy=$Item.PSObject.Copy()
+    if ($copy.PSObject.Properties['PrivateBaseState']) { $base=$copy.PrivateBaseState; foreach ($f in $base.Keys) { $copy | Add-Member -NotePropertyName $f -NotePropertyValue $base[$f] -Force } }
+    $notices=New-Object 'System.Collections.Generic.List[string]'
+    $check=Test-DeviceWatchItemCheckable $copy $BoardMaker
+    if (-not $check.Supported) { return [pscustomobject]@{ Item=$Item; Notices=@($check.Reason); Checked=$false } }
+    Set-DeviceWatchOnlineRefresh ([bool]$Refresh)
+    try {
+        $ProgressState.Phase='Checking '+[string]$copy.Name+' online...'; $ProgressState.Percent=20
+        $runs=@()
+        if ($copy.Kind -eq 'utility') { $u=Update-DeviceWatchUtilities -Items @($copy) -ProgressState $ProgressState; if (@($u.Items).Count) { $copy=@($u.Items)[0] }; $runs+=$u }
+        elseif ($copy.Name -eq 'System BIOS / UEFI') { $runs+=Update-DeviceWatchAsusBios -Items @($copy) -BoardMaker $BoardMaker -BoardProduct $BoardProduct -ProgressState $ProgressState }
+        elseif ([string]$copy.Method -eq 'Windows disk firmware inventory') { $runs+=Update-DeviceWatchSamsungFirmware -Items @($copy) -ProgressState $ProgressState }
+        else {
+            $runs+=Update-DeviceWatchCatalogDrivers -Items @($copy) -ProgressState $ProgressState -BudgetSeconds 100
+            if ($copy.Kind -eq 'driver') { $ProgressState.Percent=70; $runs+=Update-DeviceWatchNvidiaDrivers -Items @($copy) -ProgressState $ProgressState }
+        }
+        foreach ($r in $runs) { foreach ($n in @($r.Notices)) { if ($n) { $notices.Add([string]$n) } } }
+        $copy | Add-Member -NotePropertyName CheckedAt -NotePropertyValue ([DateTimeOffset]::Now.ToString('o')) -Force
+        if ($ProgressState.CancelRequested) { return [pscustomobject]@{ Item=$Item; Notices=@('Check cancelled; the previous result was kept.'); Checked=$false } }
+        if ($ProgressState.DeadlineExceeded) { $notices.Add('The online check reached its time limit; results may be incomplete.') }
+        [void](Set-DeviceWatchEvidence @($copy))
+        $ProgressState.Percent=100; $ProgressState.Phase='Online check complete.'
+        return [pscustomobject]@{ Item=$copy; Notices=@($notices.ToArray() | Select-Object -Unique); Checked=$true }
+    } finally { Set-DeviceWatchOnlineRefresh $false }
+}
 function Get-DeviceWatchDemoResult {
     # Synthetic records only; never collected from a developer's machine.
     $definitions = @(
@@ -201,6 +267,7 @@ function Get-DeviceWatchDemoResult {
             Category=$(switch ($d[1]) { 'firmware' { 'Storage firmware' } 'utility' { 'Hardware utilities' } default { 'Graphics' } })
         }
     }
+    $items = @(Set-DeviceWatchEvidence $items)
     [pscustomobject]@{
         Items=$items; Notices=@('Demo mode: synthetic examples. No hardware scan or network request was made.')
         Specs=@([pscustomobject]@{Label='Computer';Value='Example PC'},[pscustomobject]@{Label='Processor';Value='Example 8-core processor'},[pscustomobject]@{Label='Memory';Value='32 GB'})
@@ -209,4 +276,4 @@ function Get-DeviceWatchDemoResult {
     }
 }
 
-Export-ModuleMember -Function Get-DeviceWatchScan, Get-DeviceWatchPreferencesPath, Read-DeviceWatchPreferences, Write-DeviceWatchPreferences, Get-DeviceWatchDemoResult
+Export-ModuleMember -Function Get-DeviceWatchScan, Get-DeviceWatchPreferencesPath, Read-DeviceWatchPreferences, Write-DeviceWatchPreferences, Get-DeviceWatchDemoResult, Test-DeviceWatchItemCheckable, Invoke-DeviceWatchItemCheck

@@ -40,25 +40,21 @@ try {
 $asusRel = & $prov { Get-DWAsusBiosReleases (Invoke-DWCatalogGet ('https://www.asus.com/support/api/product.asmx/GetPDBIOS?website=global&model=' + [Uri]::EscapeDataString('ProArt Z790-CREATOR WIFI')) 30) }
 Write-Output ('LIVE ASUS releases parsed: ' + @($asusRel).Count + '; newest=' + @($asusRel)[0].Version + ' (' + @($asusRel)[0].Date + ')')
 if (@($asusRel).Count -lt 1) { Write-Output 'LIVE FAIL: ASUS BIOS list not parsed'; $fail++ }
-# Probe (informational): firmware capsule identification by ESRT GUID.
-function Get-ProbeText { param($u) try { $r = Invoke-WebRequest -UseBasicParsing -TimeoutSec 40 -Uri $u -Headers @{ 'User-Agent' = 'DeviceWatch' }; return $r.Content } catch { return 'ERR ' + $_.Exception.Message } }
-foreach ($qq in @('Surface UEFI', 'Surface Pro firmware', 'Intel Corporation Firmware', 'Lenovo firmware')) {
-    $h = & $prov { param($k) Invoke-DWCatalogGet ('https://www.catalog.update.microsoft.com/Search.aspx?q=' + [Uri]::EscapeDataString($k)) 30 } $qq
-    $ids = @([regex]::Matches($h, '<tr id="([0-9a-f-]{36})_R\d+"') | ForEach-Object { $_.Groups[1].Value } | Select-Object -First 3)
-    $titles = @([regex]::Matches($h, '(?s)_C1_R\d+"[^>]*>(.*?)</td>') | Select-Object -First 3 | ForEach-Object { ($_.Groups[1].Value -replace '<[^>]+>', ' ' -replace '\s+', ' ').Trim() })
-    $cls = @([regex]::Matches($h, '(?s)_C3_R\d+"[^>]*>(.*?)</td>') | Select-Object -First 3 | ForEach-Object { ($_.Groups[1].Value -replace '\s+', ' ').Trim() })
-    Write-Output ('PROBE FWQ "' + $qq + '" rows=' + ([regex]::Matches($h, '<tr id="[0-9a-f-]{36}_R')).Count + ' titles=' + ($titles -join ' | ') + ' class=' + ($cls -join ' | ') + ' noresult=' + ($h -match 'did not return any results|ctl00_catalogBody_noResultText'))
-    foreach ($gid in $ids) {
-        $d = & $prov { param($x) Get-DWCatalogDetail (Invoke-DWCatalogGet ('https://www.catalog.update.microsoft.com/ScopedViewInline.aspx?updateid=' + $x) 30) } $gid
-        $u = @($d.HardwareIds | Where-Object { $_ -like 'uefi*' } | Select-Object -First 2)
-        if ($u.Count) {
-            Write-Output ('PROBE FWQ detail uefi=' + ($u -join ','))
-            $g = [regex]::Match($u[0], '([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})').Groups[1].Value
-            foreach ($form in @($g, ('{' + $g + '}'), ('UEFI\RES_{' + $g + '}'))) { $s = & $prov { param($k) Get-DWCatalogSearch $k 30 1 $null } $form; Write-Output ('PROBE FWQ by "' + $form + '" total=' + $s.Total + ' kept=' + @($s.Rows).Count) }
-            $lv = Get-ProbeText ('https://fwupd.org/lvfs/search?value=' + $g); Write-Output ('PROBE LVFS ' + $g + ' len=' + $lv.Length + ' title=' + ([regex]::Match($lv, '(?is)<title>(.*?)</title>').Groups[1].Value.Trim()) + ' hits=' + (([regex]::Matches($lv, '(?is)<a[^>]*href="(/lvfs/devices/[^"]+)"[^>]*>([^<]+)</a>') | Select-Object -First 3 | ForEach-Object { $_.Groups[1].Value + '=' + $_.Groups[2].Value.Trim() }) -join ' ; '))
-            break
-        }
-    }
-}
-$lv2 = Get-ProbeText 'https://fwupd.org/lvfs/search?value=ThinkPad'; Write-Output ('PROBE LVFS ThinkPad len=' + $lv2.Length + ' sample=' + (([regex]::Matches($lv2, '(?is)<a[^>]*href="(/lvfs/devices/[^"]+)"[^>]*>([^<]+)</a>') | Select-Object -First 2 | ForEach-Object { $_.Groups[1].Value + '=' + $_.Groups[2].Value.Trim() }) -join ' ; ') + ' guids=' + (([regex]::Matches($lv2, '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}') | Select-Object -First 2 | ForEach-Object { $_.Value }) -join ','))
+# 4) NVIDIA's driver service through DeviceWatch (public product, simulated Windows 11 x64 desktop).
+$gpu = [pscustomobject]@{ Id = 'x'; Name = 'NVIDIA Quadro P2200'; Kind = 'driver'; Provider = 'NVIDIA'; Category = 'Graphics'; InstalledVersion = '31.0.15.3000'; AvailableVersion = 'Not verified'; Status = 'Review'; StatusLabel = ''; MatchDetails = ''; PrivateHardwareIds = @('PCI\VEN_10DE&DEV_1C31') }
+& $prov { param($i) $script:DWHostPlatform = [pscustomobject]@{ Build = 26200; Arch = 'AMD64' }; [void](Update-DeviceWatchNvidiaDrivers -Items @($i)) } $gpu
+Write-Output ('LIVE NVIDIA: status=' + $gpu.Status + ' evidence=' + $gpu.Evidence + ' latest=' + $gpu.AvailableVersion + ' page=' + $gpu.ActionTarget + ' download=' + (Test-DeviceWatchDownloadUrl $gpu.DownloadUrl))
+if ($gpu.Status -ne 'Available' -or -not (Test-DeviceWatchActionTarget $gpu.ActionTarget) -or -not (Test-DeviceWatchDownloadUrl $gpu.DownloadUrl)) { Write-Output 'LIVE FAIL: NVIDIA driver service not usable'; $fail++ }
+# 5) ASUS board page verified by its title.
+$page = & $prov { Get-DWVerifiedAsusPage 'ProArt Z790-CREATOR WIFI' 30 }
+Write-Output ('LIVE ASUS page: ' + $page)
+if (-not $page) { Write-Output 'LIVE FAIL: ASUS board page not verified'; $fail++ }
+# 6) LVFS firmware identity for a GUID taken from a real public LVFS device page.
+try {
+    $devPage = & $prov { Invoke-DWCatalogGet 'https://fwupd.org/lvfs/devices/com.lenovo.ThinkPadR1FRM.firmware' 30 }
+    $g = [regex]::Match($devPage, '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}').Value
+    $id = & $prov { param($x) Get-DWLvfsIdentity $x $null 30 } $g
+    Write-Output ('LIVE LVFS: guid=' + $g + ' name=' + $(if ($id) { $id.Name + ' url=' + $id.Url } else { 'not found' }))
+    if (-not $g) { Write-Output 'LIVE NOTE: no GUID on the LVFS sample page (informational)' } elseif (-not $id) { Write-Output 'LIVE FAIL: LVFS GUID lookup did not identify a known public GUID'; $fail++ }
+} catch { Write-Output ('LIVE NOTE: LVFS unreachable: ' + $_.Exception.Message) }
 if ($fail) { exit 1 } else { Write-Output 'LIVE PASS' }
