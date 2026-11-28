@@ -50,6 +50,11 @@ jobs:
         run: |
           powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\claude\Test-ClaudeRound2.ps1 -RepoRoot . -Label current -OutFile "$env:OUT\claude-round2-current.json" *>&1 | Tee-Object "$env:OUT\claude-round2-current.txt"
           powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\claude\Test-ClaudeRound2.ps1 -RepoRoot "$env:RUNNER_TEMP\baseline" -Label baseline -OutFile "$env:OUT\claude-round2-baseline.json" *>&1 | Tee-Object "$env:OUT\claude-round2-baseline.txt"
+      - name: Real Windows Update Agent + CIM integration (search only)
+        shell: powershell
+        continue-on-error: true
+        timeout-minutes: 30
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\claude\Test-ClaudeWuaIntegration.ps1 -RepoRoot . -OutFile "$env:OUT\claude-wua.json" *>&1 | Tee-Object "$env:OUT\claude-wua.txt"
       - name: Claude matcher benchmark (baseline vs branch)
         shell: powershell
         continue-on-error: true
@@ -67,11 +72,6 @@ jobs:
         continue-on-error: true
         timeout-minutes: 5
         run: .\tests\Measure-DeviceWatch.ps1 -BaselinePath "$env:RUNNER_TEMP\baseline\src\DeviceWatch.Inventory.psm1" *>&1 | Tee-Object "$env:OUT\gpt-benchmark.txt"
-      - name: Real Windows Update Agent + CIM integration (search only)
-        shell: powershell
-        continue-on-error: true
-        timeout-minutes: 30
-        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\claude\Test-ClaudeWuaIntegration.ps1 -RepoRoot . -OutFile "$env:OUT\claude-wua.json" *>&1 | Tee-Object "$env:OUT\claude-wua.txt"
       - uses: actions/upload-artifact@v4   # TODO: pin to a full commit SHA
         if: always()
         with:
