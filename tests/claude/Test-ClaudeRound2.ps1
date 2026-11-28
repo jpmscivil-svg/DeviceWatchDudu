@@ -486,21 +486,22 @@ Invoke-ClaudeCase 'C-G08' 'Regression' 'G08: full firmware from the storage API 
     $d = @([pscustomobject]@{ Model = 'Synthetic SSD 2TB'; FirmwareRevision = '4B2Q'; Manufacturer = 'x'; PNPDeviceID = 'SCSI\DISK&VEN_S\CLAUDE-8'; Index = 0; Size = 2000396321280 })
     $same = Invoke-CMockInventory @() $d $claudeKey @() @([pscustomobject]@{ DeviceId = '0'; FirmwareVersion = '4B2QJXD7'; FriendlyName = 'Synthetic SSD 2TB'; Size = 2000398934016 })
     $other = Invoke-CMockInventory @() $d $claudeKey @() @([pscustomobject]@{ DeviceId = '0'; FirmwareVersion = '4B2QZZZ9'; FriendlyName = 'Different USB stick'; Size = 32000000000 })
-    $v1 = @($same.Items | Where-Object { $_.Kind -eq 'firmware' -and $_.Name -like 'Synthetic SSD*' })[0].InstalledVersion
-    $v2 = @($other.Items | Where-Object { $_.Kind -eq 'firmware' -and $_.Name -like 'Synthetic SSD*' })[0].InstalledVersion
-    @{ Pass = ($v1 -eq '4B2QJXD7' -and $v2 -eq '4B2Q'); Detail = 'corroborated=' + $v1 + ' uncorroborated=' + $v2 }
+    $v1 = (@($same.Items | Where-Object { $_.Kind -eq 'firmware' -and $_.Name -like 'Synthetic SSD*' }) | Select-Object -First 1 -ExpandProperty InstalledVersion)
+    $v2 = (@($other.Items | Where-Object { $_.Kind -eq 'firmware' -and $_.Name -like 'Synthetic SSD*' }) | Select-Object -First 1 -ExpandProperty InstalledVersion)
+    @{ Pass = ($v1 -eq '4B2QJXD7' -and $v2 -eq '4B2Q'); Detail = 'corroborated=' + $v1 + ' uncorroborated=' + $v2 + ' rows=' + ((@($same.Items) | ForEach-Object { $_.Name }) -join ';') + ' notices=' + (@($same.Notices) -join ';') }
 } $hasG
 Invoke-ClaudeCase 'C-G09' 'Regression' 'G09: settled parked searches are released; two unsettled ones block new searches with a restart notice' {
     $slot = 'DeviceWatch.UnsettledSearches'; $saved = [AppDomain]::CurrentDomain.GetData($slot)
     try {
         $list = New-Object System.Collections.ArrayList
-        [void]$list.Add(@([pscustomobject]@{ IsCompleted = $true }, $null, $null, $null, $null))
-        [void]$list.Add(@([pscustomobject]@{ IsCompleted = $false }, $null, $null, $null, $null))
+        [void]$list.Add(@([pscustomobject]@{ IsCompleted = $true }, $null, $null, $null, $null, $true))
+        [void]$list.Add(@([pscustomobject]@{ IsCompleted = $false }, $null, $null, $null, $null, $true))
         [AppDomain]::CurrentDomain.SetData($slot, $list)
         $script:cFactory = 0
         $r1 = Search-DeviceWatchUpdates -TimeoutSeconds 5 -SessionFactory { $script:cFactory++; throw 'synthetic session' }
         $afterSweep = $list.Count; $calls1 = $script:cFactory
-        [void]$list.Add(@([pscustomobject]@{ IsCompleted = $false }, $null, $null, $null, $null))
+        [void]$list.Add(@([pscustomobject]@{ IsCompleted = $false }, $null, $null, $null, $null, $true))
+        [void]$list.Add(@([pscustomobject]@{ IsCompleted = $false }, $null, $null, $null, $null, $false))   # a real (non-synthetic) entry must not count here
         $r2 = Search-DeviceWatchUpdates -TimeoutSeconds 5 -SessionFactory { $script:cFactory++; throw 'synthetic session' }
         $blocked = ($script:cFactory -eq $calls1 -and @($r2.Notices) -match 'Restart DeviceWatch')
         @{ Pass = ($afterSweep -eq 1 -and $calls1 -eq 1 -and $blocked -and -not $r2.Success); Detail = 'afterSweep=' + $afterSweep + ' factoryCalls=' + $script:cFactory + ' blocked=' + [bool]$blocked }

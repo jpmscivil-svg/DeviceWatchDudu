@@ -297,6 +297,7 @@ namespace DeviceWatch.Native {
 # Searches whose abort had not settled are parked (see Search-DeviceWatchUpdates). Finish and release any
 # that have since completed; return how many are still pending.
 function Clear-DWParkedSearches {
+    param([bool]$Synthetic=$false)
     $parked=[AppDomain]::CurrentDomain.GetData('DeviceWatch.UnsettledSearches')
     if ($null -eq $parked) { return 0 }
     foreach ($entry in @($parked.ToArray())) {
@@ -308,7 +309,7 @@ function Clear-DWParkedSearches {
         foreach ($comObject in @($entry[4],$job,$searcher,$entry[2])) { if ($null -ne $comObject -and [Runtime.InteropServices.Marshal]::IsComObject($comObject)) { try { [void][Runtime.InteropServices.Marshal]::ReleaseComObject($comObject) } catch {} } }
         $parked.Remove($entry)
     }
-    return $parked.Count
+    return @($parked.ToArray() | Where-Object { $_.Count -gt 5 -and [bool]$_[5] -eq $Synthetic }).Count
 }
 function Search-DeviceWatchUpdates {
     [CmdletBinding()]
@@ -316,7 +317,7 @@ function Search-DeviceWatchUpdates {
     $notices=New-Object 'System.Collections.Generic.List[string]';$updates=New-Object 'System.Collections.Generic.List[object]'
     $checkedAt=[datetime]::UtcNow.ToString('o');$success=$false;$partial=$false;$cancelled=$false;$timedOut=$false
     $session=$null;$searcher=$null;$job=$null;$result=$null;$callback=$null;$scanStage='initialization'
-    if ((Clear-DWParkedSearches) -ge 2) {
+    if ((Clear-DWParkedSearches ($null -ne $SessionFactory)) -ge 2) {
         $notices.Add('Earlier cancelled Windows Update searches have not finished closing. Restart DeviceWatch to search Windows Update again.')
         if ($null -ne $ProgressState) { $ProgressState['Completed']=$true;$ProgressState['Cancelled']=$false;$ProgressState['Percent']=84;$ProgressState['Phase']='Scan incomplete; review notices.';$ProgressState['Message']=$ProgressState['Phase'] }
         return [pscustomobject]@{Success=$false;Partial=$false;Cancelled=$false;TimedOut=$false;Updates=@();Notices=@($notices.ToArray());CheckedAt=$checkedAt}
@@ -440,7 +441,7 @@ function Search-DeviceWatchUpdates {
             # Process-wide parking list: survives this runspace so finalizers cannot release early.
             $parked=[AppDomain]::CurrentDomain.GetData('DeviceWatch.UnsettledSearches')
             if ($null -eq $parked) { $parked=New-Object 'System.Collections.ArrayList'; [AppDomain]::CurrentDomain.SetData('DeviceWatch.UnsettledSearches',$parked) }
-            [void]$parked.Add(@($job,$searcher,$session,$callback,$result))
+            [void]$parked.Add(@($job,$searcher,$session,$callback,$result,($null -ne $SessionFactory)))
         }
         if ($null -ne $ProgressState) {
             $ProgressState['Completed']=$true;$ProgressState['Cancelled']=$cancelled;$ProgressState['Percent']=84

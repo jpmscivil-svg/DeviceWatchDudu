@@ -398,7 +398,7 @@ function Get-DWCatalogSearch {
  param([string]$Key,[int]$TimeoutSec,[int]$MaxPages=15,[hashtable]$ProgressState)
  $url='https://www.catalog.update.microsoft.com/Search.aspx?q='+[Uri]::EscapeDataString($Key)
  $html=Invoke-DWCatalogGet $url $TimeoutSec
- $rows=New-Object 'System.Collections.Generic.List[object]'; foreach ($r in @(Get-DWCatalogRows $html)) { $rows.Add($r) }
+ $rows=New-Object 'System.Collections.Generic.List[object]'; $pageRows=Get-DWCatalogRows $html; foreach ($r in $pageRows) { $rows.Add($r) }   # Get-DWCatalogRows returns one array object; @() would nest it
  $paging=Get-DWCatalogPaging $html; $read=1; $total=$paging.Total; $pages=$paging.Pages
  while ($pages -gt $read -and $read -lt $MaxPages -and -not (Test-DWProviderStop $ProgressState)) {
   if (-not $paging.Form.ContainsKey('__VIEWSTATE')) { break }
@@ -406,7 +406,7 @@ function Get-DWCatalogSearch {
   try { $html=Invoke-DWCatalogGet $url $TimeoutSec $form } catch { break }   # later page failed: result is incomplete, not an error
   $paging=Get-DWCatalogPaging $html
   if ($paging.Page -ne ($read+1)) { break }   # unexpected page: stop rather than double count
-  foreach ($r in @(Get-DWCatalogRows $html)) { $rows.Add($r) }
+  $pageRows=Get-DWCatalogRows $html; foreach ($r in $pageRows) { $rows.Add($r) }
   $read++
  }
  return [pscustomobject]@{ Rows=@($rows.ToArray()); Complete=($pages -ge 1 -and $read -ge $pages); Total=$total; PagesRead=$read; Pages=$pages }
