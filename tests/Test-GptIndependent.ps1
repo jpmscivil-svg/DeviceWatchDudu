@@ -138,7 +138,8 @@ foreach ($pair in @(@('WD_BLACK SN850X','Western Digital'),@('WDS100T3X0E','West
 $audio=New-QARow 'Synthetic Audio Card CT4830' 'driver' @()
 $audio.Provider='Synthetic audio maker'
 $linked=@(Add-DeviceWatchSupportLinks -Items @($audio) -SystemModel 'Synthetic PC')
-Assert-QA ($linked[0].SourceName -ne 'Crucial') 'Non-storage CT token cannot trigger Crucial routing.'
+$audioSource=$linked[0].PSObject.Properties['SourceName']  # unrouted rows have no SourceName under StrictMode
+Assert-QA ($null -eq $audioSource -or $audioSource.Value -ne 'Crucial') 'Non-storage CT token cannot trigger Crucial routing.'
 Import-Module (Join-Path $root 'src\DeviceWatch.Core.psm1') -Force
 $dir=Join-Path ([IO.Path]::GetTempPath()) ('dw-gpt-qa-'+[guid]::NewGuid().ToString('N'))
 try {
