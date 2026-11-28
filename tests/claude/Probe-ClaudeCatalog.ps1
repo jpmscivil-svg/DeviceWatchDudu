@@ -1,18 +1,41 @@
 #requires -Version 5.1
-# CLAUDE-AUTHORED probe: records the structure of Microsoft Update Catalog search results for a
-# generic (non-personal) hardware ID so a parser can be written against real pages. Read-only.
-param([string[]]$Queries = @('PCI\VEN_8086&DEV_7A70', 'UEFI\RES_{00000000-0000-0000-0000-000000000000}'))
+# CLAUDE-AUTHORED probe: Microsoft Update Catalog query forms and detail-page structure,
+# generic hardware IDs only. Read-only; prints counts, titles, versions and HWID lists.
 $ErrorActionPreference = 'Continue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-foreach ($q in $Queries) {
-    $url = 'https://www.catalog.update.microsoft.com/Search.aspx?q=' + [Uri]::EscapeDataString($q)
-    $sw = [Diagnostics.Stopwatch]::StartNew()
-    try { $r = Invoke-WebRequest -Uri $url -UseBasicParsing -TimeoutSec 30 -Headers @{ 'User-Agent' = 'DeviceWatch-probe' } } catch { Write-Output ('PROBE-ERROR ' + $q + ': ' + $_.Exception.Message); continue }
-    $sw.Stop(); $h = $r.Content
-    Write-Output ('PROBE ' + $q + ' status=' + $r.StatusCode + ' bytes=' + $h.Length + ' ms=' + $sw.ElapsedMilliseconds)
-    $m = [regex]::Match($h, 'id="ctl00_catalogBody_searchDuration"[^>]*>([^<]*)<'); Write-Output ('  duration-span: ' + $m.Groups[1].Value.Trim())
-    $rows = [regex]::Matches($h, '<tr id="([0-9a-f-]{36})_R\d+"[\s\S]*?</tr>')
-    Write-Output ('  result rows: ' + $rows.Count)
-    if ($rows.Count -gt 0) { $first = $rows[0].Value -replace '\s+', ' '; Write-Output ('  FIRST-ROW-HTML: ' + $first.Substring(0, [Math]::Min(4000, $first.Length))) }
-    else { $i = $h.IndexOf('ctl00_catalogBody'); Write-Output ('  PAGE-SNIPPET: ' + ($h.Substring([Math]::Max(0, $i), [Math]::Min(3000, $h.Length - [Math]::Max(0, $i))) -replace '\s+', ' ')) }
+function Get-Page([string]$Url) { $sw = [Diagnostics.Stopwatch]::StartNew(); try { $r = Invoke-WebRequest -Uri $Url -UseBasicParsing -TimeoutSec 30 } catch { return [pscustomobject]@{ Ok = $false; Ms = $sw.ElapsedMilliseconds; Html = ''; Err = $_.Exception.Message } }; [pscustomobject]@{ Ok = $true; Ms = $sw.ElapsedMilliseconds; Html = $r.Content; Err = '' } }
+function Get-Rows([string]$Html) {
+    foreach ($m in [regex]::Matches($Html, '<tr id="(?<id>[0-9a-f-]{36})_R\d+">(?<row>[\s\S]*?)</tr>')) {
+        $cells = @([regex]::Matches($m.Groups['row'].Value, '<td[^>]*_C(?<c>\d)_R\d+"[^>]*>(?<v>[\s\S]*?)</td>') | ForEach-Object { ($_.Groups['v'].Value -replace '<[^>]+>', ' ' -replace '\s+', ' ').Trim() })
+        [pscustomobject]@{ Id = $m.Groups['id'].Value; Title = $cells[1]; Products = $cells[2]; Class = $cells[3]; Date = $cells[4]; Version = $cells[5] }
+    }
+}
+$forms = @(
+    'PCI\VEN_8086&DEV_7A70',
+    '"PCI\VEN_8086&DEV_7A70"',
+    'VEN_8086&DEV_7A70',
+    '"PCI\VEN_10DE&DEV_2684"',
+    '"HDAUDIO\FUNC_01&VEN_10EC&DEV_0897"',
+    '"USB\VID_8087&PID_0033"'
+)
+$firstId = $null
+foreach ($q in $forms) {
+    $p = Get-Page ('https://www.catalog.update.microsoft.com/Search.aspx?q=' + [Uri]::EscapeDataString($q))
+    $count = [regex]::Match($p.Html, 'searchDuration"[^>]*>([^<]*)<').Groups[1].Value.Trim()
+    $rows = @(Get-Rows $p.Html)
+    Write-Output ('QUERY ' + $q + ' | ok=' + $p.Ok + ' ms=' + $p.Ms + ' | ' + $count + ' | parsed=' + $rows.Count)
+    foreach ($r in ($rows | Select-Object -First 4)) { Write-Output ('   ' + $r.Title + ' | ' + $r.Class + ' | ' + $r.Date + ' | v' + $r.Version + ' | ' + ($r.Products.Substring(0, [Math]::Min(60, $r.Products.Length)))) }
+    if (-not $firstId -and $rows.Count -gt 0 -and $q -like '"PCI*7A70"') { $firstId = $rows[0].Id }
+}
+if ($firstId) {
+    foreach ($u in @("https://www.catalog.update.microsoft.com/ScopedViewInline.aspx?updateid=$firstId")) {
+        $p = Get-Page $u
+        Write-Output ('DETAIL ' + $u + ' ok=' + $p.Ok + ' bytes=' + $p.Html.Length + ' ms=' + $p.Ms)
+        $hw = [regex]::Match($p.Html, 'id="driverHardwareIDs"[\s\S]*?</div>\s*</div>')
+        Write-Output ('  HWID-BLOCK: ' + (($hw.Value -replace '<[^>]+>', ' ' -replace '\s+', ' ').Trim()).Substring(0, [Math]::Min(1500, (($hw.Value -replace '<[^>]+>', ' ' -replace '\s+', ' ').Trim()).Length)))
+        foreach ($idName in 'ScopedViewHandler_version', 'ScopedViewHandler_manufacturer', 'ScopedViewHandler_labelDriverClass', 'ScopedViewHandler_driverModel', 'ScopedViewHandler_date') {
+            $v = [regex]::Match($p.Html, 'id="' + $idName + '"[^>]*>([\s\S]*?)</span>'); Write-Output ('  ' + $idName + ': ' + (($v.Groups[1].Value -replace '<[^>]+>', ' ' -replace '\s+', ' ').Trim()))
+        }
+        if (-not $hw.Success) { $i = $p.Html.IndexOf('Hardware'); Write-Output ('  SNIPPET: ' + ($p.Html.Substring([Math]::Max(0, $i - 200), [Math]::Min(2000, $p.Html.Length - [Math]::Max(0, $i - 200))) -replace '\s+', ' ')) }
+    }
 }
