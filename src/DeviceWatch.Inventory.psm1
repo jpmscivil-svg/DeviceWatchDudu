@@ -316,9 +316,33 @@ function Search-DeviceWatchUpdates {
             $notices.Add('Windows Update could not be queried (0x'+$code+', '+$scanStage+'). Check the connection or managed update policy, then try again.')
         }
     } finally {
-        if ($null -ne $job) { try { if ($job.IsCompleted) { $job.CleanUp() } else { $job.RequestAbort() } } catch {} }
-        foreach ($comObject in @($result,$job,$searcher,$session)) {
-            if ($null -ne $comObject -and [Runtime.InteropServices.Marshal]::IsComObject($comObject)) { try { [void][Runtime.InteropServices.Marshal]::ReleaseComObject($comObject) } catch {} }
+        # Windows Update finishes an aborted search asynchronously and then calls back into this
+        # process. Releasing the job, searcher or session before that completes crashes the host
+        # (0xC0000409, reproduced on Windows runners). Let the abort settle, end the search and
+        # clean up before releasing; if it does not settle in time, keep the objects alive instead.
+        $settled=$true
+        if ($null -ne $job) {
+            try {
+                if (-not $job.IsCompleted) {
+                    try { $job.RequestAbort() } catch {}
+                    $settle=[Diagnostics.Stopwatch]::StartNew()
+                    while (-not $job.IsCompleted -and $settle.Elapsed.TotalMilliseconds -lt 2000) { Start-Sleep -Milliseconds 50 }
+                }
+                if ($job.IsCompleted) {
+                    if ($null -eq $result -and $null -ne $searcher) { try { $result=$searcher.EndSearch($job) } catch {} }
+                    try { $job.CleanUp() } catch {}
+                } else { $settled=$false }
+            } catch { $settled=$false }
+        }
+        if ($settled) {
+            foreach ($comObject in @($result,$job,$searcher,$session)) {
+                if ($null -ne $comObject -and [Runtime.InteropServices.Marshal]::IsComObject($comObject)) { try { [void][Runtime.InteropServices.Marshal]::ReleaseComObject($comObject) } catch {} }
+            }
+        } else {
+            # Process-wide parking list: survives this runspace so finalizers cannot release early.
+            $parked=[AppDomain]::CurrentDomain.GetData('DeviceWatch.UnsettledSearches')
+            if ($null -eq $parked) { $parked=New-Object 'System.Collections.ArrayList'; [AppDomain]::CurrentDomain.SetData('DeviceWatch.UnsettledSearches',$parked) }
+            [void]$parked.Add(@($job,$searcher,$session,$callback,$result))
         }
         if ($null -ne $ProgressState) {
             $ProgressState['Completed']=$true;$ProgressState['Cancelled']=$cancelled;$ProgressState['Percent']=84
