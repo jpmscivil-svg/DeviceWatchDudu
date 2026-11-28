@@ -5,8 +5,8 @@ param([switch]$Demo, [switch]$SmokeTest, [switch]$InProcessWindowsUpdate)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2.0
 # Shown in the header and window title so users can tell which build they are running.
-$script:DWVersion = '0.5.1'
-$script:DWBuild = '2026-11-28 (safer verified downloads, Install and Uninstall, isolated Windows Update by default)'
+$script:DWVersion = '0.5.2'
+$script:DWBuild = '2026-11-28 (RME driver check, search the web per device, safer downloads, Install and Uninstall)'
 trap {
     if ($SmokeTest) { throw $_ }
     try {
