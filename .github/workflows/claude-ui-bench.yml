@@ -16,6 +16,6 @@ jobs:
       - name: UI benchmark (fail-closed only on script error)
         shell: powershell
         run: |
-          powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File .\tests\claude\Measure-ClaudeView.ps1 -RepoRoot . -Label $env:GITHUB_SHA.Substring(0,7) -OutFile claude-view.json -Sizes 200,1000,2000
+          powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File .\tests\claude\Measure-ClaudeView.ps1 -RepoRoot . -Label $env:GITHUB_SHA.Substring(0,7) -OutFile claude-view.json
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           (Get-Content claude-view.json -Raw | ConvertFrom-Json).Results | ForEach-Object { 'CLAUDE-VIEW-ROW ' + ($_ | ConvertTo-Json -Compress) }
