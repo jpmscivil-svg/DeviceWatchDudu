@@ -61,7 +61,7 @@ Invoke-ClaudeCase 'C-M01' 'Regression' 'Unrelated UEFI offer leaves a driver row
 }
 Invoke-ClaudeCase 'C-M02' 'Regression' 'Genuine UEFI match with global ErrorActionPreference=Stop (worker setting)' {
     $saved = $global:ErrorActionPreference
-    try { $global:ErrorActionPreference = 'Stop'; $out = @(Invoke-CMerge @((New-CRow 'SysFW' 'firmware' @($gA + '&REV_1', $gA))) @((New-COffer 'FW 2' 'System' @($gA)))) }
+    try { $global:ErrorActionPreference = 'Stop'; $out = @(Invoke-CMerge @((New-CRow 'SysFW' 'firmware' @(($gA + '&REV_1'), $gA))) @((New-COffer 'FW 2' 'System' @($gA)))) }
     finally { $global:ErrorActionPreference = $saved }
     @{ Pass = ($out.Count -eq 1 -and $out[0].Status -eq 'Available' -and $out[0].WindowsUpdateTitle -ceq 'FW 2'); Detail = 'rows=' + $out.Count + ' status=' + $out[0].Status + ' title=[' + $out[0].WindowsUpdateTitle + ']' }
 }
@@ -120,7 +120,7 @@ Invoke-ClaudeCase 'C-M13' 'Design' 'UEFI resource offer on RES GUID (compatible-
 
 Invoke-ClaudeCase 'C-D01' 'Diagnostic' 'C-M02 variant: same data, global EAP=Continue' {
     $saved = $global:ErrorActionPreference
-    try { $global:ErrorActionPreference = 'Continue'; $out = @(Invoke-CMerge @((New-CRow 'SysFW' 'firmware' @($gA + '&REV_1', $gA))) @((New-COffer 'FW 2' 'System' @($gA)))) }
+    try { $global:ErrorActionPreference = 'Continue'; $out = @(Invoke-CMerge @((New-CRow 'SysFW' 'firmware' @(($gA + '&REV_1'), $gA))) @((New-COffer 'FW 2' 'System' @($gA)))) }
     finally { $global:ErrorActionPreference = $saved }
     @{ Pass = ($out.Count -eq 1 -and $out[0].Status -eq 'Available'); Detail = 'rows=' + $out.Count + ' status=' + $out[0].Status }
 }
@@ -131,7 +131,7 @@ Invoke-ClaudeCase 'C-D02' 'Diagnostic' 'C-M02 variant: single RES id on row, glo
     @{ Pass = ($out.Count -eq 1 -and $out[0].Status -eq 'Available'); Detail = 'rows=' + $out.Count + ' status=' + $out[0].Status }
 }
 Invoke-ClaudeCase 'C-D03' 'Diagnostic' 'C-M02 variant: REV id first then RES id, offer class Firmware, EAP=Continue' {
-    $out = @(Invoke-CMerge @((New-CRow 'SysFW' 'firmware' @($gA + '&REV_1', $gA))) @((New-COffer 'FW 2' 'Firmware' @($gA))))
+    $out = @(Invoke-CMerge @((New-CRow 'SysFW' 'firmware' @(($gA + '&REV_1'), $gA))) @((New-COffer 'FW 2' 'Firmware' @($gA))))
     @{ Pass = ($out.Count -eq 1 -and $out[0].Status -eq 'Available'); Detail = 'rows=' + $out.Count + ' status=' + $out[0].Status }
 }
 Invoke-ClaudeCase 'C-D04' 'Diagnostic' 'Two-ID driver row, second ID matches, EAP=Continue' {
