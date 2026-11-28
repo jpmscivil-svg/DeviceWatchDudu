@@ -5,8 +5,8 @@ param([switch]$Demo, [switch]$SmokeTest)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2.0
 # Shown in the header and window title so users can tell which build they are running.
-$script:DWVersion = '0.3.0'
-$script:DWBuild = '2026-11-28 review build (catalog driver check, BIOS routing, cancel fix)'
+$script:DWVersion = '0.4.0'
+$script:DWBuild = '2026-11-28 (categories, PC specs, Samsung SSD + ASUS BIOS online checks)'
 trap {
     if ($SmokeTest) { throw $_ }
     try {
