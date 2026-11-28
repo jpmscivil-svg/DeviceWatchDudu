@@ -508,4 +508,49 @@ function Update-DeviceWatchSamsungFirmware {
  }
  return [pscustomobject]@{ Items=@($Items); Notices=@($notices.ToArray()) }
 }
-Export-ModuleMember -Function Get-DeviceWatchUtilities,Get-DeviceWatchPortableUtility,Update-DeviceWatchUtilities,Add-DeviceWatchSupportLinks,Test-DeviceWatchActionTarget,Compare-DeviceWatchVersion,Find-DeviceWatchCatalogDriver,Update-DeviceWatchCatalogDrivers,Update-DeviceWatchSamsungFirmware
+# ---------------------------------------------------------------------------------------------
+# ASUS motherboard BIOS: ASUS's public support service lists BIOS releases per board model.
+# Sends only the public board model name (e.g. "ProArt Z790-CREATOR WIFI"); nothing is downloaded.
+# ---------------------------------------------------------------------------------------------
+function Get-DWAsusBiosReleases {
+ param([string]$Json)
+ $data=$Json | ConvertFrom-Json
+ $out=New-Object 'System.Collections.Generic.List[object]'
+ foreach ($group in @($data.Result.Obj)) {
+  if ([string](Get-DWProperty $group 'Name') -ne 'BIOS') { continue }
+  foreach ($f in @(Get-DWProperty $group 'Files')) {
+   $v=[string](Get-DWProperty $f 'Version')
+   if (-not [regex]::IsMatch($v.Trim(),'^[0-9]{1,6}$')) { continue }
+   $out.Add([pscustomobject]@{ Version=[int]$v.Trim(); Date=[string](Get-DWProperty $f 'ReleaseDate'); Notes=(Get-DWText ([string](Get-DWProperty $f 'Description') -replace '<br\s*/?>',' ' -replace '<[^>]+>','') 1500) })
+  }
+ }
+ return ,@($out.ToArray() | Sort-Object Version -Descending)
+}
+function Update-DeviceWatchAsusBios {
+ [CmdletBinding()]
+ param([AllowEmptyCollection()][object[]]$Items=@(),[AllowNull()][string]$BoardMaker,[AllowNull()][string]$BoardProduct,[hashtable]$ProgressState,[int]$TimeoutSec=20)
+ $notices=New-Object 'System.Collections.Generic.List[string]'
+ $bios=@($Items | Where-Object { [string](Get-DWProperty $_ 'Name') -eq 'System BIOS / UEFI' })
+ if ($bios.Count -ne 1 -or [string]::IsNullOrWhiteSpace($BoardProduct) -or -not [regex]::IsMatch([string]$BoardMaker,'(?i)\bASUS|ASUSTeK') -or (Test-DWProviderStop $ProgressState)) { return [pscustomobject]@{ Items=@($Items); Notices=@() } }
+ $row=$bios[0]
+ if ($null -ne $ProgressState) { $ProgressState['Phase']='Checking ASUS BIOS releases...' }
+ try { $releases=@(Get-DWAsusBiosReleases (Invoke-DWCatalogGet ('https://www.asus.com/support/api/product.asmx/GetPDBIOS?website=global&model='+[Uri]::EscapeDataString($BoardProduct.Trim())) $TimeoutSec)) }
+ catch { $notices.Add('The ASUS BIOS list could not be read.'); return [pscustomobject]@{ Items=@($Items); Notices=@($notices.ToArray()) } }
+ if ($releases.Count -eq 0) { Set-DWProperty $row 'MatchDetails' ('ASUS did not return BIOS releases for "'+$BoardProduct+'". Check the ASUS support site for this board.'); return [pscustomobject]@{ Items=@($Items); Notices=@() } }
+ $latest=$releases[0]; $installedText=([string](Get-DWProperty $row 'InstalledVersion')).Trim()
+ Set-DWProperty $row 'AvailableVersion' ([string]$latest.Version); Set-DWProperty $row 'SourceName' ('ASUS BIOS list for '+$BoardProduct)
+ Set-DWProperty $row 'CheckedAt' ([DateTimeOffset]::Now.ToString('o'))
+ if (-not [regex]::IsMatch($installedText,'^[0-9]{1,6}$')) {
+  Set-DWProperty $row 'StatusLabel' 'Compare with ASUS BIOS list'
+  Set-DWProperty $row 'MatchDetails' ('ASUS lists BIOS '+$latest.Version+' ('+$latest.Date+') for the '+$BoardProduct+'; this PC reports "'+$installedText+'", which does not use the same numbering.')
+ } elseif ([int]$installedText -lt $latest.Version) {
+  Set-DWProperty $row 'Status' 'Available'; Set-DWProperty $row 'StatusLabel' ('Newer ASUS BIOS: '+$latest.Version+' ('+$latest.Date+')')
+  Set-DWProperty $row 'MatchDetails' ('ASUS lists BIOS '+$latest.Version+' released '+$latest.Date+' for the '+$BoardProduct+'; this PC has '+$installedText+'. Read the release notes first: BIOS updates can also update Intel ME or AMD AGESA and may not be reversible. Use ASUS EZ Flash or BIOS FlashBack as ASUS describes.')
+  Set-DWProperty $row 'ReleaseNotes' ('ASUS release notes for '+$latest.Version+': '+$latest.Notes)
+ } else {
+  Set-DWProperty $row 'Status' 'Current'; Set-DWProperty $row 'StatusLabel' 'Latest ASUS BIOS installed'
+  Set-DWProperty $row 'MatchDetails' ('This PC has BIOS '+$installedText+'; the newest ASUS lists for the '+$BoardProduct+' is '+$latest.Version+' ('+$latest.Date+').')
+ }
+ return [pscustomobject]@{ Items=@($Items); Notices=@($notices.ToArray()) }
+}
+Export-ModuleMember -Function Get-DeviceWatchUtilities,Get-DeviceWatchPortableUtility,Update-DeviceWatchUtilities,Add-DeviceWatchSupportLinks,Test-DeviceWatchActionTarget,Compare-DeviceWatchVersion,Find-DeviceWatchCatalogDriver,Update-DeviceWatchCatalogDrivers,Update-DeviceWatchSamsungFirmware,Update-DeviceWatchAsusBios

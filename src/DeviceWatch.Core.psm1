@@ -97,6 +97,10 @@ function Get-DeviceWatchScan {
         if (-not (Test-DWScanStop $ProgressState)) {
             $samsungScan = Update-DeviceWatchSamsungFirmware -Items $hardware -ProgressState $ProgressState
             foreach ($notice in @($samsungScan.Notices)) { if ($notice) { $notices.Add([string]$notice) } }
+            $boardMaker = if ($inventory.PSObject.Properties['BoardMaker']) { [string]$inventory.BoardMaker } else { '' }
+            $boardProduct = if ($inventory.PSObject.Properties['BoardProduct']) { [string]$inventory.BoardProduct } else { '' }
+            $asusScan = Update-DeviceWatchAsusBios -Items $hardware -BoardMaker $boardMaker -BoardProduct $boardProduct -ProgressState $ProgressState
+            foreach ($notice in @($asusScan.Notices)) { if ($notice) { $notices.Add([string]$notice) } }
         }
         if (-not (Test-DWScanStop $ProgressState)) {
             $ProgressState.Phase = 'Checking supported utility publishers...'

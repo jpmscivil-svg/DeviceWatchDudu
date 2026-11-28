@@ -411,6 +411,34 @@ Invoke-ClaudeCase 'C-K02' 'Regression' 'Category survives the Windows Update mer
     @{ Pass = ($out[0].Category -eq 'Graphics' -and $out[1].Category -eq 'Network'); Detail = $out[0].Category + '/' + $out[1].Category }
 } $hasSamsung
 
+# ============================== ASUS BIOS and BIOS/UEFI row merge ==============================
+$hasAsus = [bool](Get-Command Update-DeviceWatchAsusBios -ErrorAction SilentlyContinue)
+$asusJson = '{"Result":{"Count":2,"Obj":[{"Name":"Driver","Files":[{"Version":"9999","ReleaseDate":"2026/11/20","Description":"not bios"}]},{"Name":"BIOS","Count":3,"Files":[{"Version":"3301","ReleaseDate":"2026/11/04","Description":"1.Improved stability.<br/>Updates Intel ME."},{"Version":"3202","ReleaseDate":"2026/06/01","Description":"older"},{"Version":"Beta 3400b","ReleaseDate":"2026/11/25","Description":"beta"}]}]}}'
+function Invoke-CAsus { param([string]$Json, [object[]]$Rows, [string]$Maker = 'ASUSTeK COMPUTER INC.', [string]$Product = 'Synthetic Z790 Board')
+    & $provModule { param($json, $rows, $maker, $product) $script:DWCatalogFetcher = { param($u) if ($u -like 'https://www.asus.com/support/api/product.asmx/GetPDBIOS?*') { return $json }; throw 'unexpected ' + $u }.GetNewClosure()
+        try { Update-DeviceWatchAsusBios -Items $rows -BoardMaker $maker -BoardProduct $product } finally { $script:DWCatalogFetcher = $null } } $Json $Rows $Maker $Product }
+function New-CBios { param([string]$v) $b = New-CRow 'System BIOS / UEFI' 'firmware'; $b.Provider = 'American Megatrends Inc.'; $b.InstalledVersion = $v; $b }
+Invoke-ClaudeCase 'C-A01' 'Regression' 'ASUS BIOS: older installed -> Available with latest numeric release; non-BIOS and non-numeric (beta) entries ignored' {
+    $b = New-CBios '3202'; [void](Invoke-CAsus $asusJson @($b))
+    @{ Pass = ($b.Status -eq 'Available' -and $b.AvailableVersion -eq '3301' -and $b.StatusLabel -match '2026/11/04' -and $b.ReleaseNotes -match 'Intel ME'); Detail = $b.Status + ' ' + $b.AvailableVersion + ' | ' + $b.StatusLabel }
+} $hasAsus
+Invoke-ClaudeCase 'C-A02' 'Regression' 'ASUS BIOS: latest installed -> Current; non-ASUS board -> no request, no claim' {
+    $b = New-CBios '3301'; [void](Invoke-CAsus $asusJson @($b))
+    $m = New-CBios '1.20'; [void](Invoke-CAsus $asusJson @($m) 'Micro-Star International Co., Ltd.' 'Synthetic MSI board')
+    @{ Pass = ($b.Status -eq 'Current' -and $m.Status -eq 'Review' -and $m.AvailableVersion -eq 'Not verified'); Detail = $b.Status + '/' + $m.Status }
+} $hasAsus
+Invoke-ClaudeCase 'C-A03' 'Regression' 'ASUS BIOS: service failure gives a notice and no claim' {
+    $b = New-CBios '3202'
+    $r = & $provModule { param($rows) $script:DWCatalogFetcher = { param($u) throw 'offline' }; try { Update-DeviceWatchAsusBios -Items $rows -BoardMaker 'ASUSTeK COMPUTER INC.' -BoardProduct 'Synthetic' } finally { $script:DWCatalogFetcher = $null } } @($b)
+    @{ Pass = ($b.Status -eq 'Review' -and @($r.Notices).Count -eq 1); Detail = $b.Status }
+} $hasAsus
+Invoke-ClaudeCase 'C-K03' 'Regression' 'SMBIOS BIOS row and UEFI System Firmware resource are merged into one row (F3)' {
+    $e = [pscustomobject]@{ DeviceID = 'UEFI\RES_{0C1A0000-0000-4000-8000-0000000000C1}\0'; Name = 'System Firmware'; Manufacturer = 'Microsoft'; PNPClass = 'Firmware'; HardwareID = @('UEFI\RES_{0C1A0000-0000-4000-8000-0000000000C1}&REV_3202'); CompatibleID = @('UEFI\RES_{0C1A0000-0000-4000-8000-0000000000C1}'); ConfigManagerErrorCode = 0 }
+    $inv = Invoke-CMockInventory @($e) @() $claudeKey
+    $sys = @($inv.Items | Where-Object { $_.Name -match '^System (BIOS|Firmware)' })
+    @{ Pass = ($sys.Count -eq 1 -and @($sys[0].PrivateHardwareIds) -contains 'UEFI\RES_{0C1A0000-0000-4000-8000-0000000000C1}&REV_3202'); Detail = 'system firmware rows=' + $sys.Count }
+} $hasAsus
+
 # ============================== output ==============================
 $results | Format-Table -AutoSize -Wrap Id, Kind, Result, Ms, Name, Detail
 $results | Where-Object { $_.Result -ne 'PASS' } | ForEach-Object { Write-Output ('DETAIL {0} [{1}/{2}]: {3}' -f $_.Id, $_.Kind, $_.Result, $_.Detail) }

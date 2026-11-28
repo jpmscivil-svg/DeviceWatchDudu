@@ -94,12 +94,12 @@ function Get-DeviceWatchInventory {
     } catch { $notices.Add('The computer manufacturer and model could not be read.') }
     # Always read the motherboard: PC builders (e.g. boutique system integrators) put their own
     # name and the chipset brand in the system model, while BIOS updates come from the board maker.
-    $boardModel=''
+    $boardModel='';$boardMaker='';$boardProduct=''
     if (-not (Test-DWCancelled $ProgressState)) {
         try {
             $board=Get-CimInstance -ClassName Win32_BaseBoard -Property Manufacturer,Product -OperationTimeoutSec (Get-DWRemainingSeconds $ProgressState 15) -ErrorAction Stop
             $candidateBoard=([string]$board.Manufacturer+' '+[string]$board.Product).Trim()
-            if ($candidateBoard -and $candidateBoard -notmatch '^(Default string|To Be Filled By O\.E\.M\.|Unknown|Base Board)(\s|$)') { $boardModel=$candidateBoard }
+            if ($candidateBoard -and $candidateBoard -notmatch '^(Default string|To Be Filled By O\.E\.M\.|Unknown|Base Board)(\s|$)') { $boardModel=$candidateBoard;$boardMaker=([string]$board.Manufacturer).Trim();$boardProduct=([string]$board.Product).Trim() }
         } catch {}
     }
     if ($boardModel -and $model -match '^(Windows PC|System manufacturer|To Be Filled By O\.E\.M\.|Default string|System Product Name|Unknown)(\s|$)') { $model=$boardModel }
@@ -209,6 +209,16 @@ function Get-DeviceWatchInventory {
             }))
         }
     } catch { $notices.Add('Storage firmware revisions could not be read.') }
+    # One system firmware, two Windows views: SMBIOS version (BIOS row) and the UEFI 'System Firmware'
+    # resource. Merge them so Windows Update capsule offers attach to the row people recognise.
+    $sysFw=@($items | Where-Object { $_.Kind -eq 'firmware' -and $_.Name -eq 'System Firmware' })
+    $biosRow=@($items | Where-Object { $_.Name -eq 'System BIOS / UEFI' })
+    if ($sysFw.Count -eq 1 -and $biosRow.Count -eq 1) {
+        $biosRow[0].PrivateHardwareIds=@(@($biosRow[0].PrivateHardwareIds)+@($sysFw[0].PrivateHardwareIds) | Sort-Object -Unique)
+        $biosRow[0].PrivateCompatibleIds=@(@($biosRow[0].PrivateCompatibleIds)+@($sysFw[0].PrivateCompatibleIds) | Sort-Object -Unique)
+        $biosRow[0].Description=$biosRow[0].Description+' UEFI firmware resource: '+$sysFw[0].InstalledVersion+'.'
+        [void]$items.Remove($sysFw[0])
+    }
     # Workstation summary (model names only; no serial numbers, user or computer names).
     $specs=New-Object 'System.Collections.Generic.List[object]'
     $specs.Add([pscustomobject]@{ Label='Computer'; Value=$model })
@@ -233,7 +243,7 @@ function Get-DeviceWatchInventory {
         if ($grouped.ContainsKey($key)) { $existing=$grouped[$key];$existing.PrivateHardwareIds=@(@($existing.PrivateHardwareIds)+@($item.PrivateHardwareIds) | Sort-Object -Unique);$existing.PrivateCompatibleIds=@(@($existing.PrivateCompatibleIds)+@($item.PrivateCompatibleIds) | Sort-Object -Unique) }
         else { $grouped[$key]=$item }
     }
-    return [pscustomobject]@{Items=@($grouped.Values | Sort-Object Kind,Name,InstalledVersion);Notices=@($notices.ToArray());SystemModel=$model;BoardModel=$boardModel;Specs=@($specs.ToArray())}
+    return [pscustomobject]@{Items=@($grouped.Values | Sort-Object Kind,Name,InstalledVersion);Notices=@($notices.ToArray());SystemModel=$model;BoardModel=$boardModel;BoardMaker=$boardMaker;BoardProduct=$boardProduct;Specs=@($specs.ToArray())}
 }
 function Set-DWProgress {
     param([hashtable]$State,[string]$Message,[int]$Percent=0)
