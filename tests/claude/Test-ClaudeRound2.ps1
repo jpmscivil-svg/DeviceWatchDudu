@@ -269,6 +269,7 @@ Invoke-ClaudeCase 'C-U01' 'Regression' 'Allow-list rejects homograph, credential
 
 # ============================== output ==============================
 $results | Format-Table -AutoSize -Wrap Id, Kind, Result, Ms, Name, Detail
+$results | Where-Object { $_.Result -ne 'PASS' } | ForEach-Object { Write-Output ('DETAIL {0} [{1}/{2}]: {3}' -f $_.Id, $_.Kind, $_.Result, $_.Detail) }
 $summary = [pscustomobject]@{ Author = 'Claude (Anthropic)'; Label = $Label; RepoRoot = '(redacted)'; PSVersion = [string]$PSVersionTable.PSVersion; Clr = [string][Environment]::Version
     Regression = @{ Pass = @($results | Where-Object { $_.Kind -eq 'Regression' -and $_.Result -eq 'PASS' }).Count; Fail = @($results | Where-Object { $_.Kind -eq 'Regression' -and $_.Result -eq 'FAIL' }).Count }
     Design = @{ Pass = @($results | Where-Object { $_.Kind -eq 'Design' -and $_.Result -eq 'PASS' }).Count; Fail = @($results | Where-Object { $_.Kind -eq 'Design' -and $_.Result -eq 'FAIL' }).Count }
