@@ -375,6 +375,42 @@ Invoke-ClaudeCase 'C-U02' 'Regression' 'Allow-list: only the exact catalog detai
     @{ Pass = ($ok -and $wrong.Count -eq 0); Detail = 'good=' + (Test-DeviceWatchActionTarget $good) + ' wrongly allowed=' + ($wrong -join ' | ') }
 }
 
+# ============================== Samsung SSD firmware, categories and PC specs ==============================
+$hasSamsung = [bool](Get-Command Update-DeviceWatchSamsungFirmware -ErrorAction SilentlyContinue)
+function Invoke-CSamsung { param([string]$Html, [object[]]$Rows)
+    & $provModule { param($html, $rows) $script:DWCatalogFetcher = { param($u) if ($u -like '*semiconductor.samsung.com*') { return $html }; throw 'unexpected ' + $u }.GetNewClosure()
+        try { Update-DeviceWatchSamsungFirmware -Items $rows } finally { $script:DWCatalogFetcher = $null } } $Html $Rows }
+$samsungHtml = '<a href="https://download.semiconductor.samsung.com/resources/software-resources/Samsung_SSD_990_PRO_8B2QJXD7.iso">ISO</a> <a href="/resources/software-resources/Samsung_SSD_990_EVO_PLUS_2B2QKXG7.iso">ISO</a> <a href="/x/Samsung_SSD_960_PRO_2B6QCXP7.iso">ISO</a> <a href="/x/Samsung_SSD_870_EVO_SVT04B6Q.iso">Win</a> <a href="/x/Samsung_SSD_870_EVO_SVT05B6Q_Mac.iso">Mac</a>'
+function New-CDisk { param([string]$Model, [string]$Fw) $r = New-CRow ($Model + ' firmware') 'firmware'; $r.Provider = 'Storage manufacturer'; $r.Method = 'Windows disk firmware inventory'; $r.InstalledVersion = $Fw; $r }
+Invoke-ClaudeCase 'C-S01' 'Regression' 'Samsung: installed = listed is Current; older revision is Newer; truncated revision compares by prefix' {
+    $a = New-CDisk 'Samsung SSD 990 PRO 2TB' '8B2QJXD7'; $b = New-CDisk 'Samsung SSD 990 PRO with Heatsink 4TB' '4B2QJXD7'; $c = New-CDisk 'Samsung SSD 960 PRO 512GB' '1B6Q'
+    [void](Invoke-CSamsung $samsungHtml @($a, $b, $c))
+    @{ Pass = ($a.Status -eq 'Current' -and $b.Status -eq 'Available' -and $b.AvailableVersion -eq '8B2QJXD7' -and $c.Status -eq 'Available' -and $c.AvailableVersion -eq '2B6QCXP7'); Detail = $a.Status + '/' + $b.Status + '/' + $c.Status }
+} $hasSamsung
+Invoke-ClaudeCase 'C-S02' 'Regression' 'Samsung: 990 EVO is not matched to 990 EVO Plus; Mac image ignored; unlisted model stays unclaimed' {
+    $evo = New-CDisk 'Samsung SSD 990 EVO 1TB' '0B2QKXJ7'; $plus = New-CDisk 'Samsung SSD 990 EVO Plus 2TB' '2B2QKXG7'; $sata = New-CDisk 'Samsung SSD 870 EVO 1TB' 'SVT04B6Q'; $oem = New-CDisk 'PM9A1 NVMe Samsung 512GB' '3L1QGXA7'
+    [void](Invoke-CSamsung $samsungHtml @($evo, $plus, $sata, $oem))
+    @{ Pass = ($evo.Status -eq 'Review' -and $evo.AvailableVersion -eq 'Not verified' -and $plus.Status -eq 'Current' -and $sata.Status -eq 'Current' -and $oem.Status -ne 'Current' -and $oem.Status -ne 'Available'); Detail = $evo.Status + '/' + $plus.Status + '/' + $sata.Status + '/' + $oem.Status }
+} $hasSamsung
+Invoke-ClaudeCase 'C-S03' 'Regression' 'Samsung: unreadable page gives a notice and no version claims' {
+    $a = New-CDisk 'Samsung SSD 990 PRO 2TB' '4B2QJXD7'
+    $r = & $provModule { param($rows) $script:DWCatalogFetcher = { param($u) throw 'offline' }; try { Update-DeviceWatchSamsungFirmware -Items $rows } finally { $script:DWCatalogFetcher = $null } } @($a)
+    @{ Pass = ($a.Status -eq 'Review' -and @($r.Notices).Count -eq 1); Detail = 'status=' + $a.Status + ' notices=' + @($r.Notices).Count }
+} $hasSamsung
+Invoke-ClaudeCase 'C-K01' 'Regression' 'Inventory assigns plain categories and collects PC specs without serials or names' {
+    $ents = @([pscustomobject]@{ DeviceID = 'PCI\VEN_10DE&DEV_2684\CLAUDE-GPU'; Name = 'Synthetic GPU'; Manufacturer = 'v'; PNPClass = 'Display'; HardwareID = @('PCI\VEN_10DE&DEV_2684'); CompatibleID = $null; ConfigManagerErrorCode = 0 },
+              [pscustomobject]@{ DeviceID = 'PCI\VEN_8086&DEV_7A70\CLAUDE-NIC'; Name = 'Synthetic Wi-Fi'; Manufacturer = 'v'; PNPClass = 'Net'; HardwareID = @('PCI\VEN_8086&DEV_7A70'); CompatibleID = $null; ConfigManagerErrorCode = 0 })
+    $inv = Invoke-CMockInventory $ents @() $claudeKey
+    $gpu = @($inv.Items | Where-Object Name -eq 'Synthetic GPU')[0]; $nic = @($inv.Items | Where-Object Name -eq 'Synthetic Wi-Fi')[0]; $bios = @($inv.Items | Where-Object Name -eq 'System BIOS / UEFI')[0]
+    $specText = (@($inv.Specs) | ForEach-Object { $_.Label + '=' + $_.Value }) -join '; '
+    @{ Pass = ($gpu.Category -eq 'Graphics' -and $nic.Category -eq 'Network' -and $bios.Category -eq 'System firmware (BIOS/UEFI)' -and $specText -match 'Computer=' -and $specText -notmatch 'CLAUDE-'); Detail = $gpu.Category + '/' + $nic.Category + '/' + $bios.Category + ' | ' + $specText }
+} $hasSamsung
+Invoke-ClaudeCase 'C-K02' 'Regression' 'Category survives the Windows Update merge (offer rows and matched rows)' {
+    $row = New-CRow 'Synthetic GPU' 'driver' @('PCI\VEN_10DE&DEV_2684'); $row | Add-Member NoteProperty Category 'Graphics' -Force
+    $out = @(Invoke-CMerge @($row) @((New-COffer 'GPU drv' 'Display' @('PCI\VEN_10DE&DEV_2684')), (New-COffer 'Wi-Fi drv' 'Net' @('PCI\VEN_8086&DEV_9999'))))
+    @{ Pass = ($out[0].Category -eq 'Graphics' -and $out[1].Category -eq 'Network'); Detail = $out[0].Category + '/' + $out[1].Category }
+} $hasSamsung
+
 # ============================== output ==============================
 $results | Format-Table -AutoSize -Wrap Id, Kind, Result, Ms, Name, Detail
 $results | Where-Object { $_.Result -ne 'PASS' } | ForEach-Object { Write-Output ('DETAIL {0} [{1}/{2}]: {3}' -f $_.Id, $_.Kind, $_.Result, $_.Detail) }

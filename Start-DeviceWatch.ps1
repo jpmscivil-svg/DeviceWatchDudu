@@ -29,7 +29,7 @@ $controlNames = @(
     'PageHeading','PageSubtitle','CancelScan','ScanAll','OfferSummary','ReviewSummary','TotalSummary',
     'SearchBox','OnlineCheck','AddPortable','ResultCount','DeviceList','WelcomePanel','DetailKind',
     'DetailName','DetailDescription','DetailInstalled','DetailAvailable','DetailMatch','DetailCost',
-    'DetailSource','DetailNotes','OpenSource','IgnoreItem','CoverageNote','StatusText','ScanProgress','ShowNotices','AppVersion'
+    'DetailSource','DetailNotes','OpenSource','IgnoreItem','CoverageNote','StatusText','ScanProgress','ShowNotices','AppVersion','ShowSpecs'
 )
 $controls = @{}
 foreach ($name in $controlNames) {
@@ -45,7 +45,7 @@ if (-not $Demo -and -not $SmokeTest) {
 $script:dw = @{
     Window=$window; Controls=$controls; Items=@(); Ignored=$ignored; Category='all'; HasScanned=$false
     Notices=@(); Busy=$false; Worker=$null; Runspace=$null; Async=$null; Progress=$null; Closing=$false
-    PortablePaths=@(); SystemModel=''; Demo=[bool]$Demo; SmokeTest=[bool]$SmokeTest
+    PortablePaths=@(); SystemModel=''; Demo=[bool]$Demo; SmokeTest=[bool]$SmokeTest; Specs=@()
 }
 
 function Get-DWValue {
@@ -94,6 +94,7 @@ function Update-DWDetails {
     else { $c.IgnoreItem.Content = 'Ignore this item' }
 }
 
+$script:DWCategoryOrder = @('System firmware (BIOS/UEFI)','Storage firmware','Device firmware','Graphics','Processor','Motherboard and chipset','Storage','Network','Bluetooth','Audio','USB controllers and devices','Keyboards, mice and input','Monitors','Cameras and imaging','Printers','Power and battery','Security and sensors','Hardware utilities','Software components','Other devices')
 # Compute labels once for each result, rather than at every search keystroke.
 function Initialize-DWDisplay {
     foreach ($item in @($script:dw.Items)) {
@@ -105,7 +106,12 @@ function Initialize-DWDisplay {
         $item | Add-Member NoteProperty VersionLine ([string]$item.InstalledVersion + '  ->  ' + [string]$item.AvailableVersion) -Force
         $item | Add-Member NoteProperty DisplayStatus $label -Force
         $item | Add-Member NoteProperty StatusColor $colour -Force
-        $item | Add-Member NoteProperty SearchText (@($item.Name,$item.Provider,$item.InstalledVersion,$item.AvailableVersion) -join ' ') -Force
+        $category = [string](Get-DWValue $item 'Category' '')
+        if (-not $category) { $category = switch ([string]$item.Kind) { 'utility' { 'Hardware utilities' } 'firmware' { 'Device firmware' } default { 'Other devices' } } }
+        $item | Add-Member NoteProperty Category $category -Force
+        $order = [array]::IndexOf($script:DWCategoryOrder, $category); if ($order -lt 0) { $order = 99 }
+        $item | Add-Member NoteProperty CategoryOrder $order -Force
+        $item | Add-Member NoteProperty SearchText (@($item.Name,$item.Provider,$item.InstalledVersion,$item.AvailableVersion,$category) -join ' ') -Force
     }
 }
 function Update-DWView {
@@ -116,12 +122,23 @@ function Update-DWView {
     $visible = New-Object 'System.Collections.Generic.List[object]'
     foreach ($item in @($script:dw.Items)) {
         $isIgnored = $script:dw.Ignored.ContainsKey([string]$item.Id)
-        $inCategory = if ($script:dw.Category -eq 'ignored') { $isIgnored } else { -not $isIgnored -and ($script:dw.Category -eq 'all' -or $script:dw.Category -eq $item.Kind) }
+        $inCategory = switch ($script:dw.Category) {
+            'ignored' { $isIgnored }
+            'offers' { -not $isIgnored -and [string]$item.Status -eq 'Available' }
+            'review' { -not $isIgnored -and [string]$item.Status -eq 'Review' }
+            'all' { -not $isIgnored }
+            default { -not $isIgnored -and $script:dw.Category -eq $item.Kind }
+        }
         if (-not $inCategory) { continue }
         if ($query -and $item.SearchText.IndexOf($query, [StringComparison]::OrdinalIgnoreCase) -lt 0) { continue }
         $visible.Add($item)
     }
-    $c.DeviceList.ItemsSource = $visible.ToArray()
+    $sorted = New-Object 'System.Collections.Generic.List[object]'
+    foreach ($entry in @($visible | Sort-Object CategoryOrder, Category, Name)) { $sorted.Add($entry) }
+    $visible = $sorted
+    $view = [System.Windows.Data.ListCollectionView]::new($visible)
+    $view.GroupDescriptions.Add([System.Windows.Data.PropertyGroupDescription]::new('Category'))
+    $c.DeviceList.ItemsSource = $view
     $selected = @($visible | Where-Object { $_.Id -eq $selectedId })
     if ($selected.Count -gt 0) { $c.DeviceList.SelectedItem = $selected[0] }
     elseif ($visible.Count -gt 0) { $c.DeviceList.SelectedIndex = 0 }
@@ -132,7 +149,7 @@ function Update-DWView {
     $c.ReviewSummary.Text = [string]@($active | Where-Object Status -eq 'Review').Count + ' to review'
     $c.TotalSummary.Text = [string]$active.Count + ' items'
     $navMap = @{NavAll='all';NavDrivers='driver';NavFirmware='firmware';NavUtilities='utility';NavIgnored='ignored'}
-    $navNames = @{all='All devices';driver='Drivers';firmware='Firmware';utility='Utilities';ignored='Ignored'}
+    $navNames = @{all='All devices';driver='Drivers';firmware='Firmware';utility='Utilities';ignored='Ignored';offers='Update offers';review='To review'}
     foreach ($nav in $navMap.Keys) {
         $category = $navMap[$nav]
         $count = if ($category -eq 'ignored') { @($script:dw.Items | Where-Object { $script:dw.Ignored.ContainsKey([string]$_.Id) }).Count } elseif ($category -eq 'all') { $active.Count } else { @($active | Where-Object Kind -eq $category).Count }
@@ -150,12 +167,27 @@ function Update-DWView {
     }
 }
 
+function Show-DWSpecs {
+    $c = $script:dw.Controls
+    $script:dw.ShowingSpecs = $true
+    $c.DetailKind.Text = 'THIS PC'
+    $c.DetailName.Text = if ($script:dw.SystemModel) { $script:dw.SystemModel } else { 'This PC' }
+    $c.DetailDescription.Text = 'Hardware summary read from Windows on this PC. Serial numbers, user and computer names are not collected.'
+    $lines = @(foreach ($s in @($script:dw.Specs)) { [string](Get-DWValue $s 'Label') + ':  ' + [string](Get-DWValue $s 'Value') })
+    if ($lines.Count -eq 0) { $lines = @('Run a scan to read this PC''s specifications.') }
+    foreach ($name in @('DetailInstalled','DetailAvailable','DetailMatch','DetailCost','DetailSource')) { $c[$name].Text = '-' }
+    $c.DetailNotes.Text = ($lines -join [Environment]::NewLine)
+    $c.OpenSource.IsEnabled = $false
+    $c.IgnoreItem.IsEnabled = $false
+}
+
 function Set-DWResult {
     param($Result)
     $script:dw.Items = @($Result.Items)
     Initialize-DWDisplay
     $script:dw.Notices = @($Result.Notices)
     $script:dw.SystemModel = [string]$Result.SystemModel
+    $script:dw.Specs = @($(if ($Result.PSObject.Properties['Specs']) { $Result.Specs } else { @() }))
     $script:dw.HasScanned = $true
     $c = $script:dw.Controls
     $c.DeviceSummary.Text = if ($script:dw.SystemModel) { $script:dw.SystemModel } else { 'This PC' }
@@ -242,7 +274,12 @@ $searchTimer.Interval=[TimeSpan]::FromMilliseconds(200)
 $script:dw.SearchTimer=$searchTimer
 $searchTimer.Add_Tick({ $script:dw.SearchTimer.Stop(); if (-not $script:dw.Closing) { Update-DWView } })
 $controls.SearchBox.Add_TextChanged({ $script:dw.SearchTimer.Stop(); $script:dw.SearchTimer.Start() })
-$controls.DeviceList.Add_SelectionChanged({ Update-DWDetails })
+$controls.DeviceList.Add_SelectionChanged({ $script:dw.ShowingSpecs = $false; Update-DWDetails })
+$controls.OfferSummary.Add_MouseLeftButtonUp({ $script:dw.Category = 'offers'; Update-DWView })
+$controls.ReviewSummary.Add_MouseLeftButtonUp({ $script:dw.Category = 'review'; Update-DWView })
+$controls.TotalSummary.Add_MouseLeftButtonUp({ $script:dw.Category = 'all'; Update-DWView })
+$controls.DeviceSummary.Add_MouseLeftButtonUp({ Show-DWSpecs })
+$controls.ShowSpecs.Add_MouseLeftButtonUp({ Show-DWSpecs })
 $controls.ScanAll.Add_Click({
     try { Start-DWScan } catch {
         $script:dw.Timer.Stop()
@@ -329,8 +366,16 @@ if ($SmokeTest) {
     if ($controls.DeviceList.Items.Count -ne 2) { throw 'UI smoke test: firmware filter failed.' }
     $controls.SearchBox.Text = 'Northstar'; Update-DWView
     if ($controls.DeviceList.Items.Count -ne 1 -or $controls.DetailName.Text -ne 'Northstar NV500 SSD') { throw 'UI smoke test: search or details failed.' }
+    $controls.SearchBox.Text = ''; $script:dw.Category = 'offers'; Update-DWView
+    if ($controls.DeviceList.Items.Count -ne 3) { throw 'UI smoke test: update-offer filter failed.' }
+    $script:dw.Category = 'review'; Update-DWView
+    if ($controls.DeviceList.Items.Count -ne 2) { throw 'UI smoke test: review filter failed.' }
+    $script:dw.Category = 'all'; Update-DWView
+    if (@($controls.DeviceList.Items.Groups).Count -lt 3) { throw 'UI smoke test: category groups missing.' }
+    Show-DWSpecs
+    if ($controls.DetailName.Text -ne 'Example PC' -or $controls.DetailNotes.Text -notmatch 'Processor') { throw 'UI smoke test: PC specifications view failed.' }
     $window.Close()
-    Write-Output 'PASS: native UI loaded; category filter, search and detail selection work.'
+    Write-Output 'PASS: native UI loaded; category filter, search, detail selection, summary filters, groups and specs work.'
     return
 }
 try { [void]$window.ShowDialog() }

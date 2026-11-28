@@ -26,7 +26,7 @@ function New-DWItem {
         Provider='Unknown';Description='';MatchDetails='';Cost='Check publisher'
         SourceName='Local Windows inventory';SourceUrl=$null;ActionLabel='Check publisher'
         ActionTarget=$null;ReleaseNotes='';Method='Local inventory';CheckedAt=$null
-        WindowsUpdateTitle='';PrivateHardwareIds=@();PrivateCompatibleIds=@()
+        WindowsUpdateTitle='';PrivateHardwareIds=@();PrivateCompatibleIds=@();Category='Other devices'
     }
     foreach ($key in @($fields.Keys)) { if ($Values.ContainsKey($key)) { $fields[$key]=$Values[$key] } }
     if ([string]::IsNullOrWhiteSpace([string]$fields.Id)) { $fields.Id=Get-DWPublicId $fields.Kind $fields.Name $fields.Provider }
@@ -51,6 +51,29 @@ function Test-DeviceWatchHardwareMatch {
     }
     return $false
 }
+function Get-DWCategory {
+    param([string]$Class,[string]$Kind)
+    if ($Kind -eq 'firmware') { return 'Device firmware' }
+    switch -Regex ([string]$Class) {
+        '^Display$' { return 'Graphics' }
+        '^(Net|NetTrans|NetService)$' { return 'Network' }
+        '^(MEDIA|AudioEndpoint|AudioProcessingObject)$' { return 'Audio' }
+        '^Bluetooth$' { return 'Bluetooth' }
+        '^(USB|USBDevice)$' { return 'USB controllers and devices' }
+        '^(HIDClass|Keyboard|Mouse)$' { return 'Keyboards, mice and input' }
+        '^(DiskDrive|SCSIAdapter|HDC|Volume|CDROM|SDHost)$' { return 'Storage' }
+        '^(System|ACPI|Computer)$' { return 'Motherboard and chipset' }
+        '^Processor$' { return 'Processor' }
+        '^Monitor$' { return 'Monitors' }
+        '^(Camera|Image)$' { return 'Cameras and imaging' }
+        '^(Printer|PrintQueue)$' { return 'Printers' }
+        '^(Battery|Power)$' { return 'Power and battery' }
+        '^(Sensor|Biometric|SmartCardReader|SecurityDevices)$' { return 'Security and sensors' }
+        '^(SoftwareComponent|SoftwareDevice|Extension)$' { return 'Software components' }
+        '^Firmware$' { return 'Device firmware' }
+    }
+    return 'Other devices'
+}
 function Get-DeviceWatchInventory {
     [CmdletBinding()] param([hashtable]$ProgressState,[byte[]]$IdentityKey)
     if (-not $IdentityKey -or $IdentityKey.Length -ne 32) {
@@ -59,13 +82,15 @@ function Get-DeviceWatchInventory {
     }
     $items=New-Object 'System.Collections.Generic.List[object]'
     $notices=New-Object 'System.Collections.Generic.List[string]'
-    $model='Windows PC';$now=[datetime]::UtcNow.ToString('o')
+    $model='Windows PC';$now=[datetime]::UtcNow.ToString('o');$memoryBytes=0
     $diskIndex=0
-    if (Test-DWCancelled $ProgressState) { return [pscustomobject]@{Items=@();Notices=@('Inventory cancelled.');SystemModel=$model;BoardModel=''} }
+    $diskSizes=New-Object 'System.Collections.Generic.List[object]'
+    if (Test-DWCancelled $ProgressState) { return [pscustomobject]@{Items=@();Notices=@('Inventory cancelled.');SystemModel=$model;BoardModel='';Specs=@()} }
     try {
-        $system=Get-CimInstance -ClassName Win32_ComputerSystem -Property Manufacturer,Model -OperationTimeoutSec (Get-DWRemainingSeconds $ProgressState 15) -ErrorAction Stop
+        $system=Get-CimInstance -ClassName Win32_ComputerSystem -Property Manufacturer,Model,TotalPhysicalMemory -OperationTimeoutSec (Get-DWRemainingSeconds $ProgressState 15) -ErrorAction Stop
         $parts=@(@([string]$system.Manufacturer,[string]$system.Model) | Where-Object { ![string]::IsNullOrWhiteSpace($_) })
         if ($parts.Count -gt 0) { $model=($parts -join ' ').Trim() }
+        $memoryBytes=[double](Get-DWValue $system 'TotalPhysicalMemory' 0)
     } catch { $notices.Add('The computer manufacturer and model could not be read.') }
     # Always read the motherboard: PC builders (e.g. boutique system integrators) put their own
     # name and the chipset brand in the system model, while BIOS updates come from the board maker.
@@ -135,6 +160,7 @@ function Get-DeviceWatchInventory {
             Name=$name;Kind=$kind;InstalledVersion=$installedVersion;Provider=$provider
             Description=$description;MatchDetails=$details;Method=$method;CheckedAt=$now
             StatusLabel=$statusLabel;PrivateHardwareIds=$hardwareIds;PrivateCompatibleIds=$compatibleIds
+            Category=$(if ($isFirmware -and $name -match '^System Firmware$') { 'System firmware (BIOS/UEFI)' } else { Get-DWCategory $class $kind })
         }))
     }
     try {
@@ -145,19 +171,32 @@ function Get-DeviceWatchInventory {
         $date=ConvertTo-DWDate $bios.ReleaseDate;$description='System BIOS / UEFI version reported by SMBIOS.'
         if ($date) { $description+=' Release date: '+$date+'.' }
         $items.Add((New-DWItem @{
-            Name='System BIOS / UEFI';Kind='firmware';InstalledVersion=$version;Provider=$provider
+            Name='System BIOS / UEFI';Kind='firmware';InstalledVersion=$version;Provider=$provider;Category='System firmware (BIOS/UEFI)'
             Description=$description;StatusLabel='Vendor check needed';Method='SMBIOS inventory';CheckedAt=$now
             MatchDetails='Check the computer manufacturer for the exact model. Age alone does not establish whether firmware is current.'
         }))
     } catch { $notices.Add('The system BIOS / UEFI version could not be read.') }
     try {
         if (Test-DWCancelled $ProgressState) { throw 'Inventory cancelled' }
-        $disks=@(Get-CimInstance -ClassName Win32_DiskDrive -Property Model,FirmwareRevision,Manufacturer,PNPDeviceID,Index -OperationTimeoutSec (Get-DWRemainingSeconds $ProgressState 15) -ErrorAction Stop)
+        $fullFirmware=@{}
+        try {
+            if (-not (Test-DWCancelled $ProgressState)) {
+                foreach ($pd in @(Get-CimInstance -Namespace 'root/Microsoft/Windows/Storage' -ClassName MSFT_PhysicalDisk -Property DeviceId,FirmwareVersion,Size -OperationTimeoutSec (Get-DWRemainingSeconds $ProgressState 15) -ErrorAction Stop)) {
+                    $fw=[string](Get-DWValue $pd 'FirmwareVersion' ''); $dev=[string](Get-DWValue $pd 'DeviceId' '')
+                    if ($fw.Trim() -and $dev) { $fullFirmware[$dev]=$fw.Trim() }
+                }
+            }
+        } catch {}
+        $disks=@(Get-CimInstance -ClassName Win32_DiskDrive -Property Model,FirmwareRevision,Manufacturer,PNPDeviceID,Index,Size -OperationTimeoutSec (Get-DWRemainingSeconds $ProgressState 15) -ErrorAction Stop)
         foreach ($disk in $disks) {
             if (Test-DWCancelled $ProgressState) { break }
             $diskIndex++
             $diskName=[string]$disk.Model;if ([string]::IsNullOrWhiteSpace($diskName)) { $diskName='Storage device' }
             $version=[string]$disk.FirmwareRevision;if ([string]::IsNullOrWhiteSpace($version)) { $version='Not exposed' }
+            # Win32_DiskDrive can truncate NVMe firmware revisions (e.g. 4 of 8 characters); prefer the storage API's value when it extends it.
+            $storageFw=$null; $diskKey=[string](Get-DWValue $disk 'Index' ''); if ($diskKey -and $fullFirmware.ContainsKey($diskKey)) { $storageFw=$fullFirmware[$diskKey] }
+            if ($storageFw -and ($version -eq 'Not exposed' -or ($storageFw.Length -gt $version.Trim().Length -and $storageFw.StartsWith($version.Trim(),[StringComparison]::OrdinalIgnoreCase)))) { $version=$storageFw }
+            $diskSizes.Add([pscustomobject]@{ Model=$diskName.Trim(); SizeGB=[Math]::Round(([double](Get-DWValue $disk 'Size' 0))/1e9) })
             $provider=[string]$disk.Manufacturer
             if ([string]::IsNullOrWhiteSpace($provider) -or $provider -match '^\(Standard disk drives\)$') { $provider='Storage manufacturer' }
             $diskIdentity=[string](Get-DWValue $disk 'PNPDeviceID' '')
@@ -165,18 +204,36 @@ function Get-DeviceWatchInventory {
             $items.Add((New-DWItem @{
                 Id=(Get-DWPublicId 'disk-firmware' $diskName $provider $diskIdentity $IdentityKey)
                 Name=($diskName.Trim()+' firmware');Kind='firmware';InstalledVersion=$version.Trim();Provider=$provider
-                Description='Storage firmware revision reported by Windows.';StatusLabel='Vendor check needed'
+                Description='Storage firmware revision reported by Windows.';StatusLabel='Vendor check needed';Category='Storage firmware'
                 MatchDetails='Storage firmware availability requires a model-specific manufacturer check.';Method='Windows disk firmware inventory';CheckedAt=$now
             }))
         }
     } catch { $notices.Add('Storage firmware revisions could not be read.') }
+    # Workstation summary (model names only; no serial numbers, user or computer names).
+    $specs=New-Object 'System.Collections.Generic.List[object]'
+    $specs.Add([pscustomobject]@{ Label='Computer'; Value=$model })
+    if ($boardModel) { $specs.Add([pscustomobject]@{ Label='Motherboard'; Value=$boardModel }) }
+    if (-not (Test-DWCancelled $ProgressState)) {
+        try { foreach ($cpu in @(Get-CimInstance -ClassName Win32_Processor -Property Name,NumberOfCores,NumberOfLogicalProcessors -OperationTimeoutSec (Get-DWRemainingSeconds $ProgressState 15) -ErrorAction Stop)) {
+            $specs.Add([pscustomobject]@{ Label='Processor'; Value=(([string]$cpu.Name).Trim()+' ('+[string]$cpu.NumberOfCores+' cores, '+[string]$cpu.NumberOfLogicalProcessors+' threads)') }) } } catch {}
+    }
+    if ($memoryBytes -gt 0) { $specs.Add([pscustomobject]@{ Label='Memory'; Value=([string][Math]::Round($memoryBytes/1GB)+' GB') }) }
+    if (-not (Test-DWCancelled $ProgressState)) {
+        try { foreach ($gpu in @(Get-CimInstance -ClassName Win32_VideoController -Property Name -OperationTimeoutSec (Get-DWRemainingSeconds $ProgressState 15) -ErrorAction Stop)) { if ([string]$gpu.Name) { $specs.Add([pscustomobject]@{ Label='Graphics'; Value=([string]$gpu.Name).Trim() }) } } } catch {}
+    }
+    foreach ($biosItem in @($items | Where-Object { $_.Name -eq 'System BIOS / UEFI' })) { $specs.Add([pscustomobject]@{ Label='BIOS / UEFI'; Value=($biosItem.Provider+' '+$biosItem.InstalledVersion) }) }
+    foreach ($d in $diskSizes) { $specs.Add([pscustomobject]@{ Label='Storage'; Value=($d.Model+$(if ($d.SizeGB -gt 0) { ' ('+[string]$d.SizeGB+' GB)' } else { '' })) }) }
+    if (-not (Test-DWCancelled $ProgressState)) {
+        try { $os=Get-CimInstance -ClassName Win32_OperatingSystem -Property Caption,Version,BuildNumber -OperationTimeoutSec (Get-DWRemainingSeconds $ProgressState 15) -ErrorAction Stop
+            $specs.Add([pscustomobject]@{ Label='Windows'; Value=(([string]$os.Caption).Trim()+' (build '+[string]$os.BuildNumber+')') }) } catch {}
+    }
     $grouped=@{}
     foreach ($item in $items) {
         $key=$item.Id+'|'+$item.InstalledVersion
         if ($grouped.ContainsKey($key)) { $existing=$grouped[$key];$existing.PrivateHardwareIds=@(@($existing.PrivateHardwareIds)+@($item.PrivateHardwareIds) | Sort-Object -Unique);$existing.PrivateCompatibleIds=@(@($existing.PrivateCompatibleIds)+@($item.PrivateCompatibleIds) | Sort-Object -Unique) }
         else { $grouped[$key]=$item }
     }
-    return [pscustomobject]@{Items=@($grouped.Values | Sort-Object Kind,Name,InstalledVersion);Notices=@($notices.ToArray());SystemModel=$model;BoardModel=$boardModel}
+    return [pscustomobject]@{Items=@($grouped.Values | Sort-Object Kind,Name,InstalledVersion);Notices=@($notices.ToArray());SystemModel=$model;BoardModel=$boardModel;Specs=@($specs.ToArray())}
 }
 function Set-DWProgress {
     param([hashtable]$State,[string]$Message,[int]$Percent=0)
@@ -388,7 +445,7 @@ function Merge-DeviceWatchUpdates {
     $checkedAt=Get-DWValue $ScanResult 'CheckedAt'
     foreach ($item in $Items) {
         $values=@{}
-        foreach ($field in @('Id','Name','Kind','InstalledVersion','AvailableVersion','Status','StatusLabel','Provider','Description','MatchDetails','Cost','SourceName','SourceUrl','ActionLabel','ActionTarget','ReleaseNotes','Method','CheckedAt','WindowsUpdateTitle','PrivateHardwareIds','PrivateCompatibleIds')) {
+        foreach ($field in @('Id','Name','Kind','InstalledVersion','AvailableVersion','Status','StatusLabel','Provider','Description','MatchDetails','Cost','SourceName','SourceUrl','ActionLabel','ActionTarget','ReleaseNotes','Method','CheckedAt','WindowsUpdateTitle','PrivateHardwareIds','PrivateCompatibleIds','Category')) {
             $value=Get-DWValue $item $field;if ($null -ne $value) { $values[$field]=$value }
         }
         $copy=New-DWItem $values
@@ -451,6 +508,7 @@ function Merge-DeviceWatchUpdates {
         $merged.Add((New-DWItem @{
             Id=(Get-DWPublicId ('offer-'+$kind) ([string](Get-DWValue $offer 'Id' $name)) $provider)
             Name=$name;Kind=$kind;Provider=$provider;InstalledVersion='Unknown';AvailableVersion='Not supplied by Windows'
+            Category=$(if ($kind -eq 'firmware') { 'Device firmware' } else { Get-DWCategory ([string](Get-DWValue $offer 'DriverClass' '')) 'driver' })
             Status='Available';StatusLabel='Windows offer available';Description='An applicable Windows Update offer could not be linked to a displayed local inventory row.'
             MatchDetails='Windows Update applicability only; no local version comparison was made. Review the offer in Windows Settings.'
             SourceName='Windows Update';ActionLabel='Open Windows Update';ActionTarget=$(if ([bool](Get-DWValue $offer 'BrowseOnly' $false)) {'ms-settings:windowsupdate-optionalupdates'} else {'ms-settings:windowsupdate'})

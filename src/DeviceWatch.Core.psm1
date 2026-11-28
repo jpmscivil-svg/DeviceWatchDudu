@@ -95,6 +95,10 @@ function Get-DeviceWatchScan {
             foreach ($notice in @($catalogScan.Notices)) { if ($notice) { $notices.Add([string]$notice) } }
         }
         if (-not (Test-DWScanStop $ProgressState)) {
+            $samsungScan = Update-DeviceWatchSamsungFirmware -Items $hardware -ProgressState $ProgressState
+            foreach ($notice in @($samsungScan.Notices)) { if ($notice) { $notices.Add([string]$notice) } }
+        }
+        if (-not (Test-DWScanStop $ProgressState)) {
             $ProgressState.Phase = 'Checking supported utility publishers...'
             $ProgressState.Percent = 85
             $utilityScan = Update-DeviceWatchUtilities -Items $utilities -ProgressState $ProgressState
@@ -119,6 +123,7 @@ function Get-DeviceWatchScan {
         Items = $items
         Notices = @($notices | Select-Object -Unique)
         SystemModel = [string]$inventory.SystemModel
+        Specs = @($(if ($inventory.PSObject.Properties['Specs']) { $inventory.Specs } else { @() }))
         OnlineRequested = [bool]$Online
         WindowsUpdateStatus = $windowsStatus
         Cancelled = [bool]$ProgressState.CancelRequested
@@ -189,10 +194,12 @@ function Get-DeviceWatchDemoResult {
             ReleaseNotes='Example result only. Real scans show the source and update title without guessing firmware compatibility.'
             Method='Use the official publisher or Windows update process'
             CheckedAt=''; WindowsUpdateTitle='Example update title'; PrivateHardwareIds=@()
+            Category=$(switch ($d[1]) { 'firmware' { 'Storage firmware' } 'utility' { 'Hardware utilities' } default { 'Graphics' } })
         }
     }
     [pscustomobject]@{
         Items=$items; Notices=@('Demo mode: synthetic examples. No hardware scan or network request was made.')
+        Specs=@([pscustomobject]@{Label='Computer';Value='Example PC'},[pscustomobject]@{Label='Processor';Value='Example 8-core processor'},[pscustomobject]@{Label='Memory';Value='32 GB'})
         SystemModel='Example PC'; OnlineRequested=$false; WindowsUpdateStatus='Demo mode'; Cancelled=$false
         FinishedAtUtc=[DateTime]::UtcNow.ToString('o')
     }

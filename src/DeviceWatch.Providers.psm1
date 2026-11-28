@@ -131,7 +131,7 @@ function New-DWUtility {
   Description='Installed hardware utility. Online availability has not been verified.'
   MatchDetails='Recognized public program name; edition and release channel may need review.'
   Cost=$cost; SourceName=$provider; SourceUrl=$url; ActionLabel=$action; ActionTarget=$url
-  ReleaseNotes=''; Method=$Method; CheckedAt=''; WindowsUpdateTitle=''; PrivateHardwareIds=@()
+  ReleaseNotes=''; Method=$Method; CheckedAt=''; WindowsUpdateTitle=''; PrivateHardwareIds=@(); Category='Hardware utilities'
  }
 }
 function Test-DWProviderStop {
@@ -440,4 +440,72 @@ function Update-DeviceWatchCatalogDrivers {
  if ($stats.Skipped -gt 0) { $notices.Add('The catalog check stopped at its time limit; '+$stats.Skipped+' drivers were not checked.') }
  return [pscustomobject]@{ Items=@($Items); Notices=@($notices.ToArray()); Stats=[pscustomobject]$stats }
 }
-Export-ModuleMember -Function Get-DeviceWatchUtilities,Get-DeviceWatchPortableUtility,Update-DeviceWatchUtilities,Add-DeviceWatchSupportLinks,Test-DeviceWatchActionTarget,Compare-DeviceWatchVersion,Find-DeviceWatchCatalogDriver,Update-DeviceWatchCatalogDrivers
+# ---------------------------------------------------------------------------------------------
+# Samsung consumer SSD firmware: Samsung's public tools page links one firmware image per model,
+# named Samsung_SSD_<MODEL>_<VERSION>.iso. Only the page is read; nothing is downloaded.
+# ---------------------------------------------------------------------------------------------
+$script:SamsungToolsUrl='https://semiconductor.samsung.com/consumer-storage/support/tools/'
+function ConvertTo-DWSamsungSeries {
+ param([string]$Text)
+ $x=($Text -replace '_',' ') -replace '\s+',' '
+ $x=$x.ToUpperInvariant().Trim()
+ $x=[regex]::Replace($x,'^(SAMSUNG\s+)?(SSD\s+)?','')
+ $x=[regex]::Replace($x,'\s+FIRMWARE$','')
+ $x=[regex]::Replace($x,'\b\d+(\.\d+)?\s?(GB|TB)\b','')
+ $x=[regex]::Replace($x,'\bWITH HEATSINK\b','')
+ $x=[regex]::Replace($x,'\s+SERIES$','')
+ return ($x -replace '\s+',' ').Trim()
+}
+function Get-DWSamsungFirmwareList {
+ param([string]$Html)
+ $map=@{}
+ foreach ($m in [regex]::Matches($Html,'Samsung_SSD_([A-Za-z0-9_.]+?)_([A-Z0-9]{8})((?:_[A-Za-z]+)?)\.iso')) {
+  if ($m.Groups[1].Value -match '(?i)mac' -or $m.Groups[3].Value -match '(?i)mac') { continue }
+  $series=ConvertTo-DWSamsungSeries $m.Groups[1].Value
+  if ($series -and -not $map.ContainsKey($series)) { $map[$series]=$m.Groups[2].Value.ToUpperInvariant() }
+ }
+ return $map
+}
+function Compare-DWSamsungFirmware {
+ param([string]$Installed,[string]$Latest)
+ $i=([string]$Installed).Trim().ToUpperInvariant(); $l=([string]$Latest).Trim().ToUpperInvariant()
+ if (-not $i -or -not $l -or $i -eq 'NOT EXPOSED') { return 'Unknown' }
+ if ($i -eq $l) { return 'Current' }
+ # Samsung revisions share a model suffix and increase the leading digit (e.g. 4B2QJXD7 -> 7B2QJXD7).
+ if ($i.Length -eq $l.Length -and $i.Substring(1) -eq $l.Substring(1) -and [char]::IsDigit($i[0]) -and [char]::IsDigit($l[0])) {
+  if ([int][string]$i[0] -lt [int][string]$l[0]) { return 'Newer' } else { return 'InstalledNewer' }
+ }
+ if ($i.Length -lt $l.Length -and $i.Length -ge 4) { return (Compare-DWSamsungFirmware $i $l.Substring(0,$i.Length)) }
+ return 'Unknown'
+}
+function Update-DeviceWatchSamsungFirmware {
+ [CmdletBinding()]
+ param([AllowEmptyCollection()][object[]]$Items=@(),[hashtable]$ProgressState,[int]$TimeoutSec=20)
+ $notices=New-Object 'System.Collections.Generic.List[string]'
+ $rows=@($Items | Where-Object { (Get-DWProperty $_ 'Kind') -eq 'firmware' -and [string](Get-DWProperty $_ 'Method') -eq 'Windows disk firmware inventory' -and [string](Get-DWProperty $_ 'Name') -match '(?i)^Samsung' })
+ if ($rows.Count -eq 0 -or (Test-DWProviderStop $ProgressState)) { return [pscustomobject]@{ Items=@($Items); Notices=@() } }
+ if ($null -ne $ProgressState) { $ProgressState['Phase']='Checking Samsung SSD firmware list...' }
+ try { $list=Get-DWSamsungFirmwareList (Invoke-DWCatalogGet $script:SamsungToolsUrl $TimeoutSec) }
+ catch { $notices.Add('The Samsung SSD firmware list could not be read.'); return [pscustomobject]@{ Items=@($Items); Notices=@($notices.ToArray()) } }
+ if ($list.Count -eq 0) { $notices.Add('The Samsung SSD firmware list format was not recognised; firmware was not compared.'); return [pscustomobject]@{ Items=@($Items); Notices=@($notices.ToArray()) } }
+ foreach ($row in $rows) {
+  $series=ConvertTo-DWSamsungSeries ([string](Get-DWProperty $row 'Name'))
+  if (-not $list.ContainsKey($series)) { Set-DWProperty $row 'MatchDetails' ('Samsung does not list a firmware download for "'+$series+'" (OEM or unlisted model). Check the PC maker for OEM drives.'); continue }
+  $latest=$list[$series]; $installed=[string](Get-DWProperty $row 'InstalledVersion')
+  Set-DWProperty $row 'AvailableVersion' $latest; Set-DWProperty $row 'SourceName' 'Samsung SSD firmware list'
+  Set-DWProperty $row 'SourceUrl' $script:SamsungToolsUrl; Set-DWProperty $row 'ActionTarget' $script:SamsungToolsUrl; Set-DWProperty $row 'ActionLabel' 'Open Samsung firmware page'
+  Set-DWProperty $row 'CheckedAt' ([DateTimeOffset]::Now.ToString('o'))
+  switch (Compare-DWSamsungFirmware $installed $latest) {
+   'Current' { Set-DWProperty $row 'Status' 'Current'; Set-DWProperty $row 'StatusLabel' 'Latest Samsung firmware installed'
+    Set-DWProperty $row 'MatchDetails' ('Installed firmware '+$installed+' matches the latest firmware Samsung lists for the '+$series+' ('+$latest+').') }
+   'Newer' { Set-DWProperty $row 'Status' 'Available'; Set-DWProperty $row 'StatusLabel' ('Newer Samsung firmware: '+$latest)
+    Set-DWProperty $row 'MatchDetails' ('Samsung lists firmware '+$latest+' for the '+$series+'; this drive reports '+$installed+'. Update with Samsung Magician; back up first.') }
+   'InstalledNewer' { Set-DWProperty $row 'Status' 'Review'; Set-DWProperty $row 'StatusLabel' 'Newer than Samsung''s listed firmware'
+    Set-DWProperty $row 'MatchDetails' ('This drive reports '+$installed+', newer than the '+$latest+' Samsung lists for the '+$series+'. Samsung Magician shows the authoritative status.') }
+   default { Set-DWProperty $row 'Status' 'Review'; Set-DWProperty $row 'StatusLabel' 'Compare with Samsung Magician'
+    Set-DWProperty $row 'MatchDetails' ('Samsung lists '+$latest+' for the '+$series+'; this drive reports '+$installed+', which does not follow the same numbering. Samsung Magician shows the authoritative status.') }
+  }
+ }
+ return [pscustomobject]@{ Items=@($Items); Notices=@($notices.ToArray()) }
+}
+Export-ModuleMember -Function Get-DeviceWatchUtilities,Get-DeviceWatchPortableUtility,Update-DeviceWatchUtilities,Add-DeviceWatchSupportLinks,Test-DeviceWatchActionTarget,Compare-DeviceWatchVersion,Find-DeviceWatchCatalogDriver,Update-DeviceWatchCatalogDrivers,Update-DeviceWatchSamsungFirmware

@@ -99,7 +99,8 @@
             <Button x:Name="NavUtilities" Content="Utilities" Tag="utility" Style="{StaticResource NavButton}"/>
             <Border Height="1" Background="#DDE5DF" Margin="8,16"/>
             <Button x:Name="NavIgnored" Content="Ignored" Tag="ignored" Style="{StaticResource NavButton}"/>
-            <TextBlock x:Name="DeviceSummary" Text="This PC" FontWeight="SemiBold" Margin="12,32,12,0" TextWrapping="Wrap"/>
+            <TextBlock x:Name="DeviceSummary" Text="This PC" FontWeight="SemiBold" Margin="12,32,12,0" TextWrapping="Wrap" Cursor="Hand" ToolTip="Show this PC's specifications"/>
+            <TextBlock x:Name="ShowSpecs" Text="View PC specifications" Foreground="#346B50" FontSize="11" Margin="12,4,12,0" Cursor="Hand" TextDecorations="Underline"/>
             <TextBlock x:Name="ScanTime" Text="Not scanned yet" Foreground="#68786D" FontSize="11" Margin="12,5,12,0" TextWrapping="Wrap"/>
           </StackPanel>
         </DockPanel>
@@ -121,11 +122,11 @@
           <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
           <StackPanel>
             <StackPanel Orientation="Horizontal" Margin="0,0,0,12">
-              <TextBlock x:Name="OfferSummary" Text="0 update offers" Foreground="#346B50" FontWeight="SemiBold"/>
+              <TextBlock x:Name="OfferSummary" Text="0 update offers" Foreground="#346B50" FontWeight="SemiBold" Cursor="Hand" TextDecorations="Underline" ToolTip="Show only items with an update offer"/>
               <TextBlock Text="   /   " Foreground="#9AA69E"/>
-              <TextBlock x:Name="ReviewSummary" Text="0 to review" Foreground="#8A6427"/>
+              <TextBlock x:Name="ReviewSummary" Text="0 to review" Foreground="#8A6427" Cursor="Hand" TextDecorations="Underline" ToolTip="Show only items that need a manual check"/>
               <TextBlock Text="   /   " Foreground="#9AA69E"/>
-              <TextBlock x:Name="TotalSummary" Text="0 items" Foreground="#68786D"/>
+              <TextBlock x:Name="TotalSummary" Text="0 items" Foreground="#68786D" Cursor="Hand" TextDecorations="Underline" ToolTip="Show everything"/>
             </StackPanel>
             <DockPanel MaxWidth="480" HorizontalAlignment="Left">
               <TextBlock Text="Find" VerticalAlignment="Center" Foreground="#68786D" Margin="0,0,9,0"/>
@@ -147,7 +148,7 @@
             <ListBox x:Name="DeviceList" Grid.Row="1" BorderThickness="0" Background="White"
                      ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                      ScrollViewer.VerticalScrollBarVisibility="Auto"
-                     VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling">
+                     VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling" VirtualizingPanel.IsVirtualizingWhenGrouping="True">
               <ListBox.ItemTemplate>
                 <DataTemplate>
                   <Grid Margin="18,14">
@@ -162,6 +163,29 @@
                   </Grid>
                 </DataTemplate>
               </ListBox.ItemTemplate>
+              <ListBox.GroupStyle>
+                <GroupStyle>
+                  <GroupStyle.ContainerStyle>
+                    <Style TargetType="{x:Type GroupItem}">
+                      <Setter Property="Template">
+                        <Setter.Value>
+                          <ControlTemplate TargetType="{x:Type GroupItem}">
+                            <Expander IsExpanded="True" BorderThickness="0,0,0,1" BorderBrush="#E2E8E3" Background="#F5F7F5" Padding="0">
+                              <Expander.Header>
+                                <StackPanel Orientation="Horizontal" Margin="4,7">
+                                  <TextBlock Text="{Binding Name}" FontWeight="SemiBold" Foreground="#24332A"/>
+                                  <TextBlock Text="{Binding ItemCount, StringFormat=' ({0})'}" Foreground="#68786D"/>
+                                </StackPanel>
+                              </Expander.Header>
+                              <ItemsPresenter/>
+                            </Expander>
+                          </ControlTemplate>
+                        </Setter.Value>
+                      </Setter>
+                    </Style>
+                  </GroupStyle.ContainerStyle>
+                </GroupStyle>
+              </ListBox.GroupStyle>
             </ListBox>
             <StackPanel x:Name="WelcomePanel" Grid.Row="1" Margin="28,32" VerticalAlignment="Top">
               <TextBlock Text="Ready when you are." FontSize="21" FontWeight="SemiBold"/>
