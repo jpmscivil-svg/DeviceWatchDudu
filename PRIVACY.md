@@ -10,7 +10,7 @@ DeviceWatch does not deliberately collect serial numbers, service tags, system U
 
 Selecting a portable utility reads its version metadata without running or uploading it. Its path is retained only for the session.
 
-The ignore list is saved in `%LOCALAPPDATA%\DeviceWatch\preferences.json`, outside the source folder, as hashes derived from public product identity. It does not contain hardware identifiers, scan inventories or executable paths. Deleting the file resets preferences. Ignoring affects the display, not Windows Update policy or the scope of aggregate checks.
+The ignore list is saved in `%LOCALAPPDATA%\DeviceWatch\preferences.json`, outside the source folder, as pseudonymous hashes. Physical-device rows use HMAC-SHA256 of a transient Windows device instance identifier with a random local key in `identity.key` beside the preferences; utility and BIOS summary rows use public product identity. Raw instance identifiers, scan inventories and executable paths are not written. The key is local, protected by the user directory's normal Windows permissions; hashes are not anonymous if the key is disclosed. Old hardware ignore hashes may no longer match after this change; reselect ignored devices if necessary. Deleting the preferences file resets preferences; deleting the identity key also invalidates existing physical-device ignore hashes. Ignoring affects the display, not Windows Update policy or the scope of aggregate checks.
 
 ## Network
 
