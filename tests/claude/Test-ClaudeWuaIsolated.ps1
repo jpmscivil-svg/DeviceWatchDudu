@@ -21,7 +21,18 @@ function Emit([string]$Text) { [Console]::Out.WriteLine($Text); [Console]::Out.F
 $state = [hashtable]::Synchronized(@{ CancelRequested = $false })
 $rs = [RunspaceFactory]::CreateRunspace(); $rs.ApartmentState = $Apartment; $rs.ThreadOptions = 'ReuseThread'; $rs.Open()
 $ps = [PowerShell]::Create(); $ps.Runspace = $rs
-if ($Mode -in @('scan','exit-midscan')) {
+if ($Mode -like 'direct-*') {
+  $cbCode = @"
+using System; using System.Runtime.InteropServices;
+namespace ClaudeDiag {
+  [ComVisible(true), Guid("88AEE058-D4B0-4725-A2F1-814A67AE964C"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  public interface ISearchCompletedCallback { void Invoke([MarshalAs(UnmanagedType.IUnknown)] object searchJob, [MarshalAs(UnmanagedType.IUnknown)] object callbackArgs); }
+  [ComVisible(true), ClassInterface(ClassInterfaceType.None)]
+  public sealed class TypedCallback : ISearchCompletedCallback { public static int Calls; public void Invoke(object a, object b) { System.Threading.Interlocked.Increment(ref Calls); } }
+}
+"@
+  [void]$ps.AddScript('param($mode,$code,$t) $ErrorActionPreference="Stop"; $s=New-Object -ComObject Microsoft.Update.Session; $s.ClientApplicationID="ClaudeDiag"; $q=$s.CreateUpdateSearcher(); $q.Online=$true; $crit="IsInstalled=0 and IsHidden=0 and Type=''Driver''"; $sw=[Diagnostics.Stopwatch]::StartNew(); if ($mode -eq "direct-sync") { $r=$q.Search($crit); return [pscustomobject]@{ Variant=$mode; ResultCode=[int]$r.ResultCode; Offers=$r.Updates.Count; Ms=$sw.ElapsedMilliseconds } }; $cb=$null; if ($mode -eq "direct-typed") { Add-Type -TypeDefinition $code; $cb=New-Object ClaudeDiag.TypedCallback }; $j=$q.BeginSearch($crit,$cb,$null); while (-not $j.IsCompleted -and $sw.Elapsed.TotalSeconds -lt $t) { Start-Sleep -Milliseconds 200 }; $done=$j.IsCompleted; $rc=$null; $n=$null; if ($done) { $r=$q.EndSearch($j); $rc=[int]$r.ResultCode; $n=$r.Updates.Count } else { $j.RequestAbort() }; Start-Sleep -Seconds 3; $calls=$null; if ($mode -eq "direct-typed") { $calls=[ClaudeDiag.TypedCallback]::Calls }; [pscustomobject]@{ Variant=$mode; Completed=$done; ResultCode=$rc; Offers=$n; CallbackCalls=$calls; Ms=$sw.ElapsedMilliseconds; Apt=[string][Threading.Thread]::CurrentThread.GetApartmentState() }').AddArgument($Mode).AddArgument($cbCode).AddArgument($Timeout)
+} elseif ($Mode -in @('scan','exit-midscan')) {
   [void]$ps.AddScript('param($m,$s) $ErrorActionPreference="Stop"; Import-Module $m -Force; $r = Get-DeviceWatchScan -Online -ProgressState $s; [pscustomobject]@{ Rows=@($r.Items).Count; Available=@($r.Items | Where-Object Status -eq "Available").Count; Status=$r.WindowsUpdateStatus; Cancelled=$r.Cancelled; TimedOut=$r.TimedOut; Notices=@($r.Notices).Count; Apt=[string][Threading.Thread]::CurrentThread.GetApartmentState() }').AddArgument($Module).AddArgument($state)
 } else {
   [void]$ps.AddScript('param($m,$t,$s) $ErrorActionPreference="Stop"; Import-Module $m -Force; $r = Search-DeviceWatchUpdates -ProgressState $s -TimeoutSeconds $t; $codes=@(@($r.Notices) | ForEach-Object { if ($_ -match "0x([0-9A-F]{8})") { $Matches[1] } }); [pscustomobject]@{ Success=$r.Success; Partial=$r.Partial; Cancelled=$r.Cancelled; TimedOut=$r.TimedOut; Offers=@($r.Updates).Count; FirmwareOffers=@($r.Updates | Where-Object { $_.DriverClass -ieq "Firmware" }).Count; Notices=@($r.Notices).Count; HResults=($codes -join ","); Apt=[string][Threading.Thread]::CurrentThread.GetApartmentState() }').AddArgument($Module).AddArgument($Timeout).AddArgument($state)
@@ -48,8 +59,9 @@ function Invoke-Child {
     param([string]$Name, [string]$Mode, [string]$Apartment, [int]$Timeout = 300, [int]$CancelAfterMs = -1, [string]$Module = $inv)
     $out = Join-Path $work ($Name + '.out'); $errf = Join-Path $work ($Name + '.err')
     $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $childFile, '-Mode', $Mode, '-Apartment', $Apartment, '-Timeout', $Timeout, '-CancelAfterMs', $CancelAfterMs, '-Module', $Module)
-    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $caseStart = Get-Date; $sw = [Diagnostics.Stopwatch]::StartNew()
     $p = Start-Process -FilePath $psExe -ArgumentList $argList -PassThru -NoNewWindow -RedirectStandardOutput $out -RedirectStandardError $errf
+    $null = $p.Handle   # cache handle so ExitCode is readable after exit
     $exited = $p.WaitForExit($CaseLimitSeconds * 1000); if (-not $exited) { try { $p.Kill() } catch {}; [void]$p.WaitForExit(10000) }
     $sw.Stop()
     $code = $null; try { $code = $p.ExitCode } catch {}
@@ -61,6 +73,10 @@ function Invoke-Child {
     if ($result) { Write-Output ('  ' + $result) } else { Write-Output '  (no CHILD-RESULT line)' }
     foreach ($l in @($lines | Where-Object { $_ -notlike 'CHILD-RESULT *' } | Select-Object -Last 6)) { Write-Output ('  out> ' + $l) }
     foreach ($l in @($errLines | Select-Object -Last 8)) { Write-Output ('  err> ' + $l) }
+    try {
+        $ev = @(Get-WinEvent -FilterHashtable @{ LogName = 'Application'; StartTime = $caseStart } -ErrorAction Stop | Where-Object { $_.Id -in 1000, 1001, 1026 -and $_.Message -match 'powershell' })
+        foreach ($e in ($ev | Select-Object -First 2)) { $m = ($e.Message -split "`r?`n" | Where-Object { $_ -match 'Faulting module name|Exception code|Exception Info|Faulting application name|Description|Fault offset' } | Select-Object -First 4) -join ' | '; Write-Output ('  event> id=' + $e.Id + ' ' + $m) }
+    } catch {}
 }
 
 Write-Output ('Runner: PS {0}; OS {1}; wuauserv={2}' -f $PSVersionTable.PSVersion, [Environment]::OSVersion.Version, (Get-Service wuauserv -ErrorAction SilentlyContinue).Status)
@@ -71,4 +87,8 @@ Invoke-Child 'W4-timeout5-MTA' 'search' 'MTA' 5
 Invoke-Child 'W5-cancel1500-MTA' 'search' 'MTA' 300 1500
 Invoke-Child 'W6-app-scan-MTA' 'scan' 'MTA' 300 -1 $core
 Invoke-Child 'W7-host-exits-midscan' 'exit-midscan' 'MTA' 300 -1 $core
+Invoke-Child 'D1-direct-null-callback-MTA' 'direct-null' 'MTA' 120
+Invoke-Child 'D2-direct-typed-ISearchCompletedCallback-MTA' 'direct-typed' 'MTA' 120
+Invoke-Child 'D3-direct-sync-Search-MTA' 'direct-sync' 'MTA' 120
+Invoke-Child 'D4-direct-null-callback-STA' 'direct-null' 'STA' 120
 Write-Output ('Remaining powershell.exe processes after cases: {0}' -f @(Get-Process powershell -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne $PID }).Count)
