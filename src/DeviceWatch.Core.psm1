@@ -50,7 +50,8 @@ function Get-DeviceWatchScan {
         [string[]]$PortablePaths = @(),
         [int]$WindowsUpdateTimeoutSeconds = 120,
         [ValidateRange(5,900)][int]$OverallTimeoutSeconds = 360,
-        [switch]$IsolateWindowsUpdate
+        # Windows Update runs in a separate process by default (crash containment). In-process is a diagnostic fallback.
+        [switch]$InProcessWindowsUpdate
     )
     if (-not $ProgressState.ContainsKey('CancelRequested')) { $ProgressState.CancelRequested = $false }
     $ProgressState.DeadlineUtc=[datetime]::UtcNow.AddSeconds($OverallTimeoutSeconds)
@@ -81,9 +82,10 @@ function Get-DeviceWatchScan {
     if ($Online -and -not (Test-DWScanStop $ProgressState)) {
         $ProgressState.Phase = 'Checking the configured Windows update service...'
         $ProgressState.Percent = 35
-        $updateScan = if ($IsolateWindowsUpdate) { Invoke-DeviceWatchUpdateSearchIsolated -ProgressState $ProgressState -TimeoutSeconds $WindowsUpdateTimeoutSeconds } else { Search-DeviceWatchUpdates -ProgressState $ProgressState -TimeoutSeconds $WindowsUpdateTimeoutSeconds }
+        $updateScan = if ($InProcessWindowsUpdate) { Search-DeviceWatchUpdates -ProgressState $ProgressState -TimeoutSeconds $WindowsUpdateTimeoutSeconds } else { Invoke-DeviceWatchUpdateSearchIsolated -ProgressState $ProgressState -TimeoutSeconds $WindowsUpdateTimeoutSeconds }
         foreach ($notice in @($updateScan.Notices)) { if ($notice) { $notices.Add([string]$notice) } }
         $hardware = @(Merge-DeviceWatchUpdates -Items $hardware -ScanResult $updateScan)
+        if ($updateScan.Success -or $updateScan.Partial) { foreach ($h in $hardware) { $h | Add-Member -NotePropertyName WindowsUpdateCheckedAt -NotePropertyValue ([string]$updateScan.CheckedAt) -Force } }
         Save-DWBaseState $hardware
         if ($updateScan.Success) { $windowsStatus = 'Windows update check completed' }
         elseif ($updateScan.TimedOut) { $windowsStatus = 'Windows update check timed out'; $windowsTimedOut=$true }
@@ -183,7 +185,7 @@ function Write-DeviceWatchPreferences {
 
 # The state each row had before any online publisher check, so a per-device "Check online" starts
 # from the same evidence as a full scan (Windows Update offers stay; publisher results are redone).
-$script:DWBaseFields=@('Name','Description','Status','StatusLabel','AvailableVersion','MatchDetails','SourceName','SourceUrl','ActionTarget','ActionLabel','ReleaseNotes','Evidence','DownloadUrl','DownloadSha256','DownloadSigner','DownloadSize')
+$script:DWBaseFields=@('Name','Description','Status','StatusLabel','AvailableVersion','MatchDetails','SourceName','SourceUrl','ActionTarget','ActionLabel','ReleaseNotes','Evidence','DownloadUrl','DownloadSha256','DownloadSigner','DownloadSize','ManufacturerResult','ManufacturerCheckedAt')
 function Save-DWBaseState {
     param([AllowEmptyCollection()][object[]]$Items=@())
     foreach ($item in $Items) {
@@ -230,7 +232,8 @@ function Invoke-DeviceWatchItemCheck {
             if ($copy.Kind -eq 'driver') { $ProgressState.Percent=70; $runs+=Update-DeviceWatchNvidiaDrivers -Items @($copy) -ProgressState $ProgressState }
         }
         foreach ($r in $runs) { foreach ($n in @($r.Notices)) { if ($n) { $notices.Add([string]$n) } } }
-        $copy | Add-Member -NotePropertyName CheckedAt -NotePropertyValue ([DateTimeOffset]::Now.ToString('o')) -Force
+        # Only the manufacturer lookup is fresh; any Windows Update result keeps its own original timestamp.
+        $copy | Add-Member -NotePropertyName ManufacturerCheckedAt -NotePropertyValue ([DateTimeOffset]::Now.ToString('o')) -Force
         if ($ProgressState.CancelRequested) { return [pscustomobject]@{ Item=$Item; Notices=@('Check cancelled; the previous result was kept.'); Checked=$false } }
         if ($ProgressState.DeadlineExceeded) { $notices.Add('The online check reached its time limit; results may be incomplete.') }
         Set-DeviceWatchEvidence @($copy)

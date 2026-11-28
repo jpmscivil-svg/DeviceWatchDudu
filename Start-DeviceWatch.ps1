@@ -1,12 +1,12 @@
 #requires -Version 5.1
 [CmdletBinding()]
-param([switch]$Demo, [switch]$SmokeTest, [switch]$IsolatedWindowsUpdate)
+param([switch]$Demo, [switch]$SmokeTest, [switch]$InProcessWindowsUpdate)
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2.0
 # Shown in the header and window title so users can tell which build they are running.
-$script:DWVersion = '0.5.0'
-$script:DWBuild = '2026-11-28 (per-device checks, NVIDIA and firmware lookups, device names, verified downloads, faster list)'
+$script:DWVersion = '0.5.1'
+$script:DWBuild = '2026-11-28 (safer verified downloads, Install and Uninstall, isolated Windows Update by default)'
 trap {
     if ($SmokeTest) { throw $_ }
     try {
@@ -34,7 +34,7 @@ $controlNames = @(
     'SearchBox','OnlineCheck','AddPortable','ResultCount','DeviceList','WelcomePanel','DetailKind',
     'DetailName','DetailDescription','DetailInstalled','DetailAvailable','DetailMatch','DetailCost',
     'DetailSource','DetailNotes','OpenSource','IgnoreItem','CoverageNote','StatusText','ScanProgress','ShowNotices','AppVersion','ShowSpecs',
-    'DetailEvidence','DetailChecked','CheckItemOnline','DownloadItem','RefreshOnline'
+    'DetailEvidence','DetailChecked','CheckItemOnline','DownloadItem','RefreshOnline','InstallItem','UninstallItem'
 )
 $controls = @{}
 foreach ($name in $controlNames) {
@@ -52,7 +52,7 @@ $script:dw = @{
     Notices=@(); Busy=$false; Worker=$null; Runspace=$null; Async=$null; Progress=$null; Closing=$false
     PortablePaths=@(); SystemModel=''; Demo=[bool]$Demo; SmokeTest=[bool]$SmokeTest; Specs=@()
     Mode=''; WorkItem=$null; BoardMaker=''; BoardProduct=''; GroupKeys=@{}; Visible=$null; LastViewKey=''; Scroll=$null
-    Isolated=[bool]$IsolatedWindowsUpdate
+    InProcess=[bool]$InProcessWindowsUpdate
 }
 
 function Get-DWValue {
@@ -79,6 +79,8 @@ function Update-DWDetails {
         $c.IgnoreItem.IsEnabled = $false
         $c.CheckItemOnline.IsEnabled = $false
         $c.DownloadItem.Visibility = 'Collapsed'
+        $c.InstallItem.Visibility = 'Collapsed'
+        $c.UninstallItem.Visibility = 'Collapsed'
         return
     }
     $c.DetailKind.Text = ([string]$item.Kind).ToUpperInvariant()
@@ -105,10 +107,31 @@ function Update-DWDetails {
     $evidence = [string](Get-DWValue $item 'Evidence' 'Unchecked')
     $c.DetailEvidence.Text = $script:DWEvidenceText[$(if ($script:DWEvidenceText.ContainsKey($evidence)) { $evidence } else { 'Unchecked' })]
     $c.DetailEvidence.Foreground = $(switch ($evidence) { 'Confirmed' { '#346B50' } 'Current' { '#346B50' } 'Possible' { '#8A6427' } 'Unavailable' { '#8A6427' } default { '#68786D' } })
-    $checkedText = ''
-    if ($evidence -ne 'Unchecked') { $at = [DateTimeOffset]::MinValue; if ([DateTimeOffset]::TryParse([string](Get-DWValue $item 'CheckedAt'), [ref]$at)) { $checkedText = 'Last checked online ' + $at.ToLocalTime().ToString('d MMM, HH:mm') } }
+    # Each source keeps its own time: a fresh manufacturer check never makes an older Windows Update result look new.
+    $times = @()
+    foreach ($pair in @(@('ManufacturerCheckedAt','Manufacturer checked'), @('WindowsUpdateCheckedAt','Windows Update checked'))) {
+        $at = [DateTimeOffset]::MinValue
+        if ([DateTimeOffset]::TryParse([string](Get-DWValue $item $pair[0]), [ref]$at)) { $times += ($pair[1] + ' ' + $at.ToLocalTime().ToString('d MMM, HH:mm')) }
+    }
+    $checkedText = ($times -join '  |  ')
     if ($script:dw.Mode -eq 'item' -and [object]::ReferenceEquals($script:dw.WorkItem, $item)) { $checkedText = 'Checking online now...' }
     $c.DetailChecked.Text = $(if ($checkedText) { $checkedText } else { 'Not checked online yet' })
+    $mr = [string](Get-DWValue $item 'ManufacturerResult')
+    if ($mr -and $c.DetailNotes.Text -notlike ('*' + $mr + '*')) { $c.DetailNotes.Text = ('Manufacturer: ' + $mr + [Environment]::NewLine + [Environment]::NewLine + $c.DetailNotes.Text).Trim() }
+    # Install: a verified installer downloaded in this session, or the Windows Update page for a Windows offer.
+    $installer = [string](Get-DWValue $item 'DownloadedPath')
+    $c.InstallItem.Tag = $null
+    if ($installer -and [string](Get-DWValue $item 'DownloadSigner') -and $installer -match '\.exe$') { $c.InstallItem.Content = 'Install (starts the verified installer)'; $c.InstallItem.Tag = 'installer'; $c.InstallItem.Visibility = 'Visible' }
+    elseif ([string](Get-DWValue $item 'WindowsUpdateTitle') -and [string]$item.Status -eq 'Available') { $c.InstallItem.Content = 'Install with Windows Update'; $c.InstallItem.Tag = 'windowsupdate'; $c.InstallItem.Visibility = 'Visible' }
+    else { $c.InstallItem.Visibility = 'Collapsed' }
+    $c.InstallItem.IsEnabled = -not $script:dw.Busy
+    $entry = if ($script:dw.Demo -or $script:dw.SmokeTest) { $null } else { Get-DWValue $item 'UninstallEntry' $null }
+    if ($null -eq $entry -and -not ($script:dw.Demo -or $script:dw.SmokeTest) -and -not $item.PSObject.Properties['UninstallEntry']) {
+        try { $entry = Find-DeviceWatchUninstallEntry $item } catch { $entry = $null }
+        $item | Add-Member -NotePropertyName UninstallEntry -NotePropertyValue $entry -Force
+    }
+    if ($null -ne $entry) { $c.UninstallItem.Content = 'Uninstall ' + $entry.Name; $c.UninstallItem.Visibility = 'Visible'; $c.UninstallItem.IsEnabled = -not $script:dw.Busy }
+    else { $c.UninstallItem.Visibility = 'Collapsed' }
     $checkable = if ($script:dw.Demo -or $script:dw.SmokeTest) { [pscustomobject]@{ Supported=$false; Reason='Online checks are not available in demo mode.' } } else { Test-DeviceWatchItemCheckable $item $script:dw.BoardMaker }
     $c.CheckItemOnline.IsEnabled = [bool]$checkable.Supported -and -not $script:dw.Busy
     $c.CheckItemOnline.ToolTip = $(if ($checkable.Supported) { 'Check only this device against its official sources (fresh data)' } else { [string]$checkable.Reason })
@@ -355,12 +378,12 @@ function Start-DWScan {
     if ($script:dw.Demo) { Set-DWResult (Get-DeviceWatchDemoResult); return }
     $c = $script:dw.Controls
     $workerScript = {
-        param($ModulePath, $CheckOnline, $PortablePaths, $Isolated, $Progress)
+        param($ModulePath, $CheckOnline, $PortablePaths, $InProcess, $Progress)
         $ErrorActionPreference = 'Stop'
         Import-Module $ModulePath -Force
-        Get-DeviceWatchScan -Online:$CheckOnline -ProgressState $Progress -PortablePaths $PortablePaths -IsolateWindowsUpdate:$Isolated
+        Get-DeviceWatchScan -Online:$CheckOnline -ProgressState $Progress -PortablePaths $PortablePaths -InProcessWindowsUpdate:$InProcess
     }
-    Start-DWWorker 'scan' $workerScript @((Join-Path $PSScriptRoot 'src\DeviceWatch.Core.psm1'), [bool]$c.OnlineCheck.IsChecked, [string[]]$script:dw.PortablePaths, [bool]$script:dw.Isolated) 'Starting scan...'
+    Start-DWWorker 'scan' $workerScript @((Join-Path $PSScriptRoot 'src\DeviceWatch.Core.psm1'), [bool]$c.OnlineCheck.IsChecked, [string[]]$script:dw.PortablePaths, [bool]$script:dw.InProcess) 'Starting scan...'
 }
 function Start-DWItemCheck {
     $item = $script:dw.Controls.DeviceList.SelectedItem
@@ -420,6 +443,7 @@ $timer.Add_Tick({
             $r = $results[-1]
             $script:dw.Busy = $false; $script:dw.Mode = ''
             if ($r.Path) {
+                if ($null -ne $script:dw.WorkItem) { $script:dw.WorkItem | Add-Member -NotePropertyName DownloadedPath -NotePropertyValue $r.Path -Force }
                 $c.StatusText.Text = 'Downloaded and verified: ' + $r.Path
                 $open = [Windows.MessageBox]::Show($script:dw.Window, ('Saved to ' + $r.Path + [Environment]::NewLine + 'Verification: ' + $r.Verified + '.' + [Environment]::NewLine + [Environment]::NewLine + 'Show the file in its folder?'), 'Download complete', [Windows.MessageBoxButton]::YesNo, [Windows.MessageBoxImage]::Information)
                 if ($open -eq [Windows.MessageBoxResult]::Yes) { Start-Process -FilePath 'explorer.exe' -ArgumentList ('/select,"' + $r.Path + '"') }
@@ -496,6 +520,25 @@ $controls.CheckItemOnline.Add_Click({
 $controls.DownloadItem.Add_Click({
     try { Start-DWDownload } catch { $script:dw.Busy = $false; $script:dw.Mode = ''; Set-DWBusyUi $false; Show-DWMessage 'The download could not start.' }
 })
+$controls.InstallItem.Add_Click({
+    $item = $script:dw.Controls.DeviceList.SelectedItem
+    if ($null -eq $item -or $script:dw.Busy) { return }
+    if ([string]$script:dw.Controls.InstallItem.Tag -eq 'windowsupdate') { try { Start-Process -FilePath 'ms-settings:windowsupdate-optionalupdates' } catch { Show-DWMessage 'Windows Update settings could not be opened.' }; return }
+    $path = [string](Get-DWValue $item 'DownloadedPath'); $signer = [string](Get-DWValue $item 'DownloadSigner')
+    $ok = [Windows.MessageBox]::Show($script:dw.Window, ('Start the ' + $signer + ' installer?' + [Environment]::NewLine + [Environment]::NewLine + $path + [Environment]::NewLine + [Environment]::NewLine + 'DeviceWatch checks the signature again, then starts the manufacturer''s own installer. You complete the installation in that window; it may ask for administrator permission and a restart.'), 'Install', [Windows.MessageBoxButton]::OKCancel, [Windows.MessageBoxImage]::Question)
+    if ($ok -ne [Windows.MessageBoxResult]::OK) { return }
+    try { [void](Start-DeviceWatchInstaller -Path $path -ExpectedSigner $signer); $script:dw.Controls.StatusText.Text = 'Installer started. Scan again when it has finished.' }
+    catch { Show-DWMessage ([string]$_.Exception.Message) 'Install' }
+})
+$controls.UninstallItem.Add_Click({
+    $item = $script:dw.Controls.DeviceList.SelectedItem
+    if ($null -eq $item -or $script:dw.Busy) { return }
+    $entry = Get-DWValue $item 'UninstallEntry' $null; if ($null -eq $entry) { return }
+    $ok = [Windows.MessageBox]::Show($script:dw.Window, ('Uninstall ' + $entry.Name + $(if ($entry.Version) { ' ' + $entry.Version } else { '' }) + $(if ($entry.Publisher) { ' (' + $entry.Publisher + ')' } else { '' }) + '?' + [Environment]::NewLine + [Environment]::NewLine + 'DeviceWatch starts this program''s own Windows uninstaller, the same one Settings > Apps uses. The device may stop working until a driver is installed again.'), 'Uninstall', [Windows.MessageBoxButton]::OKCancel, [Windows.MessageBoxImage]::Warning)
+    if ($ok -ne [Windows.MessageBoxResult]::OK) { return }
+    try { $r = Start-DeviceWatchUninstall -Key $entry.Key; $script:dw.Controls.StatusText.Text = 'Uninstaller for ' + $r.Name + ' started. Scan again when it has finished.'; $item.PSObject.Properties.Remove('UninstallEntry') }
+    catch { Show-DWMessage ([string]$_.Exception.Message) 'Uninstall' }
+})
 $controls.RefreshOnline.Add_MouseLeftButtonUp({
     if ($script:dw.Busy) { return }
     $n = Clear-DeviceWatchOnlineCache
@@ -532,7 +575,7 @@ $controls.AddPortable.Add_Click({
 $controls.ShowNotices.Add_Click({
     $notes = @($script:dw.Notices)
     if ($notes.Count -eq 0) {
-        $notes = @('DeviceWatch reads local hardware and utility versions. Online scans use the configured Windows update service and supported publishers. It never installs updates; files are downloaded only when you choose Download and verify. Each result shows its evidence: confirmed, possible, current, not checked or could not be established.')
+        $notes = @('DeviceWatch reads local hardware and utility versions. Online scans use the configured Windows update service and supported publishers. It never installs anything on its own: downloads, Install and Uninstall happen only when you choose them and confirm. Each result shows its evidence: confirmed, possible, current, not checked or could not be established.')
     }
     Show-DWMessage ($notes -join ([Environment]::NewLine + [Environment]::NewLine)) 'Scan notes'
 })
@@ -576,6 +619,7 @@ if ($SmokeTest) {
     $firstGroup.IsExpanded = $true
     if (-not $controls.DetailEvidence.Text -or $controls.DetailEvidence.Text -eq '-') { throw 'UI smoke test: evidence not shown.' }
     if ($controls.CheckItemOnline.IsEnabled) { throw 'UI smoke test: per-device check must be off in demo mode.' }
+    if ($controls.UninstallItem.Visibility -ne 'Collapsed' -or ($controls.InstallItem.Visibility -eq 'Visible' -and [string]$controls.InstallItem.Tag -eq 'installer')) { throw 'UI smoke test: install/uninstall must not offer real actions in demo mode.' }
     Show-DWSpecs
     if ($controls.DetailName.Text -ne 'Example PC' -or $controls.DetailNotes.Text -notmatch 'Processor') { throw 'UI smoke test: PC specifications view failed.' }
     $window.Close()

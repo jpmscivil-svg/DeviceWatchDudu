@@ -204,7 +204,7 @@ function Update-DeviceWatchUtilities {
   Set-DWProperty $item 'ActionTarget' $profile.Url
   Set-DWProperty $item 'ActionLabel' 'Open official releases'
   Set-DWProperty $item 'Method' 'Official GitHub Releases API; stable releases only'
-  Set-DWProperty $item 'CheckedAt' ([DateTimeOffset]::Now.ToString('o'))
+  Set-DWProperty $item 'ManufacturerCheckedAt' ([DateTimeOffset]::Now.ToString('o'))
   try {
    $repo=$profile.Repo
    if (-not $cache.ContainsKey($repo)) {
@@ -526,7 +526,7 @@ function Update-DeviceWatchCatalogDrivers {
   if ($r.Status -eq 'NoKey') { continue }
   if ($r.Status -eq 'Stopped') { $stats.Skipped++; continue }
   $stats.Checked++
-  Set-DWProperty $item 'CheckedAt' ([DateTimeOffset]::Now.ToString('o'))
+  Set-DWProperty $item 'ManufacturerCheckedAt' ([DateTimeOffset]::Now.ToString('o'))
   $hasOffer=([string](Get-DWProperty $item 'Status') -eq 'Available')
   $details=[string](Get-DWProperty $item 'MatchDetails')
   switch ($r.Status) {
@@ -622,7 +622,7 @@ function Update-DeviceWatchSamsungFirmware {
   $latest=$list[$series]; $installed=[string](Get-DWProperty $row 'InstalledVersion')
   Set-DWProperty $row 'AvailableVersion' $latest; Set-DWProperty $row 'SourceName' 'Samsung SSD firmware list'
   Set-DWProperty $row 'SourceUrl' $script:SamsungToolsUrl; Set-DWProperty $row 'ActionTarget' $script:SamsungToolsUrl; Set-DWProperty $row 'ActionLabel' 'Open Samsung firmware page'
-  Set-DWProperty $row 'CheckedAt' ([DateTimeOffset]::Now.ToString('o'))
+  Set-DWProperty $row 'ManufacturerCheckedAt' ([DateTimeOffset]::Now.ToString('o'))
   switch (Compare-DWSamsungFirmware $installed $latest) {
    'Current' { Set-DWProperty $row 'Status' 'Current'; Set-DWProperty $row 'StatusLabel' 'Latest Samsung firmware installed'; Set-DWProperty $row 'Evidence' 'Current'
     Set-DWProperty $row 'MatchDetails' ('Installed firmware '+$installed+' matches the latest firmware Samsung lists for the '+$series+' ('+$latest+').') }
@@ -659,11 +659,17 @@ function Get-DWAsusBiosReleases {
    $dl=Get-DWProperty $f 'DownloadUrl'; $dlText=if ($null -eq $dl) { '' } elseif ($dl -is [string]) { $dl } else { [string](Get-DWProperty $dl 'Global') }
    # Board identity from every place ASUS names it; each must parse, and all must agree (exact, not substring).
    $names=New-Object 'System.Collections.Generic.List[string]'
-   foreach ($fileName in @(([string](Get-DWProperty $f 'Id') -split '@')[-1], ([regex]::Match($dlText,'[^/?]+(?=\?|$)').Value))) {
-    if ([string]::IsNullOrWhiteSpace($fileName)) { continue }
-    $fm=[regex]::Match($fileName,'^(.+?)-ASUS-[0-9A-Za-z]+\.(?:zip|cap|CAP)$'); if ($fm.Success) { $names.Add(($fm.Groups[1].Value -replace '[^A-Za-z0-9]','').ToUpperInvariant()) } else { $names.Add('?') }
+   # Contract: the file Id is required; a download URL and a title are optional, but if present they
+   # must parse and name the same board. Anything missing, malformed or inconsistent rejects the file.
+   $idText=[string](Get-DWProperty $f 'Id')
+   $idFile=if ($idText.Contains('@')) { ($idText -split '@')[-1] } else { '' }
+   if ([string]::IsNullOrWhiteSpace($idFile)) { $names.Add('?') }
+   $sources=@($idFile); if (-not [string]::IsNullOrWhiteSpace($dlText)) { $sources+=([regex]::Match($dlText,'[^/?]+(?=\?|$)').Value) }
+   foreach ($fileName in $sources) {
+    $fm=[regex]::Match([string]$fileName,'^(.+?)-ASUS-[0-9A-Za-z]+\.(?:zip|cap|CAP)$'); if ($fm.Success) { $names.Add(($fm.Groups[1].Value -replace '[^A-Za-z0-9]','').ToUpperInvariant()) } else { $names.Add('?') }
    }
-   $ft=[regex]::Match([string](Get-DWProperty $f 'Title'),'^(.+?)\s+BIOS\s+[0-9]+\s*$'); if ($ft.Success) { $names.Add(($ft.Groups[1].Value -replace '[^A-Za-z0-9]','').ToUpperInvariant()) }
+   $titleText=([string](Get-DWProperty $f 'Title')).Trim()
+   if ($titleText) { $ft=[regex]::Match($titleText,'^(.+?)\s+BIOS\s+[0-9]+\s*$'); if ($ft.Success) { $names.Add(($ft.Groups[1].Value -replace '[^A-Za-z0-9]','').ToUpperInvariant()) } else { $names.Add('?') } }
    $distinct=@($names | Select-Object -Unique)
    $ident=if ($distinct.Count -eq 1 -and $distinct[0] -ne '?') { $distinct[0] } else { '' }
    $out.Add([pscustomobject]@{ Ident=$ident; DownloadUrl=$dlText; Sha256=([string](Get-DWProperty $f 'sha256')).Trim().ToLowerInvariant(); FileSize=[string](Get-DWProperty $f 'FileSize'); Version=[int]$v.Trim(); Date=[string](Get-DWProperty $f 'ReleaseDate'); Notes=(Get-DWText ([string](Get-DWProperty $f 'Description') -replace '<br\s*/?>',' ' -replace '<[^>]+>','') 1500) })
@@ -688,7 +694,7 @@ function Update-DeviceWatchAsusBios {
  if ($releases.Count -eq 0) { Set-DWProperty $row 'Evidence' 'Unavailable'; Set-DWProperty $row 'MatchDetails' ('ASUS did not return released (non-beta) BIOS files that name the "'+$BoardProduct+'". Check the ASUS support site for this board.'); return [pscustomobject]@{ Items=@($Items); Notices=@() } }
  $latest=$releases[0]; $installedText=([string](Get-DWProperty $row 'InstalledVersion')).Trim()
  Set-DWProperty $row 'AvailableVersion' ([string]$latest.Version); Set-DWProperty $row 'SourceName' ('ASUS BIOS list for '+$BoardProduct)
- Set-DWProperty $row 'CheckedAt' ([DateTimeOffset]::Now.ToString('o'))
+ Set-DWProperty $row 'ManufacturerCheckedAt' ([DateTimeOffset]::Now.ToString('o'))
  if (-not [regex]::IsMatch($installedText,'^[0-9]{1,6}$')) {
   Set-DWProperty $row 'StatusLabel' 'Compare with ASUS BIOS list'; Set-DWProperty $row 'Evidence' 'Unavailable'
   Set-DWProperty $row 'MatchDetails' ('ASUS lists BIOS '+$latest.Version+' ('+$latest.Date+') for the '+$BoardProduct+'; this PC reports "'+$installedText+'", which does not use the same numbering.')
@@ -739,7 +745,7 @@ function Update-DWCatalogFirmwareIdentity {
    $detail=Get-DWCatalogDetail (Invoke-DWCatalogGet ('https://www.catalog.update.microsoft.com/ScopedViewInline.aspx?updateid='+$row.Id) $t)
    if (@($ids | Where-Object { $detail.HardwareIds.Contains(([string]$_).Trim()) }).Count -gt 0 -or $detail.HardwareIds.Contains('UEFI\RES_{'+$guid+'}')) { $hit=[pscustomobject]@{ Row=$row; Detail=$detail }; break }
   }
-  Set-DWProperty $Item 'CheckedAt' ([DateTimeOffset]::Now.ToString('o'))
+  Set-DWProperty $Item 'ManufacturerCheckedAt' ([DateTimeOffset]::Now.ToString('o'))
   if ($null -eq $hit) {
    # Second vendor-published source: the LVFS firmware database, matched on the exact GUID.
    $lv=Get-DWLvfsIdentity $guid $Deadline $TimeoutSec
@@ -829,23 +835,30 @@ function Update-DeviceWatchNvidiaDrivers {
    if ($products.Count -eq 0) { Set-DWProperty $gpu 'MatchDetails' ((([string](Get-DWProperty $gpu 'MatchDetails'))+' NVIDIA''s driver service has no product named exactly "'+(Get-DWProperty $gpu 'Name')+'".').Trim()); Set-DWProperty $gpu 'Evidence' 'Unavailable'; continue }
    $results=@($products | ForEach-Object { Get-DWNvidiaLatest $_.Psid $_.Pfid $platform.Build $TimeoutSec } | Where-Object { $null -ne $_ })
    $versions=@($results | ForEach-Object { $_.Version } | Select-Object -Unique)
-   Set-DWProperty $gpu 'CheckedAt' ([DateTimeOffset]::Now.ToString('o'))
+   Set-DWProperty $gpu 'ManufacturerCheckedAt' ([DateTimeOffset]::Now.ToString('o'))
    if ($versions.Count -ne 1) { Set-DWProperty $gpu 'MatchDetails' ((([string](Get-DWProperty $gpu 'MatchDetails'))+' NVIDIA''s driver service did not give one unambiguous release for this GPU.').Trim()); Set-DWProperty $gpu 'Evidence' 'Unavailable'; continue }
    $latest=$results[0]
+   $osText=if ($latest.Os -eq '135') { 'Windows 11' } else { 'Windows 10 64-bit' }
+   $nvSummary='NVIDIA lists '+$latest.Display+' ('+$latest.Date+', WHQL) for this GPU on '+$osText+'; installed '+$(if ($installed) { $installed } else { $installedWin })+'.'
+   if ([string](Get-DWProperty $gpu 'WindowsUpdateTitle')) {
+    # A Windows Update offer keeps its own status, version, source and action. NVIDIA's result is shown beside it.
+    Set-DWProperty $gpu 'ManufacturerResult' $nvSummary
+    if ($null -ne $installed -and [version]$installed -lt [version]$latest.Version -and $latest.DownloadUrl -match '^https://(?:us|international)\.download\.nvidia\.com/Windows/[A-Za-z0-9_./-]+\.exe$') { Set-DWProperty $gpu 'DownloadUrl' $latest.DownloadUrl; Set-DWProperty $gpu 'DownloadSigner' 'NVIDIA Corporation'; Set-DWProperty $gpu 'DownloadSize' $latest.Size }
+    continue
+   }
+   Set-DWProperty $gpu 'ManufacturerResult' $nvSummary
    Set-DWProperty $gpu 'AvailableVersion' ($latest.Version+' ('+$latest.Display+')')
    Set-DWProperty $gpu 'SourceName' ('NVIDIA driver service: '+$latest.Name)
    if (Test-DeviceWatchActionTarget $latest.DetailsUrl) { Set-DWProperty $gpu 'SourceUrl' $latest.DetailsUrl; Set-DWProperty $gpu 'ActionTarget' $latest.DetailsUrl; Set-DWProperty $gpu 'ActionLabel' 'Open this driver on nvidia.com' }
-   $osText=if ($latest.Os -eq '135') { 'Windows 11' } else { 'Windows 10 64-bit' }
    if ($null -eq $installed) {
     Set-DWProperty $gpu 'Status' 'Review'; Set-DWProperty $gpu 'StatusLabel' ('NVIDIA lists '+$latest.Version); Set-DWProperty $gpu 'Evidence' 'Unavailable'
     Set-DWProperty $gpu 'MatchDetails' ('NVIDIA lists '+$latest.Display+' ('+$latest.Date+') for this GPU on '+$osText+'; the installed version "'+$installedWin+'" could not be converted to NVIDIA numbering.')
    } elseif ([version]$installed -lt [version]$latest.Version) {
-    if ([string](Get-DWProperty $gpu 'Status') -ne 'Available') { Set-DWProperty $gpu 'Status' 'Available' }
+    Set-DWProperty $gpu 'Status' 'Available'
     Set-DWProperty $gpu 'StatusLabel' ('Newer NVIDIA driver: '+$latest.Version); Set-DWProperty $gpu 'Evidence' 'Confirmed'
     Set-DWProperty $gpu 'MatchDetails' ('NVIDIA lists '+$latest.Display+' ('+$latest.Date+', WHQL) for the '+(Get-DWProperty $gpu 'Name')+' on '+$osText+'. Installed: '+$installed+' (Windows shows '+$installedWin+').')
     if ($latest.DownloadUrl -match '^https://(?:us|international)\.download\.nvidia\.com/Windows/[A-Za-z0-9_./-]+\.exe$') { Set-DWProperty $gpu 'DownloadUrl' $latest.DownloadUrl; Set-DWProperty $gpu 'DownloadSigner' 'NVIDIA Corporation'; Set-DWProperty $gpu 'DownloadSize' $latest.Size }
    } else {
-    if ([string](Get-DWProperty $gpu 'Status') -eq 'Available') { continue }   # keep a Windows Update offer visible; its details explain it
     Set-DWProperty $gpu 'Status' 'Current'; Set-DWProperty $gpu 'StatusLabel' ('Latest NVIDIA driver installed ('+$installed+')'); Set-DWProperty $gpu 'Evidence' 'Current'
     Set-DWProperty $gpu 'MatchDetails' ('Installed '+$installed+' (Windows shows '+$installedWin+') matches or is newer than the newest WHQL driver NVIDIA lists for this GPU on '+$osText+': '+$latest.Display+', '+$latest.Date+'.')
    }
@@ -869,8 +882,9 @@ function Set-DeviceWatchEvidence {
  # Updates the rows in place and returns nothing (returning the array invites @() nesting at call sites).
 }
 # ---------------------------------------------------------------------------------------------
-# Verified downloads: official manufacturer URLs only, saved to Downloads\DeviceWatch, then
-# verified (Authenticode signer or published SHA-256). Never executed. Failed files are deleted.
+# Verified downloads: approved HTTPS manufacturer URLs only (every redirect checked), staged
+# privately, verified (Authenticode signer or published SHA-256), then published to
+# Downloads\DeviceWatch under a new name. Existing files are never touched.
 # ---------------------------------------------------------------------------------------------
 function Test-DeviceWatchDownloadUrl {
  param([AllowNull()][string]$Url)
@@ -879,49 +893,173 @@ function Test-DeviceWatchDownloadUrl {
  if ($Url -cmatch '^https://dlcdnets\.asus\.com/pub/ASUS/[A-Za-z0-9_./-]+\.(?:zip|ZIP)(?:\?[A-Za-z0-9_.=&%-]*)?$') { return $true }
  return $false
 }
+# Transport: no automatic redirects; tests replace $script:DWDownloadTransport inside the module.
+$script:DWDownloadTransport=$null
+function Invoke-DWDownloadRequest {
+ param([string]$Url,[int]$HeaderTimeoutSec)
+ if ($null -ne $script:DWDownloadTransport) { return (& $script:DWDownloadTransport $Url) }
+ Add-Type -AssemblyName System.Net.Http
+ [Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+ $handler=New-Object System.Net.Http.HttpClientHandler; $handler.AllowAutoRedirect=$false
+ $client=New-Object System.Net.Http.HttpClient($handler); $client.Timeout=[System.Threading.Timeout]::InfiniteTimeSpan
+ $client.DefaultRequestHeaders.UserAgent.ParseAdd('DeviceWatch')
+ $cts=New-Object System.Threading.CancellationTokenSource; $cts.CancelAfter([TimeSpan]::FromSeconds($HeaderTimeoutSec))
+ try { $resp=$client.GetAsync($Url,[System.Net.Http.HttpCompletionOption]::ResponseHeadersRead,$cts.Token).GetAwaiter().GetResult() }
+ catch { $client.Dispose(); throw 'The download server did not respond in time.' }
+ $loc=$null
+ if ($null -ne $resp.Headers.Location) { $loc=if ($resp.Headers.Location.IsAbsoluteUri) { $resp.Headers.Location.AbsoluteUri } else { (New-Object Uri ([Uri]$Url),$resp.Headers.Location).AbsoluteUri } }
+ $stream=$null; if ([int]$resp.StatusCode -eq 200) { $stream=$resp.Content.ReadAsStreamAsync().GetAwaiter().GetResult() }
+ $close={ try { if ($null -ne $stream) { $stream.Dispose() } } catch {}; try { $resp.Dispose() } catch {}; try { $client.Dispose() } catch {} }.GetNewClosure()
+ return [pscustomobject]@{ Status=[int]$resp.StatusCode; Location=$loc; Length=$resp.Content.Headers.ContentLength; Stream=$stream; Close=$close }
+}
+function Test-DWSigner {
+ param([string]$Path,[string]$Signer)
+ $sig=Get-AuthenticodeSignature -LiteralPath $Path
+ return ($sig.Status -eq 'Valid' -and $null -ne $sig.SignerCertificate -and $sig.SignerCertificate.Subject -match ('(^|,\s*)O="?'+[regex]::Escape($Signer)+'"?(,|$)'))
+}
+function Get-DWFreePath {
+ param([string]$Folder,[string]$Name)
+ $base=[IO.Path]::GetFileNameWithoutExtension($Name); $ext=[IO.Path]::GetExtension($Name)
+ $candidate=Join-Path $Folder $Name; $n=1
+ while ([IO.File]::Exists($candidate) -or [IO.Directory]::Exists($candidate)) { $candidate=Join-Path $Folder ($base+' ('+$n+')'+$ext); $n++; if ($n -gt 999) { throw 'Too many copies of this file already exist.' } }
+ return $candidate
+}
 function Save-DeviceWatchDownload {
  [CmdletBinding()]
- param([Parameter(Mandatory=$true)][string]$Url,[string]$ExpectedSha256,[string]$ExpectedSigner,[hashtable]$ProgressState,[string]$Folder)
+ param([Parameter(Mandatory=$true)][string]$Url,[string]$ExpectedSha256,[string]$ExpectedSigner,[hashtable]$ProgressState,[string]$Folder,[string]$StagingRoot,
+  [long]$MaxBytes=0,[int]$HeaderTimeoutSec=30,[int]$StallTimeoutSec=60,[int]$OverallTimeoutSec=3600,[int]$MaxRedirects=5)
  if (-not (Test-DeviceWatchDownloadUrl $Url)) { throw 'This download address is not an approved manufacturer source.' }
  if (-not $ExpectedSha256 -and -not $ExpectedSigner) { throw 'No way to verify this file; it was not downloaded.' }
- if (-not $Folder) { $Folder=Join-Path ([Environment]::GetFolderPath('UserProfile')) 'Downloads\DeviceWatch' }
- [void][IO.Directory]::CreateDirectory($Folder)
  $name=[IO.Path]::GetFileName(([uri]$Url).AbsolutePath)
  if ($name -notmatch '^[A-Za-z0-9_.-]{3,160}$') { throw 'Unexpected file name.' }
- $target=Join-Path $Folder $name; $partial=$target+'.partial'
- Add-Type -AssemblyName System.Net.Http
- $client=New-Object System.Net.Http.HttpClient; $client.Timeout=[TimeSpan]::FromMinutes(60); $client.DefaultRequestHeaders.UserAgent.ParseAdd('DeviceWatch')
- $ok=$false
+ if ($MaxBytes -le 0) { $MaxBytes=if ($name -match '\.exe$') { 3GB } else { 200MB } }
+ if (-not $Folder) { $Folder=Join-Path ([Environment]::GetFolderPath('UserProfile')) 'Downloads\DeviceWatch' }
+ if (-not $StagingRoot) { $StagingRoot=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'DeviceWatch\staging' }
+ # Private, unique staging folder: nothing is visible in Downloads until it has been verified.
+ $stage=Join-Path $StagingRoot ([guid]::NewGuid().ToString('N')); [void][IO.Directory]::CreateDirectory($stage)
+ $partial=Join-Path $stage $name
+ $overall=[Diagnostics.Stopwatch]::StartNew(); $resp=$null; $current=$Url
  try {
-  $response=$client.GetAsync($Url,[System.Net.Http.HttpCompletionOption]::ResponseHeadersRead).GetAwaiter().GetResult()
-  if (-not $response.IsSuccessStatusCode) { throw ('The server returned '+[int]$response.StatusCode+'.') }
-  if ($response.RequestMessage.RequestUri.AbsoluteUri -ne $Url -and -not (Test-DeviceWatchDownloadUrl $response.RequestMessage.RequestUri.AbsoluteUri)) { throw 'The download was redirected to an unapproved address.' }
-  $length=$response.Content.Headers.ContentLength
-  $in=$response.Content.ReadAsStreamAsync().GetAwaiter().GetResult(); $out=[IO.File]::Create($partial)
+  for ($hop=0; $true; $hop++) {
+   $resp=Invoke-DWDownloadRequest $current $HeaderTimeoutSec
+   if ($resp.Status -in @(301,302,303,307,308)) {
+    $next=[string]$resp.Location; & $resp.Close; $resp=$null
+    if ($hop -ge $MaxRedirects) { throw 'The download was redirected too many times.' }
+    # Every hop must itself be an approved HTTPS manufacturer address.
+    if (-not (Test-DeviceWatchDownloadUrl $next)) { throw 'The download was redirected to an unapproved address.' }
+    $current=$next; continue
+   }
+   break
+  }
+  if ($resp.Status -ne 200 -or $null -eq $resp.Stream) { throw ('The server returned '+$resp.Status+'.') }
+  $length=$resp.Length
+  if ($null -ne $length -and [long]$length -gt $MaxBytes) { throw 'The file is larger than DeviceWatch allows for this source.' }
+  $out=New-Object IO.FileStream($partial,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
   try {
    $buffer=New-Object byte[] 1048576; $done=0L
-   while (($n=$in.Read($buffer,0,$buffer.Length)) -gt 0) {
+   while ($true) {
     if ($null -ne $ProgressState -and $ProgressState['CancelRequested']) { throw 'DeviceWatchCancelled' }
-    $out.Write($buffer,0,$n); $done+=$n
+    if ($overall.Elapsed.TotalSeconds -gt $OverallTimeoutSec) { throw 'The download took too long and was stopped.' }
+    $task=$resp.Stream.ReadAsync($buffer,0,$buffer.Length)
+    if (-not $task.Wait([TimeSpan]::FromSeconds($StallTimeoutSec))) { throw 'The download stalled and was stopped.' }
+    $n=$task.Result; if ($n -le 0) { break }
+    $done+=$n; if ($done -gt $MaxBytes) { throw 'The file is larger than DeviceWatch allows for this source.' }
+    $out.Write($buffer,0,$n)
     if ($null -ne $ProgressState) { $ProgressState['Percent']=$(if ($length) { [int](100*$done/$length) } else { 50 }); $ProgressState['Phase']=('Downloading '+$name+' - '+[Math]::Round($done/1MB)+' MB'+$(if ($length) { ' of '+[Math]::Round($length/1MB)+' MB' } else { '' })) }
    }
-  } finally { $out.Dispose(); $in.Dispose() }
+  } finally { $out.Dispose() }
+  if ($null -ne $length -and $done -ne [long]$length) { throw 'The download was incomplete.' }
+  if ($done -le 0) { throw 'The download was empty.' }
   if ($null -ne $ProgressState) { $ProgressState['Phase']='Verifying '+$name+'...' }
-  if ($ExpectedSha256) {
-   $hash=(Get-FileHash -LiteralPath $partial -Algorithm SHA256).Hash.ToLowerInvariant()
-   if ($hash -ne $ExpectedSha256.ToLowerInvariant()) { throw 'The file does not match the checksum the manufacturer publishes.' }
-  }
-  if (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target -Force }
-  Move-Item -LiteralPath $partial -Destination $target
-  if ($ExpectedSigner) {
-   $sig=Get-AuthenticodeSignature -LiteralPath $target
-   if ($sig.Status -ne 'Valid' -or $null -eq $sig.SignerCertificate -or $sig.SignerCertificate.Subject -notmatch ('(^|,\s*)O="?'+[regex]::Escape($ExpectedSigner)+'"?(,|$)')) { Remove-Item -LiteralPath $target -Force -ErrorAction SilentlyContinue; throw ('The file is not validly signed by '+$ExpectedSigner+'.') }
-  }
-  $ok=$true
-  return [pscustomobject]@{ Path=$target; Verified=$(if ($ExpectedSigner) { 'Signed by '+$ExpectedSigner } else { 'SHA-256 matches the manufacturer''s checksum' }) }
+  # Verify in staging, before anything is published.
+  if ($ExpectedSha256) { if ((Get-FileHash -LiteralPath $partial -Algorithm SHA256).Hash.ToLowerInvariant() -ne $ExpectedSha256.ToLowerInvariant()) { throw 'The file does not match the checksum the manufacturer publishes.' } }
+  if ($ExpectedSigner) { if (-not (Test-DWSigner $partial $ExpectedSigner)) { throw ('The file is not validly signed by '+$ExpectedSigner+'.') } }
+  # Publish under a free name: an existing file is never overwritten or deleted.
+  [void][IO.Directory]::CreateDirectory($Folder)
+  $target=Get-DWFreePath $Folder $name
+  [IO.File]::Move($partial,$target)
+  # Keep Windows' "downloaded from the internet" marking so SmartScreen and Office treat it as such.
+  try { Set-Content -LiteralPath $target -Stream 'Zone.Identifier' -Value ("[ZoneTransfer]`r`nZoneId=3`r`nHostUrl="+$current) -ErrorAction Stop } catch {}
+  return [pscustomobject]@{ Path=$target; Verified=$(if ($ExpectedSigner) { 'Signed by '+$ExpectedSigner } else { 'SHA-256 matches the manufacturer''s checksum' }); Signer=$ExpectedSigner }
  } finally {
-  $client.Dispose()
-  if (-not $ok) { Remove-Item -LiteralPath $partial -Force -ErrorAction SilentlyContinue }
+  if ($null -ne $resp) { & $resp.Close }
+  try { [IO.Directory]::Delete($stage,$true) } catch {}
  }
 }
-Export-ModuleMember -Function Get-DeviceWatchUtilities,Get-DeviceWatchPortableUtility,Update-DeviceWatchUtilities,Add-DeviceWatchSupportLinks,Test-DeviceWatchActionTarget,Compare-DeviceWatchVersion,Find-DeviceWatchCatalogDriver,Update-DeviceWatchCatalogDrivers,Update-DeviceWatchSamsungFirmware,Update-DeviceWatchAsusBios,Update-DeviceWatchNvidiaDrivers,Set-DeviceWatchEvidence,Clear-DeviceWatchOnlineCache,Set-DeviceWatchOnlineRefresh,Test-DeviceWatchDownloadUrl,Save-DeviceWatchDownload
+# ---------------------------------------------------------------------------------------------
+# Install: starts a verified manufacturer installer (its own interface; it asks for admin itself).
+# The signature is checked again at the moment of starting. Nothing runs silently.
+# ---------------------------------------------------------------------------------------------
+function Start-DeviceWatchInstaller {
+ [CmdletBinding()]
+ param([Parameter(Mandatory=$true)][string]$Path,[Parameter(Mandatory=$true)][string]$ExpectedSigner)
+ if (-not [IO.File]::Exists($Path)) { throw 'The downloaded file is no longer there. Download it again.' }
+ if ([IO.Path]::GetExtension($Path) -ne '.exe') { throw 'Only signed installer programs can be started from DeviceWatch.' }
+ if (-not (Test-DWSigner $Path $ExpectedSigner)) { throw ('The file is no longer validly signed by '+$ExpectedSigner+'; it was not started.') }
+ Start-Process -FilePath $Path -ErrorAction Stop
+ return 'Started'
+}
+# ---------------------------------------------------------------------------------------------
+# Uninstall: uses the package's own Windows uninstaller (as Settings > Apps does), after the user
+# confirms. Offered only when exactly one installed package matches the row.
+# ---------------------------------------------------------------------------------------------
+$script:DWUninstallEntries=$null   # tests inject entries here
+$script:DWUninstallCache=$null
+function Get-DWUninstallEntries {
+ param([switch]$Fresh)
+ if ($null -ne $script:DWUninstallEntries) { return @($script:DWUninstallEntries) }
+ if (-not $Fresh -and $null -ne $script:DWUninstallCache -and ([datetime]::UtcNow - $script:DWUninstallCache.At).TotalSeconds -lt 60) { return @($script:DWUninstallCache.Entries) }
+ $out=New-Object 'System.Collections.Generic.List[object]'
+ foreach ($root in @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall','HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall','HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall')) {
+  foreach ($k in @(Get-ChildItem -LiteralPath $root -ErrorAction SilentlyContinue)) {
+   try { $p=Get-ItemProperty -LiteralPath $k.PSPath -ErrorAction Stop } catch { continue }
+   $dn=[string](Get-DWProperty $p 'DisplayName'); $us=[string](Get-DWProperty $p 'UninstallString')
+   if (-not $dn -or -not $us -or [string](Get-DWProperty $p 'SystemComponent') -eq '1') { continue }
+   $out.Add([pscustomobject]@{ Key=[string]$k.PSPath; Name=$dn.Trim(); Version=[string](Get-DWProperty $p 'DisplayVersion'); Publisher=[string](Get-DWProperty $p 'Publisher'); UninstallString=$us })
+  }
+ }
+ $script:DWUninstallCache=[pscustomobject]@{ At=[datetime]::UtcNow; Entries=@($out.ToArray()) }
+ return @($out.ToArray())
+}
+# Known maker packages for hardware rows; utilities match their own name.
+$script:DWUninstallRules=@(
+ @{ Provider='(?i)^NVIDIA'; Category='^Graphics$'; Name='^NVIDIA Graphics Driver\b' },
+ @{ Provider='(?i)^RME'; Category=''; Name='^RME (MADIface|Fireface|USB) .*Driver' },
+ @{ Provider=''; Category=''; NameFrom='(?i)stream deck'; Name='^Elgato Stream Deck$' },
+ @{ Provider=''; Category=''; NameFrom='(?i)\bjabra\b'; Name='^Jabra Direct$' },
+ @{ Provider=''; Category=''; NameFrom='(?i)presonus|faderport|fender'; Name='^(Fender|PreSonus) Universal Control\b' }
+)
+function Find-DeviceWatchUninstallEntry {
+ [CmdletBinding()]
+ param($Item)
+ $entries=@(Get-DWUninstallEntries); $kind=[string](Get-DWProperty $Item 'Kind'); $name=[string](Get-DWProperty $Item 'Name')
+ $hits=@()
+ if ($kind -eq 'utility') { $hits=@($entries | Where-Object { $_.Name -like ($name+'*') }) }
+ else {
+  foreach ($rule in $script:DWUninstallRules) {
+   if ([string](Get-DWProperty $Item 'Provider') -notmatch $rule.Provider -or [string](Get-DWProperty $Item 'Category') -notmatch $rule.Category) { continue }
+   if ($rule.ContainsKey('NameFrom') -and $name -notmatch $rule.NameFrom) { continue }
+   $hits+=@($entries | Where-Object { $_.Name -match $rule.Name })
+  }
+ }
+ $hits=@($hits | Sort-Object Key -Unique)
+ if ($hits.Count -eq 1) { return $hits[0] }
+ return $null   # none, or ambiguous: no button rather than a guess
+}
+function Start-DeviceWatchUninstall {
+ [CmdletBinding()]
+ param([Parameter(Mandatory=$true)][string]$Key)
+ # Re-read the entry at the moment of use; never trust a stored command line.
+ $entry=@(Get-DWUninstallEntries -Fresh | Where-Object { $_.Key -eq $Key })
+ if ($entry.Count -ne 1) { throw 'That program is no longer installed.' }
+ $cmd=([string]$entry[0].UninstallString).Trim()
+ $m=[regex]::Match($cmd,'^(?:"(?<exe>[^"]+)"|(?<exe>\S+?\.exe))(?<args>.*)$','IgnoreCase')
+ if (-not $m.Success) { throw 'The uninstall command could not be read safely.' }
+ $exe=[Environment]::ExpandEnvironmentVariables($m.Groups['exe'].Value)
+ if (-not [IO.Path]::IsPathRooted($exe)) { $exe=Join-Path ([Environment]::SystemDirectory) $exe }
+ if (-not [IO.File]::Exists($exe)) { throw 'The uninstaller program is missing.' }
+ $arguments=$m.Groups['args'].Value.Trim()
+ if ($arguments) { Start-Process -FilePath $exe -ArgumentList $arguments -ErrorAction Stop } else { Start-Process -FilePath $exe -ErrorAction Stop }
+ return [pscustomobject]@{ Name=$entry[0].Name; Program=$exe }
+}
+Export-ModuleMember -Function Get-DeviceWatchUtilities,Get-DeviceWatchPortableUtility,Update-DeviceWatchUtilities,Add-DeviceWatchSupportLinks,Test-DeviceWatchActionTarget,Compare-DeviceWatchVersion,Find-DeviceWatchCatalogDriver,Update-DeviceWatchCatalogDrivers,Update-DeviceWatchSamsungFirmware,Update-DeviceWatchAsusBios,Update-DeviceWatchNvidiaDrivers,Set-DeviceWatchEvidence,Clear-DeviceWatchOnlineCache,Set-DeviceWatchOnlineRefresh,Test-DeviceWatchDownloadUrl,Save-DeviceWatchDownload,Start-DeviceWatchInstaller,Find-DeviceWatchUninstallEntry,Start-DeviceWatchUninstall

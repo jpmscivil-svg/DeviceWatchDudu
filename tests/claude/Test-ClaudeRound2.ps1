@@ -683,6 +683,123 @@ Invoke-ClaudeCase 'C-X01' 'Regression' 'Per-device check: works on a copy from t
     @{ Pass = $ok; Detail = 'checked=' + $res.R.Checked + ' evidence=' + $new.Evidence + ' label=' + $new.StatusLabel + ' flagAfter=' + $res.Flag + ' inbox=' + $t.Supported }
 } $has05
 
+# ============================== 0.5.1: download lifecycle, install, uninstall (GPT G10-G16) ==============================
+$has051 = [bool](Get-Command Start-DeviceWatchInstaller -ErrorAction SilentlyContinue)
+if ($has051 -and -not ('DeviceWatchTests.StallStream' -as [type])) {
+    Add-Type -TypeDefinition 'namespace DeviceWatchTests { public class StallStream : System.IO.Stream { public override bool CanRead { get { return true; } } public override bool CanSeek { get { return false; } } public override bool CanWrite { get { return false; } } public override long Length { get { throw new System.NotSupportedException(); } } public override long Position { get { return 0; } set { } } public override void Flush() { } public override int Read(byte[] b, int o, int c) { System.Threading.Thread.Sleep(System.Threading.Timeout.Infinite); return 0; } public override System.Threading.Tasks.Task<int> ReadAsync(byte[] b, int o, int c, System.Threading.CancellationToken t) { return new System.Threading.Tasks.TaskCompletionSource<int>().Task; } public override long Seek(long o, System.IO.SeekOrigin s) { throw new System.NotSupportedException(); } public override void SetLength(long v) { } public override void Write(byte[] b, int o, int c) { } } }'
+}
+$dlRoot = Join-Path $env:TEMP ('dw-dl-' + [guid]::NewGuid().ToString('N')); $dlOut = Join-Path $dlRoot 'out'; $dlStage = Join-Path $dlRoot 'stage'
+[void][IO.Directory]::CreateDirectory($dlOut); [void][IO.Directory]::CreateDirectory($dlStage)
+$asusUrl = 'https://dlcdnets.asus.com/pub/ASUS/mb/BIOS/Synthetic-ASUS-1.zip'
+function Get-CSha { param([byte[]]$b) $h = [Security.Cryptography.SHA256]::Create(); try { ([BitConverter]::ToString($h.ComputeHash($b))).Replace('-', '').ToLowerInvariant() } finally { $h.Dispose() } }
+function New-CResp { param([int]$Status = 200, [byte[]]$Bytes = @(), [string]$Location = $null, $Length = 'auto', [switch]$Stall)
+    $len = if ($Length -eq 'auto') { [long]$Bytes.Length } else { $Length }
+    $s = if ($Stall) { New-Object DeviceWatchTests.StallStream } elseif ($Status -eq 200) { New-Object IO.MemoryStream (, $Bytes) } else { $null }
+    [pscustomobject]@{ Status = $Status; Location = $Location; Length = $len; Stream = $s; Close = { } } }
+function Invoke-CDownload { param([hashtable]$Map, [string]$Url, [string]$Sha, [string]$Signer, [hashtable]$State, [long]$Max = 0)
+    $log = New-Object System.Collections.ArrayList
+    $res = & $provModule { param($map, $url, $sha, $signer, $state, $max, $out, $stage, $log)
+        $script:DWDownloadTransport = { param($u) [void]$log.Add($u); if ($map.ContainsKey($u)) { $r = $map[$u]; if ($r -is [scriptblock]) { return (& $r) } else { return $r } }; throw 'synthetic: no response for ' + $u }.GetNewClosure()
+        try { $r = Save-DeviceWatchDownload -Url $url -ExpectedSha256 $sha -ExpectedSigner $signer -ProgressState $state -Folder $out -StagingRoot $stage -MaxBytes $max -HeaderTimeoutSec 5 -StallTimeoutSec 2 -OverallTimeoutSec 30; [pscustomobject]@{ Ok = $true; Path = $r.Path; Error = '' } }
+        catch { [pscustomobject]@{ Ok = $false; Path = $null; Error = [string]$_.Exception.Message } }
+        finally { $script:DWDownloadTransport = $null } } $Map $Url $Sha $Signer $State $Max $dlOut $dlStage $log
+    $res | Add-Member Requests @($log) -Force; $res }
+function Get-CStageCount { @(Get-ChildItem -LiteralPath $dlStage -Force -ErrorAction SilentlyContinue).Count }
+$payload = [Text.Encoding]::UTF8.GetBytes('synthetic firmware payload ' + ('x' * 4000))
+Invoke-ClaudeCase 'C-DL01' 'Regression' 'G10/G12: verified file published with mark-of-the-web; private staging cleaned; size/length respected' {
+    $r = Invoke-CDownload @{ $asusUrl = (New-CResp -Bytes $payload) } $asusUrl (Get-CSha $payload)
+    $zone = try { (Get-Content -LiteralPath $r.Path -Stream 'Zone.Identifier' -ErrorAction Stop) -join ' ' } catch { '' }
+    @{ Pass = ($r.Ok -and [IO.File]::Exists($r.Path) -and ([IO.File]::ReadAllBytes($r.Path).Length -eq $payload.Length) -and $zone -match 'ZoneId=3' -and (Get-CStageCount) -eq 0); Detail = 'ok=' + $r.Ok + ' err=' + $r.Error + ' zone=' + $zone + ' staged=' + (Get-CStageCount) }
+} $has051
+Invoke-ClaudeCase 'C-DL02' 'Regression' 'G10: an existing file is never overwritten or deleted - success gets a new name; failure leaves it untouched' {
+    $orig = Join-Path $dlOut 'Synthetic-ASUS-1.zip'; [IO.File]::WriteAllText($orig, 'USER FILE')
+    $ok = Invoke-CDownload @{ $asusUrl = (New-CResp -Bytes $payload) } $asusUrl (Get-CSha $payload)
+    $bad = Invoke-CDownload @{ $asusUrl = (New-CResp -Bytes $payload) } $asusUrl ('0' * 64)
+    @{ Pass = ($ok.Ok -and $ok.Path -ne $orig -and $ok.Path -like '*Synthetic-ASUS-1 (*).zip' -and [IO.File]::ReadAllText($orig) -eq 'USER FILE' -and -not $bad.Ok -and $bad.Error -match 'checksum' -and (Get-CStageCount) -eq 0); Detail = 'new=' + $ok.Path + ' badErr=' + $bad.Error + ' orig=' + [IO.File]::ReadAllText($orig) }
+} $has051
+Invoke-ClaudeCase 'C-DL03' 'Regression' 'G11: approved redirect followed; unapproved redirect refused before any request to it; redirect loop limited' {
+    $hop = 'https://dlcdnets.asus.com/pub/ASUS/mb/BIOS/Synthetic-ASUS-2.zip'
+    $a = Invoke-CDownload @{ $asusUrl = (New-CResp -Status 302 -Location $hop); $hop = (New-CResp -Bytes $payload) } $asusUrl (Get-CSha $payload)
+    $evil = 'https://dlcdnets.asus.com.evil.example/pub/ASUS/x.zip'
+    $b = Invoke-CDownload @{ $asusUrl = (New-CResp -Status 302 -Location $evil) } $asusUrl (Get-CSha $payload)
+    $c = Invoke-CDownload @{ $asusUrl = (New-CResp -Status 302 -Location 'http://dlcdnets.asus.com/pub/ASUS/mb/BIOS/Synthetic-ASUS-1.zip') } $asusUrl (Get-CSha $payload)
+    $d = Invoke-CDownload @{ $asusUrl = { New-CResp -Status 302 -Location 'https://dlcdnets.asus.com/pub/ASUS/mb/BIOS/Synthetic-ASUS-1.zip' } } $asusUrl (Get-CSha $payload)
+    @{ Pass = ($a.Ok -and -not $b.Ok -and @($b.Requests) -notcontains $evil -and $b.Error -match 'unapproved' -and -not $c.Ok -and -not $d.Ok -and $d.Error -match 'too many' -and @($d.Requests).Count -le 6); Detail = 'approved=' + $a.Ok + ' evil=' + $b.Error + ' http=' + $c.Error + ' loop=' + $d.Error + ' reqs=' + @($d.Requests).Count }
+} $has051
+Invoke-ClaudeCase 'C-DL04' 'Regression' 'G12: truncated, oversize (by header and by stream), stalled and cancelled downloads fail cleanly with nothing published' {
+    $before = @(Get-ChildItem -LiteralPath $dlOut).Count
+    $trunc = Invoke-CDownload @{ $asusUrl = (New-CResp -Bytes $payload -Length ([long]($payload.Length + 500))) } $asusUrl (Get-CSha $payload)
+    $big = Invoke-CDownload @{ $asusUrl = (New-CResp -Bytes $payload) } $asusUrl (Get-CSha $payload) $null $null 1000
+    $bigNoLen = Invoke-CDownload @{ $asusUrl = (New-CResp -Bytes $payload -Length $null) } $asusUrl (Get-CSha $payload) $null $null 1000
+    $sw = [Diagnostics.Stopwatch]::StartNew(); $stall = Invoke-CDownload @{ $asusUrl = (New-CResp -Stall -Length 5000) } $asusUrl (Get-CSha $payload); $stallS = $sw.Elapsed.TotalSeconds
+    $cancel = Invoke-CDownload @{ $asusUrl = (New-CResp -Bytes $payload) } $asusUrl (Get-CSha $payload) $null @{ CancelRequested = $true }
+    $after = @(Get-ChildItem -LiteralPath $dlOut).Count
+    $ok = ($trunc.Error -match 'incomplete' -and $big.Error -match 'larger' -and $bigNoLen.Error -match 'larger' -and $stall.Error -match 'stalled' -and $stallS -lt 6 -and $cancel.Error -match 'Cancelled' -and $after -eq $before -and (Get-CStageCount) -eq 0)
+    @{ Pass = $ok; Detail = ('trunc={0} | big={1} | bigNoLen={2} | stall={3} ({4:n1}s) | cancel={5} | published {6}->{7} staged={8}' -f $trunc.Error, $big.Error, $bigNoLen.Error, $stall.Error, $stallS, $cancel.Error, $before, $after, (Get-CStageCount)) }
+} $has051
+# A genuinely signed program on the runner stands in for a manufacturer installer (bytes only; never run).
+$signedSample = $null
+foreach ($cand in @((Join-Path $env:ProgramFiles 'PowerShell\7\pwsh.exe'), (Join-Path $env:ProgramFiles 'Git\cmd\git.exe'), (Join-Path $env:ProgramFiles 'Microsoft VS Code\Code.exe'), (Join-Path $env:ProgramFiles 'dotnet\dotnet.exe'))) {
+    if (-not (Test-Path -LiteralPath $cand)) { continue }
+    $sg = Get-AuthenticodeSignature -LiteralPath $cand
+    if ($sg.Status -eq 'Valid' -and $sg.SignatureType -eq 'Authenticode') { $o = [regex]::Match($sg.SignerCertificate.Subject, 'O="?([^",]+)"?').Groups[1].Value; if ($o) { $signedSample = [pscustomobject]@{ Bytes = [IO.File]::ReadAllBytes($cand); Org = $o }; break } }
+}
+Invoke-ClaudeCase 'C-DL05' 'Regression' 'G13: signer verified in staging - right signer published; wrong signer or unsigned bytes never reach Downloads' {
+    $nv = 'https://us.download.nvidia.com/Windows/Synthetic/signed-installer.exe'
+    $good = Invoke-CDownload @{ $nv = (New-CResp -Bytes $signedSample.Bytes) } $nv $null $signedSample.Org
+    $before = @(Get-ChildItem -LiteralPath $dlOut).Count
+    $wrong = Invoke-CDownload @{ $nv = (New-CResp -Bytes $signedSample.Bytes) } $nv $null 'NVIDIA Corporation'
+    $unsigned = Invoke-CDownload @{ $nv = (New-CResp -Bytes $payload) } $nv $null 'NVIDIA Corporation'
+    $after = @(Get-ChildItem -LiteralPath $dlOut).Count
+    @{ Pass = ($good.Ok -and -not $wrong.Ok -and $wrong.Error -match 'signed' -and -not $unsigned.Ok -and $after -eq $before -and (Get-CStageCount) -eq 0); Detail = 'signer=' + $signedSample.Org + ' good=' + $good.Ok + ' wrong=' + $wrong.Error + ' unsigned=' + $unsigned.Error + ' published ' + $before + '->' + $after }
+} ($has051 -and $null -ne $signedSample)
+Invoke-ClaudeCase 'C-IN01' 'Regression' 'Install: refuses a missing file, a non-installer or a file not signed by the expected maker (nothing is started)' {
+    $e = @()
+    foreach ($case in @(@((Join-Path $dlOut 'missing.exe'), 'NVIDIA Corporation'), @((Join-Path $dlOut 'Synthetic-ASUS-1.zip'), 'NVIDIA Corporation'))) { try { [void](Start-DeviceWatchInstaller -Path $case[0] -ExpectedSigner $case[1]); $e += 'STARTED' } catch { $e += $_.Exception.Message } }
+    $fake = Join-Path $dlOut 'unsigned.exe'; [IO.File]::WriteAllBytes($fake, $payload)
+    try { [void](Start-DeviceWatchInstaller -Path $fake -ExpectedSigner 'NVIDIA Corporation'); $e += 'STARTED' } catch { $e += $_.Exception.Message }
+    @{ Pass = ($e -notcontains 'STARTED' -and $e[0] -match 'no longer there' -and $e[1] -match 'Only signed' -and $e[2] -match 'signed by'); Detail = ($e -join ' | ') }
+} $has051
+Invoke-ClaudeCase 'C-UN01' 'Regression' 'Uninstall: exactly one matching package or no button; command re-read at use; unreadable or missing uninstallers refused' {
+    $entries = @(
+        [pscustomobject]@{ Key = 'K1'; Name = 'NVIDIA Graphics Driver 582.99'; Version = '582.99'; Publisher = 'NVIDIA Corporation'; UninstallString = '"C:\DoesNotExist\nvuninst.exe" -s' },
+        [pscustomobject]@{ Key = 'K2'; Name = 'NVIDIA HD Audio Driver 1.4.5.7'; Version = '1.4.5.7'; Publisher = 'NVIDIA Corporation'; UninstallString = 'x' },
+        [pscustomobject]@{ Key = 'K3'; Name = 'Elgato Stream Deck'; Version = '7.4.1'; Publisher = 'Corsair'; UninstallString = 'MsiExec.exe /X{00000000-0000-0000-0000-000000000000}' },
+        [pscustomobject]@{ Key = 'K4'; Name = 'Synthetic Monitor Tool 1.2'; Version = '1.2'; Publisher = 'S'; UninstallString = '%%%' })
+    $gpu = New-CGpu '32.0.15.8299'; $deck = New-CRow 'Stream Deck XL' 'driver'; $deck.Provider = 'Microsoft'; $util = New-CRow 'Synthetic Monitor Tool' 'utility'; $other = New-CRow 'Synthetic NIC' 'driver'; $other.Provider = 'Intel'
+    $out = & $provModule { param($entries, $rows) $script:DWUninstallEntries = $entries
+        try {
+            $found = @($rows | ForEach-Object { $e = Find-DeviceWatchUninstallEntry $_; if ($e) { $e.Key } else { '-' } })
+            $dup = $script:DWUninstallEntries + @([pscustomobject]@{ Key = 'K5'; Name = 'NVIDIA Graphics Driver 560.94'; Version = '560.94'; Publisher = 'NVIDIA Corporation'; UninstallString = 'x' }); $script:DWUninstallEntries = $dup
+            $ambiguous = Find-DeviceWatchUninstallEntry $rows[0]
+            $script:DWUninstallEntries = $entries
+            $errs = foreach ($k in @('K404', 'K4', 'K1')) { try { [void](Start-DeviceWatchUninstall -Key $k); 'STARTED' } catch { $_.Exception.Message } }
+            [pscustomobject]@{ Found = $found; Ambiguous = $ambiguous; Errors = @($errs) }
+        } finally { $script:DWUninstallEntries = $null } } $entries @($gpu, $deck, $util, $other)
+    $ok = (($out.Found -join ',') -eq 'K1,K3,K4,-' -and $null -eq $out.Ambiguous -and $out.Errors -notcontains 'STARTED' -and $out.Errors[0] -match 'no longer installed' -and $out.Errors[1] -match 'could not be read' -and $out.Errors[2] -match 'missing')
+    @{ Pass = $ok; Detail = 'found=' + ($out.Found -join ',') + ' ambiguous=' + [bool]$out.Ambiguous + ' errors=' + ($out.Errors -join ' | ') }
+} $has051
+Invoke-ClaudeCase 'C-G14' 'Regression' 'G14: NVIDIA never overwrites a Windows Update offer; its finding is kept as a separate source' {
+    $g = New-CGpu '32.0.15.6094'; $g.Status = 'Available'; $g.StatusLabel = 'Driver update offered'; $g.WindowsUpdateTitle = 'NVIDIA - Display - 32.0.15.8299'; $g.AvailableVersion = 'See update title'; $g.ActionTarget = 'ms-settings:windowsupdate-optionalupdates'; $g.SourceName = 'Windows Update'
+    [void](Invoke-CNvidia @($g))
+    @{ Pass = ($g.Status -eq 'Available' -and $g.StatusLabel -eq 'Driver update offered' -and $g.AvailableVersion -eq 'See update title' -and $g.ActionTarget -eq 'ms-settings:windowsupdate-optionalupdates' -and $g.SourceName -eq 'Windows Update' -and $g.ManufacturerResult -match '582\.99'); Detail = $g.Status + ' | ' + $g.StatusLabel + ' | ' + $g.ActionTarget + ' | ' + $g.ManufacturerResult }
+} $has051
+Invoke-ClaudeCase 'C-G15' 'Regression' 'G15: ASUS file with missing Id, malformed title or malformed download name is rejected' {
+    $j = '{"Result":{"Obj":[{"Name":"BIOS","Files":[{"Version":"3600","IsRelease":"1","ReleaseDate":"2026/11/25","Description":"no id"},{"Id":"1@64@Synthetic-Z790-Board-ASUS-3550.zip","Title":"Totally different text","Version":"3550","IsRelease":"1","ReleaseDate":"2026/11/24","Description":"bad title"},{"Id":"1@64@Synthetic-Z790-Board-ASUS-3520.zip","Version":"3520","IsRelease":"1","ReleaseDate":"2026/11/23","Description":"bad url","DownloadUrl":{"Global":"https://dlcdnets.asus.com/pub/ASUS/mb/BIOS/garbage.zip"}},{"Id":"1@64@Synthetic-Z790-Board-ASUS-3301.zip","Title":"SYNTHETIC Z790 BOARD BIOS 3301","Version":"3301","IsRelease":"1","ReleaseDate":"2026/11/04","Description":"ok"}]}]}}'
+    $b = New-CBios '3202'; [void](Invoke-CAsus $j @($b))
+    @{ Pass = ($b.AvailableVersion -eq '3301'); Detail = 'chosen=' + $b.AvailableVersion }
+} $has051
+Invoke-ClaudeCase 'C-G16' 'Regression' 'G16: a per-device check refreshes only the manufacturer timestamp; the Windows Update timestamp stays as scanned' {
+    $pages = @{ 'Search.aspx' = (New-CSearchHtml @((New-CRowSpec $gU1 '24.40.0.4'))); "updateid=$gU1" = (New-CDetailHtml @('PCI\VEN_8086&DEV_7A70&SUBSYS_00948086') -Arch 'AMD64') }
+    $row = New-CRow 'Synthetic Wi-Fi T' 'driver' $devHw; $row.Provider = 'Intel'; $row.InstalledVersion = '23.1.0.0'
+    $row | Add-Member WindowsUpdateCheckedAt '2026-11-01T10:00:00.0000000+00:00'; $row | Add-Member PrivateBaseState @{ Status = 'Review'; StatusLabel = 'x'; AvailableVersion = 'Not verified'; MatchDetails = 'base'; Evidence = $null }
+    $res = & $provModule { param($pages, $item) $script:DWHostPlatform = [pscustomobject]@{ Build = 26100; Arch = 'AMD64' }; $script:DWCatalogFetcher = { param($u) foreach ($k in $pages.Keys) { if ($u.Contains($k)) { return $pages[$k] } }; throw 'x' }.GetNewClosure()
+        try { Invoke-DeviceWatchItemCheck -Item $item -Refresh } finally { $script:DWCatalogFetcher = $null; $script:DWHostPlatform = $null } } $pages $row
+    $n = $res.Item
+    @{ Pass = ($res.Checked -and $n.WindowsUpdateCheckedAt -eq '2026-11-01T10:00:00.0000000+00:00' -and [bool]$n.ManufacturerCheckedAt -and $n.ManufacturerCheckedAt -ne $n.WindowsUpdateCheckedAt); Detail = 'wu=' + $n.WindowsUpdateCheckedAt + ' maker=' + $n.ManufacturerCheckedAt }
+} $has051
+try { [IO.Directory]::Delete($dlRoot, $true) } catch {}
+
 # ============================== output ==============================
 $results | Format-Table -AutoSize -Wrap Id, Kind, Result, Ms, Name, Detail
 $results | Where-Object { $_.Result -ne 'PASS' } | ForEach-Object { Write-Output ('DETAIL {0} [{1}/{2}]: {3}' -f $_.Id, $_.Kind, $_.Result, $_.Detail) }
