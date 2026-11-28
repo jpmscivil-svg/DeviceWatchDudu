@@ -31,9 +31,8 @@ try {
     Write-Output ('PROBE PAGE hidden inputs: ' + ($inputs -join ', ') + ' | cookies=' + $sess.Cookies.Count + ' | form=' + ([regex]::Match($h, '<form[^>]*>').Value))
     Write-Output ('PROBE PAGE handlePageChange: ' + (([regex]::Match($h, '(?s)function handlePageChange.{0,600}').Value) -replace '\s+', ' '))
     $p = & $prov { param($x) Get-DWCatalogPaging $x } $h
-    $pi = [regex]::Match($h, 'PAGE_INDEX\s*=\s*[''"]([^''"]+)[''"]').Groups[1].Value
-    Write-Output ('PROBE PAGE PAGE_INDEX=' + $pi + ' rest=' + (([regex]::Match($h, '(?s)pageIndex = 0;.{0,500}').Value) -replace '\s+', ' '))
-    foreach ($n in @(1, 2)) { try { $gg = Invoke-WebRequest -UseBasicParsing -TimeoutSec 30 -Uri ($u + '&' + $pi + '=' + $n) -Headers @{ 'User-Agent' = 'DeviceWatch' }; $pp = & $prov { param($x) Get-DWCatalogPaging $x } $gg.Content; $first = [regex]::Match($gg.Content, '<tr id="([0-9a-f-]{36})_R').Groups[1].Value; Write-Output ('PROBE GET ' + $pi + '=' + $n + ' page=' + $pp.Page + '/' + $pp.Pages + ' raw=' + $pp.Raw + ' first=' + $first) } catch { Write-Output ('PROBE GET error ' + $_.Exception.Message) } }
+    Write-Output ('PROBE PAGE scripts: ' + (([regex]::Matches($h, '<script[^>]*src="([^"]+)"') | ForEach-Object { $_.Groups[1].Value }) -join ' ') + ' | PAGE_INDEX refs: ' + (([regex]::Matches($h, '.{0,60}PAGE_INDEX.{0,60}') | ForEach-Object { $_.Value -replace '\s+', ' ' }) -join ' || '))
+    foreach ($pi in @('p', 'page', 'pageIndex', 'PageIndex', 'pi', 'pg', 'pageNumber')) { try { $gg = Invoke-WebRequest -UseBasicParsing -TimeoutSec 30 -Uri ($u + '&' + $pi + '=1') -Headers @{ 'User-Agent' = 'DeviceWatch' }; $pp = & $prov { param($x) Get-DWCatalogPaging $x } $gg.Content; Write-Output ('PROBE GET ' + $pi + '=1 page=' + $pp.Page + '/' + $pp.Pages + ' first=' + [regex]::Match($gg.Content, '<tr id="([0-9a-f-]{36})_R').Groups[1].Value) } catch { Write-Output ('PROBE GET ' + $pi + ' error ' + $_.Exception.Message) } }
     foreach ($target in @('ctl00$catalogBody$nextPageLinkText', 'ctl00$catalogBody$nextPageLink', 'ctl00$catalogBody$nextPage')) {
         $body = @{ '__EVENTTARGET' = $target; '__EVENTARGUMENT' = '' }; foreach ($k in $p.Form.Keys) { $body[$k] = $p.Form[$k] }
         foreach ($withSession in @($false, $true)) {
