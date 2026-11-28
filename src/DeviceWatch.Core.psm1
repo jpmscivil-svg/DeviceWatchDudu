@@ -49,7 +49,7 @@ function Get-DeviceWatchScan {
         [hashtable]$ProgressState = @{},
         [string[]]$PortablePaths = @(),
         [int]$WindowsUpdateTimeoutSeconds = 120,
-        [ValidateRange(5,900)][int]$OverallTimeoutSeconds = 240
+        [ValidateRange(5,900)][int]$OverallTimeoutSeconds = 360
     )
     if (-not $ProgressState.ContainsKey('CancelRequested')) { $ProgressState.CancelRequested = $false }
     $ProgressState.DeadlineUtc=[datetime]::UtcNow.AddSeconds($OverallTimeoutSeconds)
@@ -87,6 +87,13 @@ function Get-DeviceWatchScan {
         elseif ($updateScan.TimedOut) { $windowsStatus = 'Windows update check timed out'; $windowsTimedOut=$true }
         elseif ($updateScan.Cancelled) { $windowsStatus = 'Windows update check cancelled' }
         else { $windowsStatus = 'Windows update check incomplete' }
+        if (-not (Test-DWScanStop $ProgressState)) {
+            $ProgressState.Phase = 'Checking Microsoft Update Catalog for newer drivers...'
+            $ProgressState.Percent = 70
+            $catalogBudget = [int][Math]::Max(5, [Math]::Min(150, ([datetime]$ProgressState.DeadlineUtc - [datetime]::UtcNow).TotalSeconds - 25))
+            $catalogScan = Update-DeviceWatchCatalogDrivers -Items $hardware -ProgressState $ProgressState -BudgetSeconds $catalogBudget
+            foreach ($notice in @($catalogScan.Notices)) { if ($notice) { $notices.Add([string]$notice) } }
+        }
         if (-not (Test-DWScanStop $ProgressState)) {
             $ProgressState.Phase = 'Checking supported utility publishers...'
             $ProgressState.Percent = 85

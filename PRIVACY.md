@@ -16,6 +16,8 @@ The ignore list is saved in `%LOCALAPPDATA%\DeviceWatch\preferences.json`, outsi
 
 A scan asks the configured Windows update service for applicable offers through Windows Update Agent. Windows performs its own matching and communication according to system settings and policy; this is not a promise that Windows sends no device information.
 
+When online checks are enabled, DeviceWatch also looks up third-party drivers in the public Microsoft Update Catalog website. Each lookup sends only a device's vendor/device identifier (for example `PCI\VEN_8086&DEV_7A70`, a model identifier, not a serial number) and reads the catalog's public pages; Windows Update already shares device identifiers with Microsoft for driver matching. A newer version is reported only when the catalog's own supported-hardware list contains the device's exact hardware ID. Clear **Check online** to skip these lookups.
+
 Supported utility release checks request public publisher metadata and compare versions locally. They do not upload an inventory or selected executable. Opening a permitted support/download page contacts that website through your browser. The destination receives normal connection information such as the IP address. DeviceWatch does not append serial numbers, usernames or file paths to these links.
 
 There is no AI service or API key requirement and no inventory upload to a language model or third-party driver catalogue.

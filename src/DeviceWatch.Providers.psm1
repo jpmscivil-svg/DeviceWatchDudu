@@ -84,6 +84,7 @@ function Test-DeviceWatchActionTarget {
  if ([string]::IsNullOrWhiteSpace($Target)) { return $false }
  if ($Target -ceq 'ms-settings:windowsupdate-optionalupdates' -or $Target -ceq 'ms-settings:windowsupdate') { return $true }
  if ($Target -match '[\x00-\x20\x7F\\]') { return $false }
+ if ($Target -cmatch '^https://www\.catalog\.update\.microsoft\.com/ScopedViewInline\.aspx\?updateid=[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$') { return $true }
  $uri=$null
  if (-not [uri]::TryCreate($Target,[UriKind]::Absolute,[ref]$uri)) { return $false }
  if ($uri.Scheme -ne 'https' -or $uri.Port -ne 443 -or $uri.UserInfo -or $uri.Query -or $uri.Fragment) { return $false }
@@ -304,4 +305,139 @@ function Add-DeviceWatchSupportLinks {
  }
  return @($Items)
 }
-Export-ModuleMember -Function Get-DeviceWatchUtilities,Get-DeviceWatchPortableUtility,Update-DeviceWatchUtilities,Add-DeviceWatchSupportLinks,Test-DeviceWatchActionTarget,Compare-DeviceWatchVersion
+# ---------------------------------------------------------------------------------------------
+# Microsoft Update Catalog lookup (read-only web pages; sends a device's vendor/device ID only).
+# A result is reported as newer/current only when the catalog's own "Supported Hardware IDs"
+# list for that update contains one of the device's exact hardware IDs.
+# ---------------------------------------------------------------------------------------------
+$script:DWCatalogFetcher = $null   # tests replace this inside the module; never exported
+function Invoke-DWCatalogGet {
+ param([string]$Url,[int]$TimeoutSec)
+ if ($null -ne $script:DWCatalogFetcher) { return [string](& $script:DWCatalogFetcher $Url) }
+ [Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+ return [string](Invoke-WebRequest -Uri $Url -UseBasicParsing -TimeoutSec $TimeoutSec -Headers @{ 'User-Agent'='DeviceWatch' } -ErrorAction Stop).Content
+}
+function Get-DWCatalogKey {
+ param([string[]]$HardwareIds)
+ foreach ($pattern in @('^PCI\\VEN_[0-9A-F]{4}&DEV_[0-9A-F]{4}','^HDAUDIO\\FUNC_[0-9A-F]{2}&VEN_[0-9A-F]{4}&DEV_[0-9A-F]{4}','^USB\\VID_[0-9A-F]{4}&PID_[0-9A-F]{4}','^HID\\VID_[0-9A-F]{4}&PID_[0-9A-F]{4}','^INTELAUDIO\\FUNC_[0-9A-F]{2}&VEN_[0-9A-F]{4}&DEV_[0-9A-F]{4}','^ACPI\\[A-Z0-9]{4,12}$')) {
+  foreach ($id in @($HardwareIds)) {
+   $m=[regex]::Match(([string]$id).Trim(),$pattern,[Text.RegularExpressions.RegexOptions]::IgnoreCase)
+   if ($m.Success) { return $m.Value.ToUpperInvariant() }
+  }
+ }
+ return $null
+}
+function ConvertTo-DWCatalogVersion {
+ param([AllowNull()][string]$Text)
+ if ([string]::IsNullOrWhiteSpace($Text)) { return $null }
+ $clean=$Text.Trim()
+ if (-not [regex]::IsMatch($clean,'^[0-9]{1,9}(\.[0-9]{1,9}){1,3}$')) { return $null }
+ $v=$null; if ([version]::TryParse($clean,[ref]$v)) { return $v }; return $null
+}
+function Get-DWCatalogRows {
+ param([string]$Html)
+ $rows=New-Object 'System.Collections.Generic.List[object]'
+ foreach ($m in [regex]::Matches($Html,'<tr id="([0-9a-f-]{36})_R\d+"[^>]*>([\s\S]*?)</tr>')) {
+  $cells=@{}
+  foreach ($c in [regex]::Matches($m.Groups[2].Value,'<td[^>]*_C(\d)_R\d+"[^>]*>([\s\S]*?)</td>')) {
+   $cells[[int]$c.Groups[1].Value]=[Net.WebUtility]::HtmlDecode((($c.Groups[2].Value -replace '<[^>]+>',' ') -replace '\s+',' ').Trim())
+  }
+  $version=ConvertTo-DWCatalogVersion ([string]$cells[5])
+  $products=[string]$cells[2]; $class=[string]$cells[3]
+  if ($null -eq $version -or -not $class.StartsWith('Drivers',[StringComparison]::OrdinalIgnoreCase)) { continue }
+  if (-not [regex]::IsMatch($products,'Windows 1[01]')) { continue }
+  $rows.Add([pscustomobject]@{ Id=$m.Groups[1].Value; Title=[string]$cells[1]; Products=$products; Classification=$class; Date=[string]$cells[4]; Version=$version })
+ }
+ return ,$rows.ToArray()
+}
+function Get-DWCatalogDetail {
+ param([string]$Html)
+ $ids=New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+ $start=$Html.IndexOf('id="driverhwIDs"')
+ if ($start -ge 0) {
+  $end=$Html.IndexOf('boxTitleDetails',$start); if ($end -lt 0) { $end=$Html.Length }
+  foreach ($m in [regex]::Matches($Html.Substring($start,$end-$start),'<div[^>]*>\s*([^<>]+?)\s*</div>')) { [void]$ids.Add([Net.WebUtility]::HtmlDecode($m.Groups[1].Value).Trim()) }
+ }
+ $model=[regex]::Match($Html,'id="ScopedViewHandler_driverModel"[^>]*>([\s\S]*?)</span>')
+ $models=@(); if ($model.Success) { $models=@(([Net.WebUtility]::HtmlDecode(($model.Groups[1].Value -replace '<[^>]+>',' ').Trim())) -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
+ return [pscustomobject]@{ HardwareIds=$ids; Models=$models }
+}
+function Find-DeviceWatchCatalogDriver {
+ [CmdletBinding()]
+ param([AllowEmptyCollection()][string[]]$HardwareIds=@(),[AllowEmptyCollection()][string[]]$CompatibleIds=@(),[AllowNull()][string]$InstalledVersion,[int]$TimeoutSec=20,[int]$MaxDetails=3,[hashtable]$ProgressState,[hashtable]$Cache)
+ if ($null -eq $Cache) { $Cache=@{} }
+ $key=Get-DWCatalogKey $HardwareIds
+ if (-not $key) { return [pscustomobject]@{ Status='NoKey'; Key=$null } }
+ try {
+  $searchKey='search|'+$key
+  if (-not $Cache.ContainsKey($searchKey)) { $Cache[$searchKey]=Get-DWCatalogRows (Invoke-DWCatalogGet ('https://www.catalog.update.microsoft.com/Search.aspx?q='+[Uri]::EscapeDataString($key)) $TimeoutSec) }
+  $rows=@($Cache[$searchKey])
+  if ($rows.Count -eq 0) { return [pscustomobject]@{ Status='NotFound'; Key=$key } }
+  $exact=@($HardwareIds | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) } | ForEach-Object { ([string]$_).Trim() })
+  $compat=@($CompatibleIds | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) } | ForEach-Object { ([string]$_).Trim() })
+  $seen=@{}; $checked=0; $compatHit=$null
+  foreach ($row in @($rows | Sort-Object -Property @{Expression={$_.Version};Descending=$true},@{Expression={$_.Id};Descending=$false})) {
+   if ($seen.ContainsKey($row.Id)) { continue }; $seen[$row.Id]=$true
+   if ($checked -ge $MaxDetails) { break }
+   if (Test-DWProviderStop $ProgressState) { return [pscustomobject]@{ Status='Stopped'; Key=$key } }
+   $checked++
+   $detailKey='detail|'+$row.Id
+   if (-not $Cache.ContainsKey($detailKey)) { $Cache[$detailKey]=Get-DWCatalogDetail (Invoke-DWCatalogGet ('https://www.catalog.update.microsoft.com/ScopedViewInline.aspx?updateid='+$row.Id) $TimeoutSec) }
+   $detail=$Cache[$detailKey]
+   $hit=@($exact | Where-Object { $detail.HardwareIds.Contains($_) }).Count -gt 0
+   if (-not $hit) {
+    if ($null -eq $compatHit -and @($compat | Where-Object { $detail.HardwareIds.Contains($_) }).Count -gt 0) { $compatHit=$row }
+    continue
+   }
+   $status='Unknown'
+   $installed=ConvertTo-DWCatalogVersion $InstalledVersion
+   if ($null -ne $installed) { $status=if ($row.Version -gt $installed) {'Newer'} elseif ($row.Version -eq $installed) {'Current'} else {'InstalledNewer'} }
+   return [pscustomobject]@{ Status=$status; Key=$key; Version=$row.Version.ToString(); Date=$row.Date; Title=$row.Title; UpdateId=$row.Id
+    Url=('https://www.catalog.update.microsoft.com/ScopedViewInline.aspx?updateid='+$row.Id); Models=@($detail.Models); Checked=$checked }
+  }
+  if ($null -ne $compatHit) { return [pscustomobject]@{ Status='CompatibleOnly'; Key=$key; Version=$compatHit.Version.ToString(); Title=$compatHit.Title; Checked=$checked } }
+  return [pscustomobject]@{ Status='Unverified'; Key=$key; Checked=$checked }
+ } catch { return [pscustomobject]@{ Status='Error'; Key=$key } }
+}
+function Update-DeviceWatchCatalogDrivers {
+ [CmdletBinding()]
+ param([AllowEmptyCollection()][object[]]$Items=@(),[hashtable]$ProgressState,[int]$BudgetSeconds=120,[int]$TimeoutSec=20)
+ $notices=New-Object 'System.Collections.Generic.List[string]'; $cache=@{}
+ $stats=@{ Checked=0; Newer=0; Current=0; NotFound=0; Unverified=0; Errors=0; Skipped=0 }
+ $budget=[Diagnostics.Stopwatch]::StartNew()
+ foreach ($item in $Items) {
+  if ((Get-DWProperty $item 'Kind') -ne 'driver') { continue }
+  $provider=[string](Get-DWProperty $item 'Provider')
+  if ($provider -match '^(Microsoft|Microsoft Corporation|Microsoft Windows)$') { continue }
+  if ((Test-DWProviderStop $ProgressState) -or $budget.Elapsed.TotalSeconds -ge $BudgetSeconds) { $stats.Skipped++; continue }
+  if ($null -ne $ProgressState) { $ProgressState['Phase']='Checking Microsoft Update Catalog for newer drivers...' }
+  $r=Find-DeviceWatchCatalogDriver -HardwareIds @(Get-DWProperty $item 'PrivateHardwareIds') -CompatibleIds @(Get-DWProperty $item 'PrivateCompatibleIds') -InstalledVersion ([string](Get-DWProperty $item 'InstalledVersion')) -TimeoutSec $TimeoutSec -ProgressState $ProgressState -Cache $cache
+  if ($r.Status -eq 'NoKey') { continue }
+  $stats.Checked++
+  $hasOffer=([string](Get-DWProperty $item 'Status') -eq 'Available')
+  $details=[string](Get-DWProperty $item 'MatchDetails')
+  switch ($r.Status) {
+   'Newer' {
+    $stats.Newer++
+    Set-DWProperty $item 'AvailableVersion' $r.Version
+    if (-not $hasOffer) {
+     Set-DWProperty $item 'Status' 'Available'; Set-DWProperty $item 'StatusLabel' 'Newer driver in Microsoft Update Catalog'
+     Set-DWProperty $item 'SourceName' 'Microsoft Update Catalog'; Set-DWProperty $item 'SourceUrl' $r.Url; Set-DWProperty $item 'ActionTarget' $r.Url; Set-DWProperty $item 'ActionLabel' 'Open catalog entry'
+    }
+    Set-DWProperty $item 'MatchDetails' (('Microsoft Update Catalog lists '+$r.Title+' (version '+$r.Version+', '+$r.Date+') for this exact hardware ID. Windows Update has not offered it to this PC, so confirm it is right for your system before installing. '+$details).Trim())
+   }
+   'Current' { $stats.Current++; Set-DWProperty $item 'AvailableVersion' $r.Version; if (-not $hasOffer) { Set-DWProperty $item 'Status' 'Current'; Set-DWProperty $item 'StatusLabel' 'Matches newest catalog driver' }
+    Set-DWProperty $item 'MatchDetails' (('The installed version matches the newest Microsoft Update Catalog driver for this exact hardware ID ('+$r.Version+'). The manufacturer may publish other releases. '+$details).Trim()) }
+   'InstalledNewer' { $stats.Current++; Set-DWProperty $item 'AvailableVersion' $r.Version; if (-not $hasOffer) { Set-DWProperty $item 'Status' 'Current'; Set-DWProperty $item 'StatusLabel' 'Newer than catalog driver' }
+    Set-DWProperty $item 'MatchDetails' (('The installed version is newer than the newest Microsoft Update Catalog driver for this exact hardware ID ('+$r.Version+'), probably from the manufacturer. '+$details).Trim()) }
+   'NotFound' { $stats.NotFound++; Set-DWProperty $item 'MatchDetails' (($details+' No driver for this device was found in the Microsoft Update Catalog.').Trim()) }
+   'CompatibleOnly' { $stats.Unverified++; Set-DWProperty $item 'MatchDetails' (($details+' The Microsoft Update Catalog has a generic driver ('+$r.Version+') that matches only a compatible ID; not treated as an update for this exact device.').Trim()) }
+   'Error' { $stats.Errors++ }
+   default { $stats.Unverified++ }
+  }
+ }
+ if ($stats.Errors -gt 0) { $notices.Add('Some Microsoft Update Catalog lookups failed. Network access or the catalog site may need review.') }
+ if ($stats.Skipped -gt 0) { $notices.Add('The catalog check stopped at its time limit; '+$stats.Skipped+' drivers were not checked.') }
+ return [pscustomobject]@{ Items=@($Items); Notices=@($notices.ToArray()); Stats=[pscustomobject]$stats }
+}
+Export-ModuleMember -Function Get-DeviceWatchUtilities,Get-DeviceWatchPortableUtility,Update-DeviceWatchUtilities,Add-DeviceWatchSupportLinks,Test-DeviceWatchActionTarget,Compare-DeviceWatchVersion,Find-DeviceWatchCatalogDriver,Update-DeviceWatchCatalogDrivers

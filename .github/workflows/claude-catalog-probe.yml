@@ -1,10 +1,10 @@
 # CLAUDE-AUTHORED: probe Microsoft Update Catalog page structure (generic hardware IDs only).
-name: Claude catalog probe
+name: Claude catalog live check
 on:
   workflow_dispatch:
   push:
     branches: ['claude/**']
-    paths: ['tests/claude/Probe-ClaudeCatalog.ps1', '.github/workflows/claude-catalog-probe.yml']
+    paths: ['tests/claude/*Catalog*.ps1', 'src/DeviceWatch.Providers.psm1', '.github/workflows/claude-catalog-probe.yml']
 permissions:
   contents: read
 jobs:
@@ -13,6 +13,6 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4   # TODO: pin to a full commit SHA
-      - name: Probe catalog
+      - name: Live catalog lookup through DeviceWatch code (fail-closed)
         shell: powershell
-        run: .\tests\claude\Probe-ClaudeCatalog.ps1
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\claude\Test-ClaudeCatalogLive.ps1 -RepoRoot .

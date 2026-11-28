@@ -305,6 +305,76 @@ Invoke-ClaudeCase 'C-U01' 'Regression' 'Allow-list rejects homograph, credential
     @{ Pass = ($allowed.Count -eq 0); Detail = 'wrongly allowed=' + ($allowed -join ' | ') }
 }
 
+# ============================== Microsoft Update Catalog (synthetic pages, real parser) ==============================
+$provModule = Get-Module DeviceWatch.Providers | Select-Object -First 1
+$hasCatalog = [bool](Get-Command Find-DeviceWatchCatalogDriver -ErrorAction SilentlyContinue)
+function New-CSearchHtml { param([object[]]$Rows)
+    $body = @(foreach ($r in $Rows) { '<tr id="{0}_R0" style="border-width:0px;"> <td class="a" id="{0}_C0_R0"> </td><td class="a" id="{0}_C1_R0"> <a onclick=''goToDetails("{0}");''> {1} </a> </td><td class="a" id="{0}_C2_R0"> {2} </td><td class="a" id="{0}_C3_R0"> {3} </td><td class="a " id="{0}_C4_R0"> {4} </td><td class="a" id="{0}_C5_R0"> {5} </td><td class="a" id="{0}_C6_R0"> <span>1 MB</span> </td></tr>' -f $r.Id, $r.Title, $r.Products, $r.Class, $r.Date, $r.Version }) -join ''
+    '<html><span id="ctl00_catalogBody_searchDuration">1 - 25</span><table>' + $body + '</table></html>' }
+function New-CDetailHtml { param([string[]]$Ids, [string]$Models = 'Synthetic adapter')
+    '<span id="ScopedViewHandler_driverModel">' + $Models + '</span><span id="ScopedViewHandler_labelSupportedHWIDs" class="boxTitleDetails">Supported Hardware IDs</span> <div class="tabDriverPackageContentBox" id="driverhwIDs" TABINDEX="1">' + ((@($Ids) | ForEach-Object { '<div style="padding-bottom: 0.3em;"> ' + $_.ToLowerInvariant().Replace('&', '&amp;') + ' </div>' }) -join '') + '</div></div><span class="boxTitleDetails">Other</span>' }
+function New-CRowSpec { param([string]$Id, [string]$Version, [string]$Products = 'Windows 11 Client, version 22H2 and later, Servicing Drivers', [string]$Class = 'Drivers (Networking)')
+    [pscustomobject]@{ Id = $Id; Title = ('Synthetic Driver Update (' + $Version + ')'); Products = $Products; Class = $Class; Date = '4/12/2026'; Version = $Version } }
+function Invoke-CCatalog { param([hashtable]$Pages, [string[]]$Hw, [string[]]$Compat = @(), [string]$Installed = '1.0.0.0')
+    & $provModule { param($pages, $hw, $compat, $inst)
+        $script:DWCatalogFetcher = { param($u) foreach ($k in $pages.Keys) { if ($u.Contains($k)) { return $pages[$k] } }; throw 'synthetic: no page for request' }.GetNewClosure()
+        try { Find-DeviceWatchCatalogDriver -HardwareIds $hw -CompatibleIds $compat -InstalledVersion $inst } finally { $script:DWCatalogFetcher = $null }
+    } $Pages $Hw $Compat $Installed }
+$gU1 = '11111111-1111-4111-8111-111111111111'; $gU2 = '22222222-2222-4222-8222-222222222222'; $gU3 = '33333333-3333-4333-8333-333333333333'
+$devHw = @('PCI\VEN_8086&DEV_7A70&SUBSYS_00948086&REV_11', 'PCI\VEN_8086&DEV_7A70&SUBSYS_00948086', 'PCI\VEN_8086&DEV_7A70&CC_028000')
+Invoke-ClaudeCase 'C-C01' 'Regression' 'Catalog: newer driver verified against the exact hardware ID is reported as Newer' {
+    $pages = @{ 'Search.aspx' = (New-CSearchHtml @((New-CRowSpec $gU1 '24.40.0.4'))); "updateid=$gU1" = (New-CDetailHtml @('PCI\VEN_8086&DEV_7A70&SUBSYS_00948086')) }
+    $r = Invoke-CCatalog $pages $devHw @() '23.1.0.0'
+    @{ Pass = ($r.Status -eq 'Newer' -and $r.Version -eq '24.40.0.4' -and $r.Url -like '*updateid=' + $gU1); Detail = 'status=' + $r.Status + ' v=' + $r.Version }
+} $hasCatalog
+Invoke-ClaudeCase 'C-C02' 'Regression' 'Catalog: highest version that does NOT list the device is skipped; next verified one is used' {
+    $pages = @{ 'Search.aspx' = (New-CSearchHtml @((New-CRowSpec $gU1 '30.0.0.1'), (New-CRowSpec $gU2 '24.40.0.4'))); "updateid=$gU1" = (New-CDetailHtml @('PCI\VEN_8086&DEV_4DF0&SUBSYS_02308086')); "updateid=$gU2" = (New-CDetailHtml @('PCI\VEN_8086&DEV_7A70&SUBSYS_00948086')) }
+    $r = Invoke-CCatalog $pages $devHw @() '23.1.0.0'
+    @{ Pass = ($r.Status -eq 'Newer' -and $r.Version -eq '24.40.0.4'); Detail = 'status=' + $r.Status + ' v=' + $r.Version }
+} $hasCatalog
+Invoke-ClaudeCase 'C-C03' 'Regression' 'Catalog: look-alike hardware IDs (prefix/other subsys) are not accepted as verification' {
+    $pages = @{ 'Search.aspx' = (New-CSearchHtml @((New-CRowSpec $gU1 '24.40.0.4'))); "updateid=$gU1" = (New-CDetailHtml @('PCI\VEN_8086&DEV_7A70&SUBSYS_0094808', 'PCI\VEN_8086&DEV_7A70&SUBSYS_00948086&REV_12', 'PCI\VEN_8086&DEV_7A7')) }
+    $r = Invoke-CCatalog $pages $devHw
+    @{ Pass = ($r.Status -eq 'Unverified'); Detail = 'status=' + $r.Status }
+} $hasCatalog
+Invoke-ClaudeCase 'C-C04' 'Regression' 'Catalog: driver listing only a compatible ID is not an update for this device' {
+    $pages = @{ 'Search.aspx' = (New-CSearchHtml @((New-CRowSpec $gU1 '24.40.0.4'))); "updateid=$gU1" = (New-CDetailHtml @('PCI\CC_0280')) }
+    $r = Invoke-CCatalog $pages $devHw @('PCI\CC_0280') '1.0.0.0'
+    @{ Pass = ($r.Status -eq 'CompatibleOnly'); Detail = 'status=' + $r.Status }
+} $hasCatalog
+Invoke-ClaudeCase 'C-C05' 'Regression' 'Catalog: equal version = Current; installed newer = InstalledNewer; unparseable installed = Unknown' {
+    $pages = @{ 'Search.aspx' = (New-CSearchHtml @((New-CRowSpec $gU1 '24.40.0.4'))); "updateid=$gU1" = (New-CDetailHtml @('PCI\VEN_8086&DEV_7A70&SUBSYS_00948086')) }
+    $a = Invoke-CCatalog $pages $devHw @() '24.40.0.4'; $b = Invoke-CCatalog $pages $devHw @() '25.0.0.0'; $c = Invoke-CCatalog $pages $devHw @() 'Not exposed'
+    @{ Pass = ($a.Status -eq 'Current' -and $b.Status -eq 'InstalledNewer' -and $c.Status -eq 'Unknown'); Detail = $a.Status + '/' + $b.Status + '/' + $c.Status }
+} $hasCatalog
+Invoke-ClaudeCase 'C-C06' 'Regression' 'Catalog: server-only, non-driver and non-numeric-version rows are ignored' {
+    $pages = @{ 'Search.aspx' = (New-CSearchHtml @((New-CRowSpec $gU1 '30.0.0.1' 'Windows Server 2022, Servicing Drivers'), (New-CRowSpec $gU2 '31.0.0.1' 'Windows 11 Client' 'Security Updates'), (New-CRowSpec $gU3 'v31-beta'))) }
+    $r = Invoke-CCatalog $pages $devHw
+    @{ Pass = ($r.Status -eq 'NotFound'); Detail = 'status=' + $r.Status }
+} $hasCatalog
+Invoke-ClaudeCase 'C-C07' 'Regression' 'Catalog: network failure is reported as Error, never as a version claim' {
+    $r = Invoke-CCatalog @{} $devHw
+    @{ Pass = ($r.Status -eq 'Error' -and -not ($r.PSObject.Properties['Version'])); Detail = 'status=' + $r.Status }
+} $hasCatalog
+Invoke-ClaudeCase 'C-C08' 'Regression' 'Catalog scan: Microsoft inbox rows skipped; WU offer keeps WU action; newer row link passes allow-list' {
+    $pages = @{ 'Search.aspx' = (New-CSearchHtml @((New-CRowSpec $gU1 '24.40.0.4'))); "updateid=$gU1" = (New-CDetailHtml @('PCI\VEN_8086&DEV_7A70&SUBSYS_00948086')) }
+    $wifi = New-CRow 'Synthetic Wi-Fi' 'driver' $devHw; $wifi.Provider = 'Intel'; $wifi.InstalledVersion = '23.1.0.0'
+    $offer = New-CRow 'Synthetic Wi-Fi offered' 'driver' $devHw; $offer.Provider = 'Intel'; $offer.InstalledVersion = '23.1.0.0'; $offer.Status = 'Available'; $offer.ActionTarget = 'ms-settings:windowsupdate'
+    $inbox = New-CRow 'Synthetic inbox device' 'driver' @('PCI\VEN_1234&DEV_0001'); $inbox.Provider = 'Microsoft'
+    $out = & $provModule { param($pages, $items)
+        $script:DWCatalogFetcher = { param($u) foreach ($k in $pages.Keys) { if ($u.Contains($k)) { return $pages[$k] } }; throw 'synthetic: unexpected request ' + $u }.GetNewClosure()
+        try { Update-DeviceWatchCatalogDrivers -Items $items -BudgetSeconds 30 } finally { $script:DWCatalogFetcher = $null } } $pages @($wifi, $offer, $inbox)
+    $ok = ($wifi.Status -eq 'Available' -and $wifi.AvailableVersion -eq '24.40.0.4' -and (Test-DeviceWatchActionTarget $wifi.ActionTarget) -and $offer.ActionTarget -eq 'ms-settings:windowsupdate' -and $offer.AvailableVersion -eq '24.40.0.4' -and $inbox.Status -eq 'Review' -and $out.Stats.Errors -eq 0)
+    @{ Pass = $ok; Detail = ('wifi={0}/{1} target-ok={2} offer-target={3} inbox={4} errors={5}' -f $wifi.Status, $wifi.AvailableVersion, (Test-DeviceWatchActionTarget $wifi.ActionTarget), $offer.ActionTarget, $inbox.Status, $out.Stats.Errors) }
+} $hasCatalog
+Invoke-ClaudeCase 'C-U02' 'Regression' 'Allow-list: only the exact catalog detail URL form is accepted' {
+    $good = 'https://www.catalog.update.microsoft.com/ScopedViewInline.aspx?updateid=' + $gU1
+    $bad = @(($good + '&x=1'), ('https://www.catalog.update.microsoft.com/Search.aspx?q=PCI'), ($good.ToUpperInvariant()), ('http://www.catalog.update.microsoft.com/ScopedViewInline.aspx?updateid=' + $gU1), ('https://www.catalog.update.microsoft.com.evil.example/ScopedViewInline.aspx?updateid=' + $gU1))
+    $wrong = @($bad | Where-Object { Test-DeviceWatchActionTarget $_ })
+    $ok = (Test-DeviceWatchActionTarget $good) -or -not $hasCatalog
+    @{ Pass = ($ok -and $wrong.Count -eq 0); Detail = 'good=' + (Test-DeviceWatchActionTarget $good) + ' wrongly allowed=' + ($wrong -join ' | ') }
+}
+
 # ============================== output ==============================
 $results | Format-Table -AutoSize -Wrap Id, Kind, Result, Ms, Name, Detail
 $results | Where-Object { $_.Result -ne 'PASS' } | ForEach-Object { Write-Output ('DETAIL {0} [{1}/{2}]: {3}' -f $_.Id, $_.Kind, $_.Result, $_.Detail) }
