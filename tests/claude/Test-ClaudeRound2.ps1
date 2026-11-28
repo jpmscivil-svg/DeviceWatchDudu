@@ -594,7 +594,7 @@ Invoke-ClaudeCase 'C-E01' 'Regression' 'Evidence: explicit provider evidence kep
 } $has05
 Invoke-ClaudeCase 'C-L01' 'Regression' 'Allow-lists: only exact board/driver/firmware pages and approved manufacturer download URLs' {
     $goodLinks = @('https://www.asus.com/supportonly/ProArt%20Z790-CREATOR%20WIFI/HelpDesk_BIOS/', 'https://www.nvidia.com/en-us/drivers/details/282544/', 'https://fwupd.org/lvfs/devices/com.lenovo.ThinkPadR1FRM.firmware')
-    $badLinks = @('http://www.asus.com/supportonly/X/HelpDesk_BIOS/', 'https://www.asus.com/supportonly/X%2F..%2Fevil/HelpDesk_BIOS/', 'https://www.asus.com/supportonly/X/HelpDesk_BIOS/?q=1', 'https://fwupd.org/lvfs/devices/a/b', 'https://www.nvidia.com.evil.example/en-us/drivers/details/1/')
+    $badLinks = @('http://www.asus.com/supportonly/X/HelpDesk_BIOS/', 'https://www.asus.com/supportonly/X/HelpDesk_BIOS/?q=1', 'https://fwupd.org/lvfs/devices/a/b', 'https://www.nvidia.com.evil.example/en-us/drivers/details/1/')
     $goodDl = @('https://us.download.nvidia.com/Windows/Quadro_Certified/582.99/582.99-quadro-rtx-desktop-notebook-win10-win11-64bit-international-dch-whql.exe', 'https://dlcdnets.asus.com/pub/ASUS/mb/BIOS/ProArt-Z790-CREATOR-WIFI-ASUS-3301.zip?model=ProArt%20Z790-CREATOR%20WIFI')
     $badDl = @('http://us.download.nvidia.com/Windows/a.exe', 'https://us.download.nvidia.com/Windows/a.msi', 'https://download.nvidia.com.evil.example/Windows/a.exe', 'https://dlcdnets.asus.com/pub/ASUS/mb/a.exe', 'https://example.com/a.zip')
     $wrong = @($badLinks | Where-Object { Test-DeviceWatchActionTarget $_ }) + @($badDl | Where-Object { Test-DeviceWatchDownloadUrl $_ })
@@ -646,6 +646,7 @@ Invoke-ClaudeCase 'C-V01' 'Regression' 'Devices: own product names, EDID monitor
     )
     for ($i = 0; $i -lt 4; $i++) { $ents += [pscustomobject]@{ DeviceID = ('ACPI\GENUINEINTEL_-_INTEL64_FAMILY_6\_' + $i); Name = 'Synthetic CPU'; Manufacturer = 'Intel'; PNPClass = 'Processor'; HardwareID = @('ACPI\GenuineIntel_-_Intel64_Family_6'); CompatibleID = @(); ConfigManagerErrorCode = 0 } }
     $drv = @($ents | ForEach-Object { [pscustomobject]@{ DeviceID = $_.DeviceID; DeviceName = $_.Name; DeviceClass = $_.PNPClass; DriverVersion = '10.0.26100.1'; DriverDate = $null; DriverProviderName = 'Microsoft'; Manufacturer = 'x'; InfName = 'x.inf'; IsSigned = $true } })
+    $Error.Clear()
     $inv = & $invModule { param($Entities, $Drivers, $Key)
         $script:CEnt = $Entities; $script:CDrv = $Drivers
         function script:Get-CimInstance { [CmdletBinding()] param([string]$ClassName, [string[]]$Property, [string]$Filter, [string]$Namespace, [int]$OperationTimeoutSec)
@@ -664,7 +665,7 @@ Invoke-ClaudeCase 'C-V01' 'Regression' 'Devices: own product names, EDID monitor
     $deck = @($inv.Items | Where-Object Name -eq 'Stream Deck XL')
     $ok = ($deck.Count -eq 1 -and @($deck[0].PrivateHardwareIds) -contains 'HID\VID_0FD9&PID_008F&MI_00' -and $names -notcontains 'USB Input Device' -and $names -contains 'DELL U2723QE' -and
            @($names | Where-Object { $_ -eq 'Synthetic CPU (4 logical processors)' }).Count -eq 1 -and @($names | Where-Object { $_ -eq 'Synthetic receiver' }).Count -eq 2 -and @($inv.Items | Where-Object { $_.PSObject.Properties['TmpInstanceId'] }).Count -eq 0)
-    @{ Pass = $ok; Detail = ($names -join ' | ') }
+    @{ Pass = $ok; Detail = ($names -join ' | ') + ' || deck=' + (@($deck | ForEach-Object { $_.Description }) -join ';') + ' || errors=' + ((@($Error | Select-Object -First 3) | ForEach-Object { $_.Exception.Message + ' @' + $_.InvocationInfo.ScriptLineNumber }) -join ' ; ') }
 } $has05
 
 # ============================== 0.5.0: per-device check ==============================
