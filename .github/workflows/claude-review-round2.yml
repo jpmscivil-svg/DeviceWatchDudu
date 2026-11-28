@@ -1,0 +1,79 @@
+# CLAUDE-AUTHORED review workflow (round 2). Read-only with respect to production code.
+# Runs GPT's tests and Claude's tests on Windows PowerShell 5.1 against BOTH the baseline (31f5ffd)
+# and the branch under review, plus benchmarks and real Windows Update Agent integration checks.
+name: Claude review round 2
+on:
+  workflow_dispatch:
+  push:
+    branches: ['claude/**']
+permissions:
+  contents: read
+jobs:
+  claude-review:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      BASELINE: 31f5ffd4db7635d675e1e05d925793436eec5609
+      OUT: ${{ github.workspace }}\claude-results
+    steps:
+      - uses: actions/checkout@v4   # TODO: pin to a full commit SHA before relying on this workflow
+        with:
+          fetch-depth: 0
+      - name: Prepare baseline worktree and result folder
+        shell: powershell
+        run: |
+          New-Item -ItemType Directory -Force -Path $env:OUT | Out-Null
+          git worktree add "$env:RUNNER_TEMP\baseline" $env:BASELINE
+          Copy-Item tests\claude "$env:RUNNER_TEMP\baseline\tests\claude" -Recurse -Force
+          Copy-Item tests\Test-GptIndependent.ps1 "$env:RUNNER_TEMP\baseline\tests\" -Force
+          "reviewed=$(git rev-parse HEAD)`nbaseline=$env:BASELINE`nps=$($PSVersionTable.PSVersion)`nos=$([Environment]::OSVersion.Version)" | Set-Content "$env:OUT\environment.txt"
+      - name: Publication guard, including commit identity (-CheckCommit)
+        shell: powershell
+        continue-on-error: true
+        run: .\tools\Test-PublicSource.ps1 -CheckCommit *>&1 | Tee-Object "$env:OUT\guard-checkcommit.txt"
+      - name: Existing + GPT suites on branch
+        shell: powershell
+        continue-on-error: true
+        run: .\tests\Test-DeviceWatch.ps1 *>&1 | Tee-Object "$env:OUT\gpt-suite-current.txt"
+      - name: GPT independent suite against baseline (should fail = detects defects)
+        shell: powershell
+        continue-on-error: true
+        run: |
+          & "$env:RUNNER_TEMP\baseline\tests\Test-GptIndependent.ps1" *>&1 | Tee-Object "$env:OUT\gpt-independent-baseline.txt"
+      - name: WPF smoke test on branch
+        shell: powershell
+        continue-on-error: true
+        run: powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File .\Start-DeviceWatch.ps1 -SmokeTest *>&1 | Tee-Object "$env:OUT\smoke-current.txt"
+      - name: Claude regression tests (branch, then baseline)
+        shell: powershell
+        continue-on-error: true
+        run: |
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\claude\Test-ClaudeRound2.ps1 -RepoRoot . -Label current -OutFile "$env:OUT\claude-round2-current.json" *>&1 | Tee-Object "$env:OUT\claude-round2-current.txt"
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\claude\Test-ClaudeRound2.ps1 -RepoRoot "$env:RUNNER_TEMP\baseline" -Label baseline -OutFile "$env:OUT\claude-round2-baseline.json" *>&1 | Tee-Object "$env:OUT\claude-round2-baseline.txt"
+      - name: Claude matcher benchmark (baseline vs branch)
+        shell: powershell
+        continue-on-error: true
+        timeout-minutes: 25
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\claude\Measure-ClaudeMerge.ps1 -BaselineModule "$env:RUNNER_TEMP\baseline\src\DeviceWatch.Inventory.psm1" -CurrentModule ".\src\DeviceWatch.Inventory.psm1" -OutFile "$env:OUT\claude-merge.json" *>&1 | Tee-Object "$env:OUT\claude-merge.txt"
+      - name: Claude UI filter benchmark (baseline vs branch)
+        shell: powershell
+        continue-on-error: true
+        timeout-minutes: 10
+        run: |
+          powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File .\tests\claude\Measure-ClaudeView.ps1 -RepoRoot . -Label current -OutFile "$env:OUT\claude-view-current.json" *>&1 | Tee-Object "$env:OUT\claude-view-current.txt"
+          powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File .\tests\claude\Measure-ClaudeView.ps1 -RepoRoot "$env:RUNNER_TEMP\baseline" -Label baseline -OutFile "$env:OUT\claude-view-baseline.json" *>&1 | Tee-Object "$env:OUT\claude-view-baseline.txt"
+      - name: GPT benchmark (as shipped)
+        shell: powershell
+        continue-on-error: true
+        timeout-minutes: 5
+        run: .\tests\Measure-DeviceWatch.ps1 -BaselinePath "$env:RUNNER_TEMP\baseline\src\DeviceWatch.Inventory.psm1" *>&1 | Tee-Object "$env:OUT\gpt-benchmark.txt"
+      - name: Real Windows Update Agent + CIM integration (search only)
+        shell: powershell
+        continue-on-error: true
+        timeout-minutes: 30
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\claude\Test-ClaudeWuaIntegration.ps1 -RepoRoot . -OutFile "$env:OUT\claude-wua.json" *>&1 | Tee-Object "$env:OUT\claude-wua.txt"
+      - uses: actions/upload-artifact@v4   # TODO: pin to a full commit SHA
+        if: always()
+        with:
+          name: claude-review-round2-results
+          path: claude-results

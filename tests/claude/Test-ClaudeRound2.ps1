@@ -1,0 +1,278 @@
+#requires -Version 5.1
+<#
+  CLAUDE-AUTHORED regression tests - DeviceWatch round 2 (reviewing 4c3b720 against baseline 31f5ffd).
+  Synthetic data only: no real inventory, no Windows Update, no network, no registry writes.
+  Runs against ANY checkout so the same cases can be shown to fail on the baseline and pass on the fix:
+
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File Test-ClaudeRound2.ps1 -RepoRoot <checkout> -Label current -OutFile claude-round2-current.json
+
+  Kind: Regression = expected behaviour (FAIL is a defect). Design = reviewer recommendation (FAIL documents behaviour).
+        Experimental = timing/race dependent. SKIP = capability absent in this checkout (e.g. baseline has no identity key).
+  -FailOnRegression makes the script exit 1 when any Regression case fails (use for the corrected branch only).
+#>
+[CmdletBinding()]
+param([Parameter(Mandatory = $true)][string]$RepoRoot, [string]$Label = 'checkout', [string]$OutFile = '', [switch]$FailOnRegression)
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+
+Import-Module (Join-Path $RepoRoot 'src\DeviceWatch.Inventory.psm1') -Force
+Import-Module (Join-Path $RepoRoot 'src\DeviceWatch.Providers.psm1') -Force
+Import-Module (Join-Path $RepoRoot 'src\DeviceWatch.Core.psm1') -Force
+$invModule = Get-Module DeviceWatch.Inventory | Select-Object -First 1
+$coreModule = Get-Module DeviceWatch.Core | Select-Object -First 1
+$hasFactory = (Get-Command Search-DeviceWatchUpdates).Parameters.ContainsKey('SessionFactory')
+$hasIdentity = [bool](& $coreModule { Get-Command Get-DWLocalIdentityKey -ErrorAction SilentlyContinue })
+
+$results = New-Object 'System.Collections.Generic.List[object]'
+function Invoke-ClaudeCase {
+    param([string]$Id, [string]$Kind, [string]$Name, [scriptblock]$Body, [bool]$Requires = $true)
+    if (-not $Requires) { $results.Add([pscustomobject]@{ Id = $Id; Kind = $Kind; Result = 'SKIP'; Name = $Name; Detail = 'capability absent in this checkout'; Ms = 0 }); return }
+    $outcome = 'FAIL'; $detail = ''; $sw = [Diagnostics.Stopwatch]::StartNew()
+    try { $r = & $Body; if ($r.Pass) { $outcome = 'PASS' }; $detail = [string]$r.Detail }
+    catch { $detail = 'Threw ' + $_.Exception.GetType().Name + ': ' + $_.Exception.Message }
+    $sw.Stop()
+    $results.Add([pscustomobject]@{ Id = $Id; Kind = $Kind; Result = $outcome; Name = $Name; Detail = $detail; Ms = [Math]::Round($sw.Elapsed.TotalMilliseconds) })
+}
+function New-CRow {
+    param([string]$Name, [string]$Kind = 'driver', [string[]]$Ids = @(), [string[]]$Compat = @())
+    [pscustomobject]@{
+        Id = ('{0:x64}' -f ([Math]::Abs($Name.GetHashCode()))); Name = $Name; Kind = $Kind; InstalledVersion = '1.0'; AvailableVersion = 'Not verified'
+        Status = 'Review'; StatusLabel = 'Check publisher'; Provider = 'Synthetic vendor'; Description = ''; MatchDetails = ''
+        Cost = 'Check publisher'; SourceName = 'Local Windows inventory'; SourceUrl = $null; ActionLabel = 'Check publisher'
+        ActionTarget = $null; ReleaseNotes = ''; Method = 'Local inventory'; CheckedAt = $null; WindowsUpdateTitle = ''
+        PrivateHardwareIds = @($Ids); PrivateCompatibleIds = @($Compat)
+    }
+}
+function New-COffer {
+    param([string]$Title, [string]$Class = 'System', [object[]]$Ids = @(), [bool]$BrowseOnly = $true)
+    [pscustomobject]@{ Id = ('upd-' + $Title); Title = $Title; DriverClass = $Class; HardwareIds = @($Ids); Provider = 'Synthetic vendor'
+        Manufacturer = 'Synthetic vendor'; Model = ''; DriverDate = ''; BrowseOnly = $BrowseOnly; ReleaseNotes = '' }
+}
+function Invoke-CMerge { param([object[]]$Rows, [object[]]$Offers, [bool]$Success = $true, [bool]$Partial = $false)
+    @(Merge-DeviceWatchUpdates -Items $Rows -ScanResult ([pscustomobject]@{ Success = $Success; Partial = $Partial; Cancelled = $false; Updates = @($Offers); Notices = @(); CheckedAt = '2026-01-02T00:00:00Z' })) }
+function Find-CRow { param([object[]]$Rows, [string]$Name) @($Rows | Where-Object { $_.Name -eq $Name })[0] }
+$gA = 'UEFI\RES_{0C1A0000-0000-4000-8000-0000000000A1}'
+$gZ = 'UEFI\RES_{0C1A0000-0000-4000-8000-0000000000F9}'
+
+# ============================== matching ==============================
+Invoke-ClaudeCase 'C-M01' 'Regression' 'Unrelated UEFI offer leaves a driver row as NoOffer' {
+    $out = Invoke-CMerge @((New-CRow 'NIC' 'driver' @('PCI\VEN_AAAA&DEV_0001'))) @((New-COffer 'FW other' 'Firmware' @($gZ)))
+    $d = Find-CRow $out 'NIC'; @{ Pass = ($d.Status -eq 'NoOffer'); Detail = 'status=' + $d.Status }
+}
+Invoke-ClaudeCase 'C-M02' 'Regression' 'Genuine UEFI match with global ErrorActionPreference=Stop (worker setting)' {
+    $saved = $global:ErrorActionPreference
+    try { $global:ErrorActionPreference = 'Stop'; $out = Invoke-CMerge @((New-CRow 'SysFW' 'firmware' @($gA + '&REV_1', $gA))) @((New-COffer 'FW 2' 'System' @($gA))) }
+    finally { $global:ErrorActionPreference = $saved }
+    @{ Pass = ($out.Count -eq 1 -and $out[0].Status -eq 'Available' -and $out[0].WindowsUpdateTitle -ceq 'FW 2'); Detail = 'rows=' + $out.Count + ' status=' + $out[0].Status + ' title=[' + $out[0].WindowsUpdateTitle + ']' }
+}
+Invoke-ClaudeCase 'C-M03' 'Regression' 'Driver match after a UEFI offer keeps its own title' {
+    $saved = $global:ErrorActionPreference
+    try { $global:ErrorActionPreference = 'Continue'; $out = Invoke-CMerge @((New-CRow 'GPU' 'driver' @('PCI\VEN_BBBB&DEV_0002'))) @((New-COffer 'FW other' 'Firmware' @($gZ)), (New-COffer 'GPU drv' 'Display' @('pci\ven_bbbb&dev_0002'))) 2>$null }
+    finally { $global:ErrorActionPreference = $saved }
+    $d = Find-CRow $out 'GPU'; @{ Pass = ($d.Status -eq 'Available' -and $d.WindowsUpdateTitle -ceq 'GPU drv'); Detail = 'status=' + $d.Status + ' title=[' + $d.WindowsUpdateTitle + ']' }
+}
+Invoke-ClaudeCase 'C-M04' 'Regression' 'Driver offer never matches a firmware row with the same ID; offer kept separately' {
+    $out = Invoke-CMerge @((New-CRow 'CtlFW' 'firmware' @('PCI\VEN_CCCC&DEV_0003'))) @((New-COffer 'Drv same id' 'System' @('PCI\VEN_CCCC&DEV_0003')))
+    $f = Find-CRow $out 'CtlFW'; @{ Pass = ($f.Status -ne 'Available' -and $out.Count -eq 2); Detail = 'fw=' + $f.Status + ' rows=' + $out.Count }
+}
+Invoke-ClaudeCase 'C-M05' 'Regression' 'Case and surrounding whitespace normalised on both sides' {
+    $out = Invoke-CMerge @((New-CRow 'Dock' 'driver' @(' USB\VID_1111&PID_0001 '))) @((New-COffer 'Dock drv' 'USB' @("`tusb\vid_1111&pid_0001  ")))
+    @{ Pass = ($out.Count -eq 1 -and $out[0].Status -eq 'Available'); Detail = 'rows=' + $out.Count + ' status=' + $out[0].Status }
+}
+Invoke-ClaudeCase 'C-M06' 'Regression' 'Empty / whitespace / null identifiers never match each other' {
+    $out = Invoke-CMerge @((New-CRow 'Blank' 'driver' @('', ' '))) @((New-COffer 'Blank offer' 'System' @('', ' ', $null)))
+    $b = Find-CRow $out 'Blank'; @{ Pass = ($b.Status -eq 'NoOffer' -and $out.Count -eq 2); Detail = 'status=' + $b.Status + ' rows=' + $out.Count }
+}
+Invoke-ClaudeCase 'C-M07' 'Regression' 'Prefix/suffix/other-bus look-alikes do not match' {
+    $offers = @((New-COffer 'Longer' 'System' @('PCI\VEN_1234&DEV_5678&SUBSYS_000100001')), (New-COffer 'Shorter' 'System' @('PCI\VEN_1234&DEV_567')), (New-COffer 'Bus' 'System' @('ACPI\VEN_1234&DEV_5678&SUBSYS_00010000')))
+    $out = Invoke-CMerge @((New-CRow 'Bridge' 'driver' @('PCI\VEN_1234&DEV_5678&SUBSYS_00010000'))) $offers
+    $r = Find-CRow $out 'Bridge'; @{ Pass = ($r.Status -eq 'NoOffer' -and $out.Count -eq 4); Detail = 'status=' + $r.Status + ' rows=' + $out.Count }
+}
+Invoke-ClaudeCase 'C-M08' 'Regression' 'Repeated IDs inside one offer and two offers for one row: titles once each, offer order' {
+    $o1 = New-COffer 'Audio 1' 'MEDIA' @('HDAUDIO\FUNC_01&VEN_2222&DEV_0001', 'hdaudio\func_01&ven_2222&dev_0001', 'HDAUDIO\FUNC_01&VEN_2222')
+    $o2 = New-COffer 'Audio 2' 'MEDIA' @('HDAUDIO\FUNC_01&VEN_2222')
+    $out = Invoke-CMerge @((New-CRow 'Audio' 'driver' @('HDAUDIO\FUNC_01&VEN_2222&DEV_0001', 'HDAUDIO\FUNC_01&VEN_2222'))) @($o1, $o2)
+    @{ Pass = ($out.Count -eq 1 -and $out[0].WindowsUpdateTitle -ceq ('Audio 1' + [Environment]::NewLine + 'Audio 2')); Detail = 'rows=' + $out.Count }
+}
+Invoke-ClaudeCase 'C-M09' 'Regression' 'Row order preserved; unmatched offers appended in offer order' {
+    $rows = @((New-CRow 'R-c' 'driver' @('X\3')), (New-CRow 'R-a' 'driver' @('X\1')), (New-CRow 'R-b' 'driver' @('X\2')))
+    $out = Invoke-CMerge $rows @((New-COffer 'U-2' 'System' @('Y\2')), (New-COffer 'M-1' 'System' @('X\1')), (New-COffer 'U-1' 'System' @('Y\1')))
+    $names = @($out | ForEach-Object { $_.Name }) -join ','
+    @{ Pass = ($names -ceq 'R-c,R-a,R-b,U-2,U-1'); Detail = $names }
+}
+Invoke-ClaudeCase 'C-M10' 'Regression' 'Partial scan: no NoOffer claims, reported offers kept' {
+    $out = Invoke-CMerge @((New-CRow 'P1' 'driver' @('X\1')), (New-CRow 'P2' 'driver' @('X\2'))) @((New-COffer 'O1' 'System' @('X\1'))) $false $true
+    @{ Pass = ((Find-CRow $out 'P1').Status -eq 'Available' -and (Find-CRow $out 'P2').Status -eq 'Review'); Detail = (Find-CRow $out 'P1').Status + '/' + (Find-CRow $out 'P2').Status }
+}
+Invoke-ClaudeCase 'C-M11' 'Regression' 'Non-optional unmatched offer opens main Windows Update page (F10)' {
+    $out = Invoke-CMerge @() @((New-COffer 'Auto offer' 'System' @('Z\1') $false))
+    @{ Pass = ($out[0].ActionTarget -ceq 'ms-settings:windowsupdate'); Detail = 'target=' + $out[0].ActionTarget }
+}
+Invoke-ClaudeCase 'C-M12' 'Design' 'Generic shared compatible ID must not mark every sharing device "available" in the list' {
+    $out = Invoke-CMerge @((New-CRow 'Mouse' 'driver' @('HID\VID_3333&PID_0001') @('HID_DEVICE_SYSTEM_MOUSE')), (New-CRow 'Pen' 'driver' @('HID\VID_4444&PID_0002') @('HID_DEVICE_SYSTEM_MOUSE'))) @((New-COffer 'Generic pointer' 'HIDClass' @('HID_DEVICE_SYSTEM_MOUSE')))
+    $n = @($out | Where-Object { $_.Status -eq 'Available' -and $_.Name -in @('Mouse', 'Pen') }).Count
+    @{ Pass = ($n -le 1); Detail = 'rows Available=' + $n + ' (caveat text only in details pane)' }
+}
+Invoke-ClaudeCase 'C-M13' 'Design' 'UEFI resource offer on RES GUID (compatible-ID shape) is not labelled "not unique device identification"' {
+    $out = Invoke-CMerge @((New-CRow 'Device Firmware' 'firmware' @($gA + '&REV_5') @($gA))) @((New-COffer 'Capsule' 'Firmware' @($gA)))
+    $f = $out[0]; @{ Pass = ($f.Status -eq 'Available' -and $f.MatchDetails -notmatch 'not unique'); Detail = 'status=' + $f.Status + ' caveat=' + [bool]($f.MatchDetails -match 'not unique') }
+}
+
+# ============================== identity ==============================
+function Invoke-CMockInventory {
+    param([object[]]$Entities, [object[]]$Disks = @(), [byte[]]$Key, [object[]]$Drivers = @())
+    $useKey = (Get-Command Get-DeviceWatchInventory).Parameters.ContainsKey('IdentityKey')
+    & $invModule {
+        param($Entities, $Disks, $Key, $UseKey, $Drivers)
+        $script:CEnt = $Entities; $script:CDisk = $Disks; $script:CDrv = $Drivers
+        function script:Get-CimInstance {
+            [CmdletBinding()] param([string]$ClassName, [string[]]$Property, [string]$Filter, [string]$Namespace, [int]$OperationTimeoutSec)
+            switch ($ClassName) {
+                'Win32_ComputerSystem' { [pscustomobject]@{ Manufacturer = 'Synthetic vendor'; Model = 'Synthetic PC' } }
+                'Win32_BaseBoard' { [pscustomobject]@{ Manufacturer = 'Synthetic board vendor'; Product = 'Board' } }
+                'Win32_PnPSignedDriver' { $script:CDrv }
+                'Win32_PnPEntity' { $script:CEnt }
+                'Win32_BIOS' { [pscustomobject]@{ Manufacturer = 'Synthetic BIOS'; SMBIOSBIOSVersion = '1'; ReleaseDate = $null } }
+                'Win32_DiskDrive' { $script:CDisk }
+                default { throw 'Unexpected query' }
+            }
+        }
+        try { if ($UseKey -and $null -ne $Key) { Get-DeviceWatchInventory -IdentityKey $Key } else { Get-DeviceWatchInventory } }
+        finally { Remove-Item Function:script:Get-CimInstance -ErrorAction SilentlyContinue; Remove-Variable CEnt, CDisk, CDrv -Scope Script -ErrorAction SilentlyContinue }
+    } $Entities $Disks $Key $useKey $Drivers
+}
+$claudeKey = [byte[]](101..132)
+Invoke-ClaudeCase 'C-I01' 'Regression' 'Identical SSDs with different firmware revisions: two rows, distinct IDs, both revisions' {
+    $disks = @([pscustomobject]@{ Model = 'Synthetic SSD 1TB'; FirmwareRevision = 'A1'; Manufacturer = 'x'; PNPDeviceID = 'SCSI\DISK&VEN_S\CLAUDE-1'; Index = 0 }, [pscustomobject]@{ Model = 'Synthetic SSD 1TB'; FirmwareRevision = 'B2'; Manufacturer = 'x'; PNPDeviceID = 'SCSI\DISK&VEN_S\CLAUDE-2'; Index = 1 })
+    $inv = Invoke-CMockInventory @() $disks $claudeKey
+    $d = @($inv.Items | Where-Object { $_.Name -eq 'Synthetic SSD 1TB firmware' })
+    @{ Pass = ($d.Count -eq 2 -and @($d.Id | Select-Object -Unique).Count -eq 2 -and (@($d.InstalledVersion | Sort-Object) -join ',') -eq 'A1,B2'); Detail = 'rows=' + $d.Count }
+}
+Invoke-ClaudeCase 'C-I02' 'Regression' 'Device identity unchanged after a driver update (version change only)' {
+    $ent = [pscustomobject]@{ DeviceID = 'PCI\VEN_1&DEV_2\CLAUDE-INST'; Name = 'Same NIC'; Manufacturer = 'v'; PNPClass = 'Net'; HardwareID = @('PCI\VEN_1&DEV_2'); CompatibleID = $null; ConfigManagerErrorCode = 0 }
+    $drv = { param($ver) [pscustomobject]@{ DeviceID = 'PCI\VEN_1&DEV_2\CLAUDE-INST'; DeviceName = 'Same NIC'; DeviceClass = 'Net'; DriverVersion = $ver; DriverDate = $null; DriverProviderName = 'v'; Manufacturer = 'v'; InfName = 'x.inf'; IsSigned = $true } }
+    $a = Invoke-CMockInventory @($ent) @() $claudeKey @((& $drv '1.0.0.1')); $b = Invoke-CMockInventory @($ent) @() $claudeKey @((& $drv '2.0.0.7'))
+    $ra = @($a.Items | Where-Object Name -eq 'Same NIC')[0]; $rb = @($b.Items | Where-Object Name -eq 'Same NIC')[0]
+    @{ Pass = ($ra.Id -ceq $rb.Id -and $ra.InstalledVersion -ne $rb.InstalledVersion); Detail = 'stable=' + ($ra.Id -ceq $rb.Id) + ' versions=' + $ra.InstalledVersion + '/' + $rb.InstalledVersion }
+} $hasIdentity
+Invoke-ClaudeCase 'C-I03' 'Design' 'Device with empty instance ID keeps one identity across scans (ignore can persist)' {
+    $e = [pscustomobject]@{ DeviceID = ''; Name = 'No instance'; Manufacturer = 'v'; PNPClass = 'Net'; HardwareID = @('PCI\VEN_9&DEV_9'); CompatibleID = $null; ConfigManagerErrorCode = 0 }
+    $a = Invoke-CMockInventory @($e) @() $claudeKey; $b = Invoke-CMockInventory @($e) @() $claudeKey
+    $ia = @($a.Items | Where-Object Name -eq 'No instance')[0].Id; $ib = @($b.Items | Where-Object Name -eq 'No instance')[0].Id
+    @{ Pass = ($ia -ceq $ib); Detail = 'stable=' + ($ia -ceq $ib) }
+} $hasIdentity
+Invoke-ClaudeCase 'C-I04' 'Design' 'Pre-existing (baseline-format) ignore of a device still applies after upgrade, or is migrated' {
+    $e = [pscustomobject]@{ DeviceID = 'PCI\VEN_1&DEV_2\CLAUDE-INST'; Name = 'Legacy NIC'; Manufacturer = 'Legacy vendor'; PNPClass = 'Net'; HardwareID = @('PCI\VEN_1&DEV_2'); CompatibleID = $null; ConfigManagerErrorCode = 0 }
+    $inv = Invoke-CMockInventory @($e) @() $claudeKey
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { $legacy = ([BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes('driver|legacy nic|legacy vendor')))).Replace('-', '').ToLowerInvariant() } finally { $sha.Dispose() }
+    $row = @($inv.Items | Where-Object Name -eq 'Legacy NIC')[0]
+    @{ Pass = ($row.Id -ceq $legacy); Detail = 'legacy id still matches=' + ($row.Id -ceq $legacy) + ' (no migration code present)' }
+} $hasIdentity
+function Invoke-CKey { param([string]$Path) & $coreModule { param($p) Get-DWLocalIdentityKey -Path $p } $Path }
+function New-CTempDir { $d = Join-Path ([IO.Path]::GetTempPath()) ('claude-dw-' + [guid]::NewGuid().ToString('N')); [void][IO.Directory]::CreateDirectory($d); $d }
+Invoke-ClaudeCase 'C-I05' 'Regression' 'Fresh identity key: created, 32 bytes, persistent, stable on second call' {
+    $dir = New-CTempDir
+    try { $p = Join-Path $dir 'sub\identity.key'; $a = Invoke-CKey $p; $b = Invoke-CKey $p
+        @{ Pass = ($a.Persistent -and $b.Persistent -and ([IO.File]::ReadAllBytes($p).Length -eq 32) -and ([Convert]::ToBase64String($a.Key) -ceq [Convert]::ToBase64String($b.Key))); Detail = 'persistent=' + $a.Persistent + '/' + $b.Persistent } }
+    finally { [IO.Directory]::Delete($dir, $true) }
+} $hasIdentity
+Invoke-ClaudeCase 'C-I06' 'Regression' 'Truncated (5-byte) identity key is repaired, not ignored on every scan' {
+    $dir = New-CTempDir
+    try { $p = Join-Path $dir 'identity.key'; [IO.File]::WriteAllBytes($p, [byte[]](1..5)); $a = Invoke-CKey $p; $b = Invoke-CKey $p
+        $same = ([Convert]::ToBase64String($a.Key) -ceq [Convert]::ToBase64String($b.Key))
+        @{ Pass = ($b.Persistent -and $same); Detail = ('persistent={0}/{1}; same key across scans={2}; file bytes={3}' -f $a.Persistent, $b.Persistent, $same, [IO.File]::ReadAllBytes($p).Length) } }
+    finally { [IO.Directory]::Delete($dir, $true) }
+} $hasIdentity
+Invoke-ClaudeCase 'C-I07' 'Regression' 'Zero-byte identity key (crash between create and write) is repaired' {
+    $dir = New-CTempDir
+    try { $p = Join-Path $dir 'identity.key'; [IO.File]::WriteAllBytes($p, [byte[]]@()); $a = Invoke-CKey $p; $b = Invoke-CKey $p
+        $same = ([Convert]::ToBase64String($a.Key) -ceq [Convert]::ToBase64String($b.Key))
+        @{ Pass = ($b.Persistent -and $same); Detail = ('persistent={0}/{1}; same={2}' -f $a.Persistent, $b.Persistent, $same) } }
+    finally { [IO.Directory]::Delete($dir, $true) }
+} $hasIdentity
+Invoke-ClaudeCase 'C-I08' 'Experimental' 'Concurrent first run (6 runspaces): all obtain the same persistent key' {
+    $dir = New-CTempDir
+    try {
+        $p = Join-Path $dir 'identity.key'; $corePath = Join-Path $RepoRoot 'src\DeviceWatch.Core.psm1'
+        $pool = [RunspaceFactory]::CreateRunspacePool(6, 6); $pool.Open(); $jobs = @()
+        foreach ($n in 1..6) { $ps = [PowerShell]::Create(); $ps.RunspacePool = $pool
+            [void]$ps.AddScript('param($m,$p) $mod = Import-Module $m -PassThru -Force; & $mod { param($q) Get-DWLocalIdentityKey -Path $q } $p').AddArgument($corePath).AddArgument($p)
+            $jobs += , @($ps, $ps.BeginInvoke()) }
+        $keys = @(foreach ($j in $jobs) { $r = @($j[0].EndInvoke($j[1]))[-1]; $j[0].Dispose(); [pscustomobject]@{ K = [Convert]::ToBase64String($r.Key); P = $r.Persistent } })
+        $pool.Dispose()
+        $distinct = @($keys.K | Select-Object -Unique).Count; $nonPersistent = @($keys | Where-Object { -not $_.P }).Count
+        @{ Pass = ($distinct -eq 1 -and $nonPersistent -eq 0); Detail = ('distinct keys={0}; non-persistent={1}' -f $distinct, $nonPersistent) }
+    } finally { [IO.Directory]::Delete($dir, $true) }
+} $hasIdentity
+
+# ============================== Windows Update (synthetic session, real code path) ==============================
+function New-CSession {
+    param([string]$Mode, [hashtable]$State)
+    $job = [pscustomobject]@{ Polls = 0; Aborts = 0; Cleaned = 0 }
+    $job | Add-Member ScriptProperty IsCompleted { $this.Polls++; $false }
+    $job | Add-Member ScriptMethod RequestAbort { $this.Aborts++ }
+    $job | Add-Member ScriptMethod CleanUp { $this.Cleaned++ }
+    $s = [pscustomobject]@{ CanAutomaticallyUpgradeService = $true; Online = $false; Job = $job; State = $State; Mode = $Mode }
+    $s | Add-Member ScriptMethod BeginSearch { param($c, $cb, $x) if ($this.Mode -eq 'Deadline') { $this.State.DeadlineUtc = [datetime]::UtcNow.AddMilliseconds(500) }; $this.Job }
+    $s | Add-Member ScriptMethod EndSearch { param($j) throw 'not reached' }
+    $session = [pscustomobject]@{ ClientApplicationID = ''; Searcher = $s }
+    $session | Add-Member ScriptMethod CreateUpdateSearcher { $this.Searcher }
+    $session
+}
+Invoke-ClaudeCase 'C-W01' 'Regression' 'Per-search timeout branch (job never completes, 5 s) aborts within ~6 s' {
+    $st = @{ CancelRequested = $false }; $sess = New-CSession 'Hang' $st; $f = { $sess }.GetNewClosure()
+    $sw = [Diagnostics.Stopwatch]::StartNew(); $r = Search-DeviceWatchUpdates -ProgressState $st -TimeoutSeconds 5 -SessionFactory $f; $sw.Stop()
+    @{ Pass = (-not $r.Success -and -not $r.Cancelled -and $sess.Searcher.Job.Aborts -ge 1 -and $sw.Elapsed.TotalSeconds -lt 7.5); Detail = ('elapsed={0:N1}s aborts={1} cancelled={2}' -f $sw.Elapsed.TotalSeconds, $sess.Searcher.Job.Aborts, $r.Cancelled) }
+} $hasFactory
+Invoke-ClaudeCase 'C-W02' 'Design' 'Overall deadline during search is reported as a time-budget stop, not a user cancellation' {
+    $st = @{ CancelRequested = $false; DeadlineUtc = [datetime]::UtcNow.AddMinutes(5) }; $sess = New-CSession 'Deadline' $st; $f = { $sess }.GetNewClosure()
+    $r = Search-DeviceWatchUpdates -ProgressState $st -TimeoutSeconds 60 -SessionFactory $f
+    $text = @($r.Notices) -join ' '
+    @{ Pass = (-not $r.Success -and $text -notmatch 'cancelled' -and $text -match 'time|budget|deadline'); Detail = 'cancelled flag=' + $r.Cancelled + '; notice=' + $text }
+} $hasFactory
+Invoke-ClaudeCase 'C-W03' 'Regression' 'Factory failure produces a sanitised notice (no raw text, no path)' {
+    $r = Search-DeviceWatchUpdates -ProgressState @{ CancelRequested = $false } -SessionFactory { throw 'CLAUDE-RAW-DETAIL C:\Users\claude-synthetic\x' }
+    $t = @($r.Notices) -join ' '; @{ Pass = (-not $r.Success -and $t -match '0x[0-9A-F]{8}' -and $t -notmatch 'CLAUDE-RAW|claude-synthetic'); Detail = $t }
+} $hasFactory
+
+# ============================== preferences / routing / URL ==============================
+Invoke-ClaudeCase 'C-P01' 'Regression' 'Read-only existing preferences: save fails cleanly and leaves no temp file' {
+    $dir = New-CTempDir
+    try { $p = Join-Path $dir 'preferences.json'; Write-DeviceWatchPreferences -Path $p -IgnoredIds @(('c' * 64)); (Get-Item -LiteralPath $p).IsReadOnly = $true
+        $failed = $false; try { Write-DeviceWatchPreferences -Path $p -IgnoredIds @(('d' * 64)) } catch { $failed = $true }
+        $tmp = @(Get-ChildItem -LiteralPath $dir -Filter '*.tmp').Count; (Get-Item -LiteralPath $p).IsReadOnly = $false
+        @{ Pass = ($failed -and $tmp -eq 0 -and (Read-DeviceWatchPreferences -Path $p).IgnoredIds[0] -ceq ('c' * 64)); Detail = ('failed={0} tmp={1}' -f $failed, $tmp) } }
+    finally { Get-ChildItem -LiteralPath $dir -Recurse -File | ForEach-Object { $_.IsReadOnly = $false }; [IO.Directory]::Delete($dir, $true) }
+}
+Invoke-ClaudeCase 'C-R01' 'Regression' 'SSD model strings route to their manufacturer (F6)' {
+    $bad = @(foreach ($pair in @(@('WD_BLACK SN850X 2000GB', 'Western Digital'), @('WDS100T3X0C-00SJG0', 'Western Digital'), @('Micron_2450_MTFDKBA512TFK', 'Crucial'), @('CT1000P3PSSD8', 'Crucial'))) {
+        $i = New-CRow ($pair[0] + ' firmware') 'firmware'; $i.Provider = 'Storage manufacturer'
+        $o = @(Add-DeviceWatchSupportLinks -Items @($i) -SystemModel 'Synthetic PC')[0]; if ($o.SourceName -ne $pair[1]) { $pair[0] } })
+    @{ Pass = ($bad.Count -eq 0); Detail = 'unrouted=' + ($bad -join ',') }
+}
+Invoke-ClaudeCase 'C-R02' 'Regression' 'Non-storage device with a "CT<digit>" token is not routed to Crucial' {
+    $i = New-CRow 'Synthetic Audio Card CT4830' 'driver'; $i.Provider = 'Synthetic audio maker'
+    $o = @(Add-DeviceWatchSupportLinks -Items @($i) -SystemModel 'Synthetic PC')[0]
+    @{ Pass = ($o.SourceName -ne 'Crucial'); Detail = 'source=' + $o.SourceName }
+}
+Invoke-ClaudeCase 'C-R03' 'Design' 'OEM SSD inside a branded PC also points to the PC maker (H5)' {
+    $i = New-CRow 'PM9A1 NVMe Samsung 512GB firmware' 'firmware'; $i.Provider = 'Storage manufacturer'
+    $o = @(Add-DeviceWatchSupportLinks -Items @($i) -SystemModel 'Dell Inc. Synthetic 7000')[0]
+    @{ Pass = ($o.SourceName -eq 'Dell' -or [string]$o.MatchDetails -match 'Dell'); Detail = 'source=' + $o.SourceName }
+}
+Invoke-ClaudeCase 'C-U01' 'Regression' 'Allow-list rejects homograph, credential, port, query, fragment and lookalike hosts' {
+    $bad = @(('https://g' + [char]0x0456 + 'thub.com/x'), 'https://github.com.evil.example/x', 'https://evil.example/github.com', 'https://a@github.com/x', 'https://github.com:8443/x', 'https://github.com/x?id=1', 'https://github.com/x#f', 'http://github.com/x', 'ms-settings:windowsupdate-history', 'file:///C:/x.exe', 'https://github.com\@evil.example/', ' https://github.com/x')
+    $allowed = @($bad | Where-Object { Test-DeviceWatchActionTarget $_ })
+    @{ Pass = ($allowed.Count -eq 0); Detail = 'wrongly allowed=' + ($allowed -join ' | ') }
+}
+
+# ============================== output ==============================
+$results | Format-Table -AutoSize -Wrap Id, Kind, Result, Ms, Name, Detail
+$summary = [pscustomobject]@{ Author = 'Claude (Anthropic)'; Label = $Label; RepoRoot = '(redacted)'; PSVersion = [string]$PSVersionTable.PSVersion; Clr = [string][Environment]::Version
+    Regression = @{ Pass = @($results | Where-Object { $_.Kind -eq 'Regression' -and $_.Result -eq 'PASS' }).Count; Fail = @($results | Where-Object { $_.Kind -eq 'Regression' -and $_.Result -eq 'FAIL' }).Count }
+    Design = @{ Pass = @($results | Where-Object { $_.Kind -eq 'Design' -and $_.Result -eq 'PASS' }).Count; Fail = @($results | Where-Object { $_.Kind -eq 'Design' -and $_.Result -eq 'FAIL' }).Count }
+    Skipped = @($results | Where-Object Result -eq 'SKIP').Count; Cases = $results }
+if ($OutFile) { $summary | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $OutFile -Encoding UTF8 }
+Write-Output ('CLAUDE round 2 [{0}]: regression pass={1} fail={2}; design pass={3} fail={4}; skipped={5}' -f $Label, $summary.Regression.Pass, $summary.Regression.Fail, $summary.Design.Pass, $summary.Design.Fail, $summary.Skipped)
+if ($FailOnRegression -and $summary.Regression.Fail -gt 0) { exit 1 }

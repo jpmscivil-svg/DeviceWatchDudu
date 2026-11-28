@@ -46,3 +46,9 @@ temp/
 Thumbs.db
 Desktop.ini
 .DS_Store
+
+# Local pseudonym key; never publish.
+identity.key
+identity.key.*
+*.etl
+*.dmp

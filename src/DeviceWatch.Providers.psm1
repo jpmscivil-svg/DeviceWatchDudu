@@ -133,13 +133,21 @@ function New-DWUtility {
   ReleaseNotes=''; Method=$Method; CheckedAt=''; WindowsUpdateTitle=''; PrivateHardwareIds=@()
  }
 }
+function Test-DWProviderStop {
+ param([hashtable]$ProgressState)
+ if ($null -eq $ProgressState) { return $false }
+ if ($ProgressState.ContainsKey('DeadlineUtc') -and [datetime]::UtcNow -ge [datetime]$ProgressState.DeadlineUtc) { $ProgressState['DeadlineExceeded']=$true; return $true }
+ return ($ProgressState.ContainsKey('CancelRequested') -and $ProgressState.CancelRequested)
+}
 function Get-DeviceWatchUtilities {
- [CmdletBinding()] param()
+ [CmdletBinding()] param([hashtable]$ProgressState)
  $seen=@{}; $results=New-Object 'System.Collections.Generic.List[object]'
  $roots=@('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall','HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall','HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall','HKCU:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall')
  foreach ($root in $roots) {
+  if (Test-DWProviderStop $ProgressState) { break }
   foreach ($key in @(Get-ChildItem -LiteralPath $root -ErrorAction SilentlyContinue)) {
    try {
+    if (Test-DWProviderStop $ProgressState) { continue }
     $name=Get-DWText ($key.GetValue('DisplayName')) 200
     $profile=Get-DWProfile $name
     if ($null -eq $profile) { continue }
@@ -165,6 +173,7 @@ function Get-DeviceWatchPortableUtility {
   }
   if ($null -eq $profile -or -not $profile.Repo) { return $null }
   $version=Get-DWText $info.ProductVersion 80
+  if ($version -match '^[vV]?[0-9]+(?:\.[0-9]+){0,3}\+[A-Za-z0-9.-]+$') { $version=($version -split '\+',2)[0] }
   if (-not $version) { $version=Get-DWText $info.FileVersion 80 }
   $item=New-DWUtility $profile $profile.Name $version 'User-selected executable metadata only'
   $item.MatchDetails='Recognized product metadata from a user-selected executable. Metadata is not proof of authenticity.'
@@ -176,7 +185,7 @@ function Update-DeviceWatchUtilities {
  param([AllowEmptyCollection()][object[]]$Items=@(),[hashtable]$ProgressState,[ValidateRange(1,120)][int]$TimeoutSeconds=15)
  $notices=New-Object 'System.Collections.Generic.List[string]'; $cache=@{}
  foreach ($item in $Items) {
-  if ($null -ne $ProgressState -and $ProgressState.ContainsKey('CancelRequested') -and $ProgressState.CancelRequested) { break }
+  if (Test-DWProviderStop $ProgressState) { break }
   if ((Get-DWProperty $item 'Kind') -ne 'utility') { continue }
   $profile=Get-DWProfile ([string](Get-DWProperty $item 'Name'))
   if ($null -eq $profile -or -not $profile.Repo) { continue }
@@ -197,7 +206,9 @@ function Update-DeviceWatchUtilities {
     $endpoint='https://api.github.com/repos/'+$repo+'/releases/latest'
     $headers=@{ Accept='application/vnd.github+json'; 'User-Agent'='DeviceWatch'; 'X-GitHub-Api-Version'='2022-11-28' }
     [Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-    $cache[$repo]=Invoke-RestMethod -Uri $endpoint -Method Get -Headers $headers -TimeoutSec $TimeoutSeconds -ErrorAction Stop
+    $requestTimeout=$TimeoutSeconds
+    if ($null -ne $ProgressState -and $ProgressState.ContainsKey('DeadlineUtc')) { $requestTimeout=[int][Math]::Max(1,[Math]::Min($requestTimeout,[Math]::Ceiling(([datetime]$ProgressState.DeadlineUtc-[datetime]::UtcNow).TotalSeconds))) }
+    $cache[$repo]=Invoke-RestMethod -Uri $endpoint -Method Get -Headers $headers -TimeoutSec $requestTimeout -ErrorAction Stop
    }
    $release=$cache[$repo]
    $tag=Get-DWText (Get-DWProperty $release 'tag_name') 80
@@ -265,7 +276,14 @@ function Add-DeviceWatchSupportLinks {
   $resolved=$false
   foreach ($text in $candidates) {
    foreach ($support in $script:Support) {
-    if ($text -match $support.Pattern -and (Test-DeviceWatchActionTarget $support.Url)) {
+    $storageRow=([string](Get-DWProperty $item 'Kind') -eq 'firmware' -and
+        ([string](Get-DWProperty $item 'Method') -eq 'Windows disk firmware inventory' -or $provider -eq 'Storage manufacturer'))
+    $modelMatch=$false
+    if ($storageRow) {
+        if ($support.Name -eq 'Western Digital') { $modelMatch=($name -match '^\s*(?:WD_BLACK|WDS[0-9])') }
+        if ($support.Name -eq 'Crucial') { $modelMatch=($name -match '^\s*(?:Micron_|CT[0-9]+[A-Z][A-Z0-9-]*SSD[0-9]+\b)') }
+    }
+    if (($text -match $support.Pattern -or $modelMatch) -and (Test-DeviceWatchActionTarget $support.Url)) {
      Set-DWProperty $item 'ActionTarget' $support.Url; Set-DWProperty $item 'ActionLabel' 'Open manufacturer support'
      Set-DWProperty $item 'SourceUrl' $support.Url; Set-DWProperty $item 'SourceName' $support.Name
      $details=[string](Get-DWProperty $item 'MatchDetails')

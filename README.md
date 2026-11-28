@@ -11,7 +11,7 @@ Double-click `Start-DeviceWatch.cmd` on Windows 10 or Windows 11, then start a s
 | Area | What DeviceWatch checks |
 | --- | --- |
 | Drivers | Installed versions and applicable offers from the PC's configured Windows update service. |
-| Firmware | Installed BIOS/UEFI and disk firmware versions where Windows exposes them, firmware offers returned by Windows Update, and official manufacturer support links. |
+| Firmware | Installed BIOS/UEFI and disk firmware versions where Windows exposes them; matching UEFI resource offers from Windows Update, unmatched offers listed separately, and official manufacturer support links. |
 | Utilities | Recognised hardware utilities, including Fan Control and Libre Hardware Monitor, with supported official release checks. |
 | Portable utilities | **Add portable utility** reads a supported executable's version metadata without running it. Its path remains session-only. |
 
@@ -42,3 +42,5 @@ Tests must not run live inventories, access update services or save real machine
 Publish reviewed source only. Exclude real scan results, screenshots, preferences, logs, credentials, local paths, editor state and build output. Use synthetic examples in documentation and issues. Review staged files and Git history before the first public push; `.gitignore` does not remove earlier commits. Run `tools/Test-PublicSource.ps1` on staged files, and use `-CheckCommit` to verify generic project commit metadata.
 
 No repository URL or account is embedded in this source. Licensed under [MIT](LICENSE).
+
+Physical device ignore identifiers are locally keyed, so previous hardware ignores may need to be selected again. BIOS and storage revision rows are not automatically linked to a Windows Update offer without a reliable association. Scan cancellation and the overall time budget are cooperative: a Windows system call may take longer to return.

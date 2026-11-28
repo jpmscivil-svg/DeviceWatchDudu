@@ -11,9 +11,27 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Check public source (no local data or credentials)
+        shell: powershell
+        run: .\tools\Test-PublicSource.ps1 -CheckCommit
       - name: Test with Windows PowerShell 5.1
         shell: powershell
         run: .\tests\Test-DeviceWatch.ps1
       - name: Exercise synthetic WPF smoke mode
         shell: powershell
         run: powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File .\Start-DeviceWatch.ps1 -SmokeTest
+      - name: Claude independent regression gate (fail-closed)
+        shell: powershell
+        run: |
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\claude\Test-ClaudeRound2.ps1 -RepoRoot . -Label gate -FailOnRegression
+          if ($LASTEXITCODE -ne 0) { throw "Claude regression gate failed (exit $LASTEXITCODE)" }
+      - name: Benchmark indexed matcher against synthetic oracle and baseline
+        shell: powershell
+        timeout-minutes: 3
+        run: |
+          $baseline = Join-Path $env:RUNNER_TEMP 'DeviceWatch.Baseline.psm1'
+          git show 31f5ffd4db7635d675e1e05d925793436eec5609:src/DeviceWatch.Inventory.psm1 | Set-Content -LiteralPath $baseline -Encoding UTF8
+          if ($LASTEXITCODE -ne 0) { throw 'Could not load baseline module' }
+          .\tests\Measure-DeviceWatch.ps1 -BaselinePath $baseline
