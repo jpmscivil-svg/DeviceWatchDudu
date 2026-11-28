@@ -1,0 +1,44 @@
+# DeviceWatch
+
+A local Windows desktop checker for hardware drivers, firmware and selected hardware utilities. Runs with Windows PowerShell 5.1 and WPF; no installer, third-party modules or account is required.
+
+## Run
+
+Double-click `Start-DeviceWatch.cmd` on Windows 10 or Windows 11, then start a scan. An elevated launch is not required. Organisation policy may restrict PowerShell or update services.
+
+## Coverage
+
+| Area | What DeviceWatch checks |
+| --- | --- |
+| Drivers | Installed versions and applicable offers from the PC's configured Windows update service. |
+| Firmware | Installed BIOS/UEFI and disk firmware versions where Windows exposes them, firmware offers returned by Windows Update, and official manufacturer support links. |
+| Utilities | Recognised hardware utilities, including Fan Control and Libre Hardware Monitor, with supported official release checks. |
+| Portable utilities | **Add portable utility** reads a supported executable's version metadata without running it. Its path remains session-only. |
+
+DeviceWatch does not universally compare the latest firmware across manufacturer websites. A support link means further checking is needed; it does not establish a newer or compatible download. An empty Windows Update result means no update was offered by that source, not that every device has the manufacturer's latest release.
+
+DeviceWatch reports results and opens supported official pages or Windows Update settings. It does not install drivers, flash firmware, buy upgrades or run selected portable executables. Check the named source's compatibility and installation instructions.
+
+## Results and preferences
+
+Windows update offers retain the original title; a separate version number may be unavailable. Unknown versions, unavailable sources and cancelled checks remain distinct from a successful check with no offer.
+
+Ignoring an item hides it from the main list and counts. It does not uninstall anything, disable Windows updates or prevent aggregate update checks. Scans and utility checks can still cover ignored items.
+
+Ignore preferences are stored outside the repository at `%LOCALAPPDATA%\DeviceWatch\preferences.json`. Scans stay in memory; portable paths must be selected again after restarting. See [PRIVACY.md](PRIVACY.md) and [docs/SOURCES.md](docs/SOURCES.md).
+
+## Development
+
+Run `Invoke-Tests.cmd` for dependency-free tests with synthetic data. A WPF smoke check is available with:
+
+```powershell
+powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File .\Start-DeviceWatch.ps1 -SmokeTest
+```
+
+Tests must not run live inventories, access update services or save real machine data.
+
+## Publishing
+
+Publish reviewed source only. Exclude real scan results, screenshots, preferences, logs, credentials, local paths, editor state and build output. Use synthetic examples in documentation and issues. Review staged files and Git history before the first public push; `.gitignore` does not remove earlier commits. Run `tools/Test-PublicSource.ps1` on staged files, and use `-CheckCommit` to verify generic project commit metadata.
+
+No repository URL or account is embedded in this source. Licensed under [MIT](LICENSE).

@@ -1,0 +1,335 @@
+# Local inventory and Windows Update metadata only. No collected data is persisted.
+Set-StrictMode -Version 2.0
+function Get-DWValue {
+    param($Object,[string]$Name,$Default=$null)
+    if ($null -eq $Object) { return $Default }
+    try { $value=$Object.$Name; if ($null -eq $value) { return $Default }; return $value }
+    catch { return $Default }
+}
+function Get-DWPublicId {
+    param([string]$Kind,[string]$Name,[string]$Provider)
+    $identity=('{0}|{1}|{2}' -f $Kind.Trim(),$Name.Trim(),$Provider.Trim()).ToLowerInvariant()
+    $sha=[Security.Cryptography.SHA256]::Create()
+    try { return ([BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($identity)))).Replace('-','').ToLowerInvariant() }
+    finally { $sha.Dispose() }
+}
+function New-DWItem {
+    param([hashtable]$Values)
+    $fields=[ordered]@{
+        Id='';Name='Unknown device';Kind='driver';InstalledVersion='Not exposed'
+        AvailableVersion='Not verified';Status='Review';StatusLabel='Check publisher'
+        Provider='Unknown';Description='';MatchDetails='';Cost='Check publisher'
+        SourceName='Local Windows inventory';SourceUrl=$null;ActionLabel='Check publisher'
+        ActionTarget=$null;ReleaseNotes='';Method='Local inventory';CheckedAt=$null
+        WindowsUpdateTitle='';PrivateHardwareIds=@()
+    }
+    foreach ($key in @($fields.Keys)) { if ($Values.ContainsKey($key)) { $fields[$key]=$Values[$key] } }
+    if ([string]::IsNullOrWhiteSpace([string]$fields.Id)) { $fields.Id=Get-DWPublicId $fields.Kind $fields.Name $fields.Provider }
+    return [pscustomobject]$fields
+}
+function ConvertTo-DWDate {
+    param($Value)
+    if ($null -eq $Value) { return '' }
+    try {
+        if ($Value -is [datetime]) { return $Value.ToString('yyyy-MM-dd') }
+        $text=[string]$Value
+        if ($text -match '^\d{14}\.') { return [Management.ManagementDateTimeConverter]::ToDateTime($text).ToString('yyyy-MM-dd') }
+        return ([datetime]::Parse($text,[Globalization.CultureInfo]::InvariantCulture)).ToString('yyyy-MM-dd')
+    } catch { return '' }
+}
+function Test-DeviceWatchHardwareMatch {
+    [CmdletBinding()]
+    param([AllowEmptyCollection()][string[]]$HardwareIds,[AllowNull()][AllowEmptyString()][string]$CandidateHardwareId)
+    if ([string]::IsNullOrWhiteSpace($CandidateHardwareId)) { return $false }
+    foreach ($id in @($HardwareIds)) {
+        if (![string]::IsNullOrWhiteSpace($id) -and [string]::Equals($id.Trim(),$CandidateHardwareId.Trim(),[StringComparison]::OrdinalIgnoreCase)) { return $true }
+    }
+    return $false
+}
+function Get-DeviceWatchInventory {
+    [CmdletBinding()] param()
+    $items=New-Object 'System.Collections.Generic.List[object]'
+    $notices=New-Object 'System.Collections.Generic.List[string]'
+    $model='Windows PC';$now=[datetime]::UtcNow.ToString('o')
+    try {
+        $system=Get-CimInstance -ClassName Win32_ComputerSystem -Property Manufacturer,Model -OperationTimeoutSec 15 -ErrorAction Stop
+        $parts=@(@([string]$system.Manufacturer,[string]$system.Model) | Where-Object { ![string]::IsNullOrWhiteSpace($_) })
+        if ($parts.Count -gt 0) { $model=($parts -join ' ').Trim() }
+    } catch { $notices.Add('The computer manufacturer and model could not be read.') }
+    $driverByDevice=@{}
+    try {
+        $drivers=@(Get-CimInstance -ClassName Win32_PnPSignedDriver -Property DeviceID,DeviceName,DeviceClass,DriverVersion,DriverDate,DriverProviderName,Manufacturer,InfName,IsSigned -OperationTimeoutSec 15 -ErrorAction Stop)
+        foreach ($driver in $drivers) { if (![string]::IsNullOrWhiteSpace([string]$driver.DeviceID)) { $driverByDevice[[string]$driver.DeviceID]=$driver } }
+    } catch { $notices.Add('Installed driver details could not be read. Some devices may have no version information.') }
+    $entities=@()
+    try {
+        $entities=@(Get-CimInstance -ClassName Win32_PnPEntity -Filter 'Present = TRUE' -Property DeviceID,Name,Manufacturer,PNPClass,HardwareID,CompatibleID,ConfigManagerErrorCode -OperationTimeoutSec 15 -ErrorAction Stop)
+    } catch { $notices.Add('The connected-device list could not be read. BIOS and disk checks are still available.') }
+    foreach ($entity in $entities) {
+        $instanceId=[string]$entity.DeviceID;$driver=$null
+        if ($driverByDevice.ContainsKey($instanceId)) { $driver=$driverByDevice[$instanceId] }
+        $name=[string]$entity.Name
+        if ([string]::IsNullOrWhiteSpace($name) -and $null -ne $driver) { $name=[string]$driver.DeviceName }
+        if ([string]::IsNullOrWhiteSpace($name)) { $name='Unnamed connected device' }
+        $class=[string]$entity.PNPClass
+        if ([string]::IsNullOrWhiteSpace($class) -and $null -ne $driver) { $class=[string]$driver.DeviceClass }
+        $provider=[string](Get-DWValue $driver 'DriverProviderName' '')
+        if ([string]::IsNullOrWhiteSpace($provider)) { $provider=[string]$entity.Manufacturer }
+        if ([string]::IsNullOrWhiteSpace($provider)) { $provider='Unknown' }
+        $isFirmware=($class -ieq 'Firmware' -or $instanceId -match '^UEFI\\')
+        $isMicrosoft=($provider -match '^(Microsoft|Microsoft Corporation|Microsoft Windows)$')
+        $isHardware=($instanceId -match '^(PCI|USB|USBSTOR|ACPI|HDAUDIO|INTELAUDIO|DISPLAY|SCSI|IDE|SD|HID|BTH|UEFI)\\')
+        if (!$isFirmware -and $isMicrosoft -and !$isHardware -and [int]$entity.ConfigManagerErrorCode -eq 0) { continue }
+        if (!$isFirmware -and $isMicrosoft -and $class -in @('SoftwareDevice','SoftwareComponent','AudioEndpoint','Volume','VolumeSnapshot')) { continue }
+        if (!$isFirmware -and $isMicrosoft -and $name -match '^(WAN Miniport|Microsoft (Kernel Debug|Wi-Fi Direct Virtual|Virtual|Hyper-V)|Remote Desktop|Generic volume|Storage volume)') { continue }
+        $hardwareIds=@(@(Get-DWValue $entity 'HardwareID' @()) + @(Get-DWValue $entity 'CompatibleID' @()) | Where-Object { ![string]::IsNullOrWhiteSpace([string]$_) } | Sort-Object -Unique)
+        $installedVersion=[string](Get-DWValue $driver 'DriverVersion' '')
+        if ([string]::IsNullOrWhiteSpace($installedVersion)) { $installedVersion='Not exposed' }
+        $kind='driver';$description=if ([string]::IsNullOrWhiteSpace($class)) { 'Connected hardware driver.' } else { $class+' device driver.' }
+        $method='Windows PnP and signed-driver inventory';$details='Installed version reported by Windows. Publisher releases have not been checked.';$statusLabel='Check publisher'
+        if ($isFirmware) {
+            $kind='firmware';$installedVersion='Not exposed'
+            foreach ($hardwareId in $hardwareIds) {
+                if ([string]$hardwareId -match '^UEFI\\RES_\{[0-9A-Fa-f-]+\}&REV_([0-9A-Fa-f]+)$') { $installedVersion='Resource 0x'+$Matches[1].ToUpperInvariant();break }
+            }
+            $description='Firmware resource reported by Windows. Resource revision uses the device manufacturer format.'
+            $details='A firmware driver-package version is not the actual firmware version. Check the device publisher for release availability.'
+            $method='Windows UEFI firmware resource';$statusLabel='Vendor check needed'
+        } else {
+            $date=ConvertTo-DWDate (Get-DWValue $driver 'DriverDate')
+            if ($date) { $description+=' Driver date: '+$date+'.' }
+            $signed=Get-DWValue $driver 'IsSigned'
+            if ($null -ne $signed) { if ($signed) { $description+=' Windows reports a signed driver.' } else { $description+=' Windows does not report this driver as signed.' } }
+        }
+        if ([int]$entity.ConfigManagerErrorCode -ne 0) { $description+=' Windows reports device problem code '+[string]$entity.ConfigManagerErrorCode+'.' }
+        $items.Add((New-DWItem @{
+            Name=$name;Kind=$kind;InstalledVersion=$installedVersion;Provider=$provider
+            Description=$description;MatchDetails=$details;Method=$method;CheckedAt=$now
+            StatusLabel=$statusLabel;PrivateHardwareIds=$hardwareIds
+        }))
+    }
+    try {
+        $bios=Get-CimInstance -ClassName Win32_BIOS -Property Manufacturer,SMBIOSBIOSVersion,ReleaseDate -OperationTimeoutSec 15 -ErrorAction Stop
+        $version=[string]$bios.SMBIOSBIOSVersion;if ([string]::IsNullOrWhiteSpace($version)) { $version='Not exposed' }
+        $provider=[string]$bios.Manufacturer;if ([string]::IsNullOrWhiteSpace($provider)) { $provider='Computer manufacturer' }
+        $date=ConvertTo-DWDate $bios.ReleaseDate;$description='System BIOS / UEFI version reported by SMBIOS.'
+        if ($date) { $description+=' Release date: '+$date+'.' }
+        $items.Add((New-DWItem @{
+            Name='System BIOS / UEFI';Kind='firmware';InstalledVersion=$version;Provider=$provider
+            Description=$description;StatusLabel='Vendor check needed';Method='SMBIOS inventory';CheckedAt=$now
+            MatchDetails='Check the computer manufacturer for the exact model. Age alone does not establish whether firmware is current.'
+        }))
+    } catch { $notices.Add('The system BIOS / UEFI version could not be read.') }
+    try {
+        $disks=@(Get-CimInstance -ClassName Win32_DiskDrive -Property Model,FirmwareRevision,Manufacturer -OperationTimeoutSec 15 -ErrorAction Stop)
+        foreach ($disk in $disks) {
+            $diskName=[string]$disk.Model;if ([string]::IsNullOrWhiteSpace($diskName)) { $diskName='Storage device' }
+            $version=[string]$disk.FirmwareRevision;if ([string]::IsNullOrWhiteSpace($version)) { $version='Not exposed' }
+            $provider=[string]$disk.Manufacturer
+            if ([string]::IsNullOrWhiteSpace($provider) -or $provider -match '^\(Standard disk drives\)$') { $provider='Storage manufacturer' }
+            $items.Add((New-DWItem @{
+                Name=($diskName.Trim()+' firmware');Kind='firmware';InstalledVersion=$version.Trim();Provider=$provider
+                Description='Storage firmware revision reported by Windows.';StatusLabel='Vendor check needed'
+                MatchDetails='Storage firmware availability requires a model-specific manufacturer check.';Method='Windows disk firmware inventory';CheckedAt=$now
+            }))
+        }
+    } catch { $notices.Add('Storage firmware revisions could not be read.') }
+    $grouped=@{}
+    foreach ($item in $items) {
+        $key=$item.Id+'|'+$item.InstalledVersion
+        if ($grouped.ContainsKey($key)) { $existing=$grouped[$key];$existing.PrivateHardwareIds=@(@($existing.PrivateHardwareIds)+@($item.PrivateHardwareIds) | Sort-Object -Unique) }
+        else { $grouped[$key]=$item }
+    }
+    return [pscustomobject]@{Items=@($grouped.Values | Sort-Object Kind,Name,InstalledVersion);Notices=@($notices.ToArray());SystemModel=$model}
+}
+function Set-DWProgress {
+    param([hashtable]$State,[string]$Message,[int]$Percent=0)
+    if ($null -ne $State) { $State['Phase']=$Message;$State['Message']=$Message;$State['Percent']=$Percent }
+}
+function Test-DWCancelled {
+    param([hashtable]$State)
+    if ($null -eq $State) { return $false }
+    foreach ($key in @('CancelRequested','CancellationRequested','Cancel')) { if ($State.ContainsKey($key) -and [bool]$State[$key]) { return $true } }
+    return $false
+}
+function Initialize-DWSearchCallback {
+    if ($null -ne ('DeviceWatch.Native.SearchCompletedCallback' -as [type])) { return }
+    $callbackCode=@'
+using System;
+using System.Runtime.InteropServices;
+namespace DeviceWatch.Native {
+    [ComVisible(true)]
+    [Guid("34F33EAC-426F-4FD7-9B8C-03B92B7E3267")]
+    [InterfaceType(ComInterfaceType.InterfaceIsIDispatch)]
+    public interface ISearchCallback {
+        [DispId(0)]
+        void Invoke([MarshalAs(UnmanagedType.IDispatch)] object searchJob,
+                    [MarshalAs(UnmanagedType.IDispatch)] object callbackArgs);
+    }
+    [ComVisible(true)]
+    [Guid("C52AB9A1-4308-4E90-B2CB-39111D95B5AE")]
+    [ClassInterface(ClassInterfaceType.None)]
+    [ComDefaultInterface(typeof(ISearchCallback))]
+    public sealed class SearchCompletedCallback : ISearchCallback {
+        public void Invoke(object searchJob, object callbackArgs) { }
+    }
+}
+'@
+    Add-Type -TypeDefinition $callbackCode -Language CSharp -ErrorAction Stop
+}
+function Search-DeviceWatchUpdates {
+    [CmdletBinding()]
+    param([hashtable]$ProgressState,[ValidateRange(5,600)][int]$TimeoutSeconds=120)
+    $notices=New-Object 'System.Collections.Generic.List[string]';$updates=New-Object 'System.Collections.Generic.List[object]'
+    $checkedAt=[datetime]::UtcNow.ToString('o');$success=$false;$partial=$false;$cancelled=$false;$timedOut=$false
+    $session=$null;$searcher=$null;$job=$null;$result=$null;$callback=$null;$scanStage='initialization'
+    try {
+        if (Test-DWCancelled $ProgressState) { $cancelled=$true;throw 'DeviceWatchCancelled' }
+        Set-DWProgress $ProgressState 'Preparing Windows Update metadata scan...' 35
+        Initialize-DWSearchCallback
+        $callback=New-Object DeviceWatch.Native.SearchCompletedCallback
+        $session=New-Object -ComObject Microsoft.Update.Session
+        $session.ClientApplicationID='DeviceWatch'
+        $searcher=$session.CreateUpdateSearcher()
+        $searcher.CanAutomaticallyUpgradeService=$false
+        $searcher.Online=$true
+        Set-DWProgress $ProgressState 'Checking the configured Windows Update source...' 38
+        $scanStage='starting search'
+        $job=$searcher.BeginSearch("IsInstalled=0 and IsHidden=0 and Type='Driver'",$callback,$null)
+        $timer=[Diagnostics.Stopwatch]::StartNew()
+        while (!$job.IsCompleted) {
+            if (Test-DWCancelled $ProgressState) {
+                $cancelled=$true;$job.RequestAbort()
+                $notices.Add('The Windows Update scan was cancelled. No conclusion was drawn about update availability.')
+                break
+            }
+            if ($timer.Elapsed.TotalSeconds -ge $TimeoutSeconds) {
+                $timedOut=$true;$job.RequestAbort()
+                $notices.Add('Windows Update did not finish within the time limit. Try again later; availability remains unverified.')
+                break
+            }
+            $percent=[Math]::Min(82,38+[int](44*$timer.Elapsed.TotalSeconds/$TimeoutSeconds))
+            Set-DWProgress $ProgressState 'Checking the configured Windows Update source...' $percent
+            Start-Sleep -Milliseconds 200
+        }
+        $timer.Stop()
+        if (!$cancelled -and !$timedOut -and $job.IsCompleted) {
+            $scanStage='reading search results'
+            $result=$searcher.EndSearch($job)
+            $resultCode=[int]$result.ResultCode;$success=($resultCode -eq 2);$partial=($resultCode -eq 3)
+            if ($partial) { $notices.Add('Windows Update returned incomplete results. Listed offers can be reviewed, but missing offers are not a complete check.') }
+            elseif (!$success) { $notices.Add('Windows Update could not complete the scan. Update availability remains unverified.') }
+            for ($i=0;$i -lt $result.Updates.Count;$i++) {
+                $update=$result.Updates.Item($i)
+                $hardwareIds=New-Object 'System.Collections.Generic.List[string]'
+                $primaryId=[string](Get-DWValue $update 'DriverHardwareID' '')
+                if ($primaryId) { $hardwareIds.Add($primaryId) }
+                # PowerShell enumerates COM collections returned through a function.
+                # Normalize zero/one/many entries before reading individual metadata.
+                $entries=@(Get-DWValue $update 'WindowsDriverUpdateEntries')
+                foreach ($entry in $entries) {
+                    $entryId=[string](Get-DWValue $entry 'DriverHardwareID' '')
+                    if ($entryId) { $hardwareIds.Add($entryId) }
+                }
+                $identity=Get-DWValue $update 'Identity'
+                $updates.Add([pscustomobject]@{
+                    Id=[string](Get-DWValue $identity 'UpdateID' '')
+                    Title=[string](Get-DWValue $update 'Title' 'Windows driver offer')
+                    DriverClass=[string](Get-DWValue $update 'DriverClass' '')
+                    HardwareIds=@($hardwareIds.ToArray() | Sort-Object -Unique)
+                    Provider=[string](Get-DWValue $update 'DriverProvider' '')
+                    Manufacturer=[string](Get-DWValue $update 'DriverManufacturer' '')
+                    Model=[string](Get-DWValue $update 'DriverModel' '')
+                    DriverDate=(ConvertTo-DWDate (Get-DWValue $update 'DriverVerDate'))
+                    BrowseOnly=[bool](Get-DWValue $update 'BrowseOnly' $false)
+                    ReleaseNotes=[string](Get-DWValue $update 'Description' '')
+                })
+                [void][Runtime.InteropServices.Marshal]::ReleaseComObject($update)
+            }
+            if ($result.Warnings.Count -gt 0) { $notices.Add('Windows Update reported scan warnings. Some offers may be missing.');$partial=$true;$success=$false }
+        }
+    } catch {
+        $success=$false;$partial=$false;$updates.Clear()
+        if (!$cancelled -and (Test-DWCancelled $ProgressState)) { $cancelled=$true }
+        if ($cancelled) { if ($notices.Count -eq 0) { $notices.Add('The Windows Update scan was cancelled. Availability remains unverified.') } }
+        else {
+            $cause=$_.Exception
+            while ($null -ne $cause.InnerException) { $cause=$cause.InnerException }
+            $code=$cause.HResult.ToString('X8')
+            $notices.Add('Windows Update could not be queried (0x'+$code+', '+$scanStage+'). Check the connection or managed update policy, then try again.')
+        }
+    } finally {
+        if ($null -ne $job) { try { if ($job.IsCompleted) { $job.CleanUp() } else { $job.RequestAbort() } } catch {} }
+        foreach ($comObject in @($result,$job,$searcher,$session)) {
+            if ($null -ne $comObject -and [Runtime.InteropServices.Marshal]::IsComObject($comObject)) { try { [void][Runtime.InteropServices.Marshal]::ReleaseComObject($comObject) } catch {} }
+        }
+        if ($null -ne $ProgressState) {
+            $ProgressState['Completed']=$true;$ProgressState['Cancelled']=$cancelled;$ProgressState['Percent']=84
+            $ProgressState['Phase']=if ($cancelled) { 'Scan cancelled.' } elseif ($success) { 'Windows Update scan complete.' } else { 'Scan incomplete; review notices.' }
+            $ProgressState['Message']=$ProgressState['Phase']
+        }
+    }
+    return [pscustomobject]@{Success=$success;Partial=$partial;Cancelled=$cancelled;Updates=@($updates.ToArray());Notices=@($notices.ToArray());CheckedAt=$checkedAt}
+}
+function Merge-DeviceWatchUpdates {
+    [CmdletBinding()]
+    param([Parameter(Mandatory=$true)][AllowEmptyCollection()][object[]]$Items,[Parameter(Mandatory=$true)]$ScanResult)
+    $merged=New-Object 'System.Collections.Generic.List[object]';$matchedUpdateIds=New-Object 'System.Collections.Generic.HashSet[int]'
+    $complete=[bool](Get-DWValue $ScanResult 'Success' $false);$partial=[bool](Get-DWValue $ScanResult 'Partial' $false)
+    $offers=@()
+    if ($complete -or $partial) { $offers=@(Get-DWValue $ScanResult 'Updates' @()) }
+    $checkedAt=Get-DWValue $ScanResult 'CheckedAt'
+    foreach ($item in $Items) {
+        $values=@{}
+        foreach ($field in @('Id','Name','Kind','InstalledVersion','AvailableVersion','Status','StatusLabel','Provider','Description','MatchDetails','Cost','SourceName','SourceUrl','ActionLabel','ActionTarget','ReleaseNotes','Method','CheckedAt','WindowsUpdateTitle','PrivateHardwareIds')) {
+            $value=Get-DWValue $item $field;if ($null -ne $value) { $values[$field]=$value }
+        }
+        $copy=New-DWItem $values;$matches=New-Object 'System.Collections.Generic.List[object]'
+        for ($offerIndex=0;$offerIndex -lt $offers.Count;$offerIndex++) {
+            $offer=$offers[$offerIndex];$offerClass=[string](Get-DWValue $offer 'DriverClass' '');$offerIds=@(Get-DWValue $offer 'HardwareIds' @())
+            $offerIsFirmware=($offerClass -ieq 'Firmware' -or @($offerIds | Where-Object { [string]$_ -match '^UEFI\\' }).Count -gt 0)
+            if (($copy.Kind -eq 'firmware') -ne $offerIsFirmware) { continue }
+            foreach ($hardwareId in $offerIds) {
+                if (Test-DeviceWatchHardwareMatch -HardwareIds @($copy.PrivateHardwareIds) -CandidateHardwareId ([string]$hardwareId)) {
+                    $matches.Add($offer);[void]$matchedUpdateIds.Add($offerIndex);break
+                }
+            }
+        }
+        if ($matches.Count -gt 0) {
+            $copy.Status='Available';$copy.StatusLabel='Windows offer available';$copy.AvailableVersion='Not supplied by Windows'
+            $copy.WindowsUpdateTitle=(@($matches | ForEach-Object { [string](Get-DWValue $_ 'Title' '') }) -join [Environment]::NewLine)
+            $copy.MatchDetails='Windows Update offered a package matching an exact hardware or compatible ID. The offer may be an alternative or older driver; review it in Windows Settings.'
+            if ($copy.Kind -eq 'firmware') { $copy.MatchDetails='Windows Update offered a matching firmware package. Its package version is not the currently installed firmware revision. Review manufacturer guidance before installing.' }
+            $copy.SourceName='Windows Update';$copy.ActionLabel='Open Windows Update';$copy.ActionTarget='ms-settings:windowsupdate-optionalupdates'
+            $copy.ReleaseNotes=(@($matches | ForEach-Object { [string](Get-DWValue $_ 'ReleaseNotes' '') } | Where-Object { $_ }) -join [Environment]::NewLine)
+            $copy.Method='Windows Update exact hardware / compatible ID match';$copy.CheckedAt=$checkedAt
+        } elseif ($complete -and $copy.Kind -eq 'driver') {
+            $copy.Status='NoOffer';$copy.StatusLabel='No Windows offer';$copy.AvailableVersion='Not verified';$copy.WindowsUpdateTitle=''
+            $copy.MatchDetails='No matching offer was returned by the configured Windows Update source. The manufacturer may have other releases.';$copy.CheckedAt=$checkedAt
+        } elseif ($complete -and $copy.Kind -eq 'firmware') {
+            $copy.Status='Review';$copy.StatusLabel='Vendor check needed'
+            $copy.MatchDetails='No matching Windows Update offer was returned. Firmware availability still requires a model-specific manufacturer check.';$copy.CheckedAt=$checkedAt
+        }
+        $merged.Add($copy)
+    }
+    for ($offerIndex=0;$offerIndex -lt $offers.Count;$offerIndex++) {
+        if ($matchedUpdateIds.Contains($offerIndex)) { continue }
+        $offer=$offers[$offerIndex];$ids=@(Get-DWValue $offer 'HardwareIds' @());$kind='driver'
+        if ([string](Get-DWValue $offer 'DriverClass' '') -ieq 'Firmware' -or @($ids | Where-Object { [string]$_ -match '^UEFI\\' }).Count -gt 0) { $kind='firmware' }
+        $provider=[string](Get-DWValue $offer 'Provider' '')
+        if ([string]::IsNullOrWhiteSpace($provider)) { $provider=[string](Get-DWValue $offer 'Manufacturer' 'Windows Update') }
+        if ([string]::IsNullOrWhiteSpace($provider)) { $provider='Windows Update' }
+        $name=[string](Get-DWValue $offer 'Model' '')
+        if ([string]::IsNullOrWhiteSpace($name)) { $name=[string](Get-DWValue $offer 'Title' 'Windows driver offer') }
+        $merged.Add((New-DWItem @{
+            Name=$name;Kind=$kind;Provider=$provider;InstalledVersion='Unknown';AvailableVersion='Not supplied by Windows'
+            Status='Available';StatusLabel='Windows offer available';Description='An applicable Windows Update offer could not be linked to a displayed local inventory row.'
+            MatchDetails='Windows Update applicability only; no local version comparison was made. Review the offer in Windows Settings.'
+            SourceName='Windows Update';ActionLabel='Open Windows Update';ActionTarget='ms-settings:windowsupdate-optionalupdates'
+            ReleaseNotes=[string](Get-DWValue $offer 'ReleaseNotes' '');Method='Windows Update offer; local row unmatched';CheckedAt=$checkedAt
+            WindowsUpdateTitle=[string](Get-DWValue $offer 'Title' '');PrivateHardwareIds=$ids
+        }))
+    }
+    return @($merged.ToArray())
+}
+Export-ModuleMember -Function Get-DeviceWatchInventory,Search-DeviceWatchUpdates,Merge-DeviceWatchUpdates,Test-DeviceWatchHardwareMatch

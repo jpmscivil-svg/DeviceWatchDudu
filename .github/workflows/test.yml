@@ -1,0 +1,19 @@
+name: Test DeviceWatch
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows-powershell:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test with Windows PowerShell 5.1
+        shell: powershell
+        run: .\tests\Test-DeviceWatch.ps1
+      - name: Exercise synthetic WPF smoke mode
+        shell: powershell
+        run: powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File .\Start-DeviceWatch.ps1 -SmokeTest

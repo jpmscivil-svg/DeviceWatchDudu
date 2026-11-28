@@ -1,0 +1,48 @@
+# Runtime data (preferences normally live outside this repository)
+preferences.json
+*scan-result*
+*scan-report*
+*inventory-report*
+diagnostics/
+logs/
+reports/
+cache/
+*.log
+*.etl
+*.dmp
+*.tmp
+*.temp
+*.bak
+# Secrets and machine-specific settings
+.env
+.env.*
+!.env.example
+*.secrets.*
+*.pfx
+*.p12
+*.key
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+# Editor/build output can embed local paths
+.vs/
+.idea/
+.vscode/
+bin/
+obj/
+out/
+dist/
+publish/
+artifacts/
+TestResults/
+coverage/
+*.pdb
+# Local downloads and ad-hoc captures
+downloads/
+screenshots/
+tmp/
+temp/
+Thumbs.db
+Desktop.ini
+.DS_Store
