@@ -200,7 +200,7 @@ function Get-DeviceWatchInventory {
             if ($diskKey -and $fullFirmware.ContainsKey($diskKey)) {
                 $pdRec=$fullFirmware[$diskKey]; $w32Size=[double](Get-DWValue $disk 'Size' 0)
                 $sameName=(($pdRec.Name -replace '\s','') -ne '' -and ($pdRec.Name -replace '\s','') -eq ($diskName -replace '\s',''))
-                $sameSize=($w32Size -gt 0 -and $pdRec.Size -gt 0 -and [Math]::Abs($pdRec.Size-$w32Size) -le [Math]::Max(67108864,0.005*$pdRec.Size))
+                $sameSize=($w32Size -gt 0 -and $pdRec.Size -gt 0 -and [Math]::Abs($pdRec.Size-$w32Size) -le [Math]::Max([double]67108864,0.005*$pdRec.Size)   # [double]: an Int32 first argument makes PowerShell pick Max(int,int), which overflows on large disks)
                 if ($sameName -or $sameSize) { $storageFw=$pdRec.Firmware }
             }
             if ($storageFw -and ($version -eq 'Not exposed' -or ($storageFw.Length -gt $version.Trim().Length -and $storageFw.StartsWith($version.Trim(),[StringComparison]::OrdinalIgnoreCase)))) { $version=$storageFw }

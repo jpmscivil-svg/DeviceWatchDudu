@@ -253,6 +253,8 @@ Invoke-ClaudeCase 'C-W02' 'Design' 'Overall deadline during search is reported a
     $text = @($r.Notices) -join ' '
     @{ Pass = (-not $r.Success -and $text -notmatch 'cancelled' -and $text -match 'time|budget|deadline'); Detail = 'cancelled flag=' + $r.Cancelled + '; notice=' + $text }
 } $hasFactory
+# Isolation: earlier synthetic cases may leave unsettled fake searches parked process-wide (G09); start this case clean.
+[AppDomain]::CurrentDomain.SetData('DeviceWatch.UnsettledSearches', $null)
 Invoke-ClaudeCase 'C-W03' 'Regression' 'Factory failure produces a sanitised notice (no raw text, no path)' {
     $r = Search-DeviceWatchUpdates -ProgressState @{ CancelRequested = $false } -SessionFactory { throw 'CLAUDE-RAW-DETAIL C:\Users\claude-synthetic\x' }
     $t = @($r.Notices) -join ' '; @{ Pass = (-not $r.Success -and $t -match '0x[0-9A-F]{8}' -and $t -notmatch 'CLAUDE-RAW|claude-synthetic'); Detail = $t }
