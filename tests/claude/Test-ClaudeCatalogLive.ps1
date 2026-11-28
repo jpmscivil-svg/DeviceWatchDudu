@@ -4,10 +4,10 @@ param([Parameter(Mandatory = $true)][string]$RepoRoot)
 $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $RepoRoot 'src\DeviceWatch.Providers.psm1') -Force
 $fail = 0
-# Simulate a Windows 11 25H2 x64 desktop for applicability (the runner itself is Windows Server).
-& $prov { $script:DWHostPlatform = [pscustomobject]@{ Build = 26200; Arch = 'AMD64' } }
 # 1) Take a real hardware ID from a real catalog entry, then ask DeviceWatch about that device.
 $prov = Get-Module DeviceWatch.Providers
+# Simulate a Windows 11 25H2 x64 desktop for applicability (the runner itself is Windows Server).
+& $prov { $script:DWHostPlatform = [pscustomobject]@{ Build = 26200; Arch = 'AMD64' } }
 $seed = & $prov { $rows = Get-DWCatalogRows (Invoke-DWCatalogGet ('https://www.catalog.update.microsoft.com/Search.aspx?q=' + [Uri]::EscapeDataString('PCI\VEN_10DE&DEV_2684')) 30)
     $top = @($rows | Sort-Object Version -Descending)[0]; $d = Get-DWCatalogDetail (Invoke-DWCatalogGet ('https://www.catalog.update.microsoft.com/ScopedViewInline.aspx?updateid=' + $top.Id) 30)
     [pscustomobject]@{ Rows = $rows.Count; TopVersion = [string]$top.Version; Id = @($d.HardwareIds | Where-Object { $_ -like 'pci\ven_10de&dev_2684*' } | Select-Object -First 1)[0]; Ids = $d.HardwareIds.Count; Models = @($d.Models).Count } }
