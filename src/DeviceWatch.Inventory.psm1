@@ -63,14 +63,14 @@ function Get-DeviceWatchInventory {
     $diskIndex=0
     if (Test-DWCancelled $ProgressState) { return [pscustomobject]@{Items=@();Notices=@('Inventory cancelled.');SystemModel=$model} }
     try {
-        $system=Get-CimInstance -ClassName Win32_ComputerSystem -Property Manufacturer,Model -OperationTimeoutSec 15 -ErrorAction Stop
+        $system=Get-CimInstance -ClassName Win32_ComputerSystem -Property Manufacturer,Model -OperationTimeoutSec (Get-DWRemainingSeconds $ProgressState 15) -ErrorAction Stop
         $parts=@(@([string]$system.Manufacturer,[string]$system.Model) | Where-Object { ![string]::IsNullOrWhiteSpace($_) })
         if ($parts.Count -gt 0) { $model=($parts -join ' ').Trim() }
     } catch { $notices.Add('The computer manufacturer and model could not be read.') }
     if ($model -match '^(Windows PC|System manufacturer|To Be Filled By O\.E\.M\.|Default string|System Product Name|Unknown)(\s|$)') {
         if (-not (Test-DWCancelled $ProgressState)) {
             try {
-                $board=Get-CimInstance -ClassName Win32_BaseBoard -Property Manufacturer,Product -OperationTimeoutSec 15 -ErrorAction Stop
+                $board=Get-CimInstance -ClassName Win32_BaseBoard -Property Manufacturer,Product -OperationTimeoutSec (Get-DWRemainingSeconds $ProgressState 15) -ErrorAction Stop
                 $boardModel=([string]$board.Manufacturer+' '+[string]$board.Product).Trim()
                 if ($boardModel -and $boardModel -notmatch '^(Default string|To Be Filled By O\.E\.M\.|Unknown)(\s|$)') { $model=$boardModel }
             } catch {}
@@ -79,17 +79,19 @@ function Get-DeviceWatchInventory {
     $driverByDevice=@{}
     try {
         if (Test-DWCancelled $ProgressState) { throw 'Inventory cancelled' }
-        $drivers=@(Get-CimInstance -ClassName Win32_PnPSignedDriver -Property DeviceID,DeviceName,DeviceClass,DriverVersion,DriverDate,DriverProviderName,Manufacturer,InfName,IsSigned -OperationTimeoutSec 15 -ErrorAction Stop)
+        $drivers=@(Get-CimInstance -ClassName Win32_PnPSignedDriver -Property DeviceID,DeviceName,DeviceClass,DriverVersion,DriverDate,DriverProviderName,Manufacturer,InfName,IsSigned -OperationTimeoutSec (Get-DWRemainingSeconds $ProgressState 15) -ErrorAction Stop)
         foreach ($driver in $drivers) { if (![string]::IsNullOrWhiteSpace([string]$driver.DeviceID)) { $driverByDevice[[string]$driver.DeviceID]=$driver } }
     } catch { $notices.Add('Installed driver details could not be read. Some devices may have no version information.') }
     $entities=@()
     try {
         if (Test-DWCancelled $ProgressState) { throw 'Inventory cancelled' }
-        $entities=@(Get-CimInstance -ClassName Win32_PnPEntity -Filter 'Present = TRUE' -Property DeviceID,Name,Manufacturer,PNPClass,HardwareID,CompatibleID,ConfigManagerErrorCode -OperationTimeoutSec 15 -ErrorAction Stop)
+        $entities=@(Get-CimInstance -ClassName Win32_PnPEntity -Filter 'Present = TRUE' -Property DeviceID,Name,Manufacturer,PNPClass,HardwareID,CompatibleID,ConfigManagerErrorCode -OperationTimeoutSec (Get-DWRemainingSeconds $ProgressState 15) -ErrorAction Stop)
     } catch { $notices.Add('The connected-device list could not be read. BIOS and disk checks are still available.') }
     foreach ($entity in $entities) {
         if (Test-DWCancelled $ProgressState) { break }
         $instanceId=[string]$entity.DeviceID;$driver=$null
+        $rowIdentity=$instanceId
+        if ([string]::IsNullOrWhiteSpace($rowIdentity)) { $rowIdentity='unknown-instance:'+ [guid]::NewGuid().ToString('N') }
         if ($driverByDevice.ContainsKey($instanceId)) { $driver=$driverByDevice[$instanceId] }
         $name=[string]$entity.Name
         if ([string]::IsNullOrWhiteSpace($name) -and $null -ne $driver) { $name=[string]$driver.DeviceName }
@@ -127,7 +129,7 @@ function Get-DeviceWatchInventory {
         }
         if ([int]$entity.ConfigManagerErrorCode -ne 0) { $description+=' Windows reports device problem code '+[string]$entity.ConfigManagerErrorCode+'.' }
         $items.Add((New-DWItem @{
-            Id=(Get-DWPublicId $kind $name $provider $instanceId $IdentityKey)
+            Id=(Get-DWPublicId $kind $name $provider $rowIdentity $IdentityKey)
             Name=$name;Kind=$kind;InstalledVersion=$installedVersion;Provider=$provider
             Description=$description;MatchDetails=$details;Method=$method;CheckedAt=$now
             StatusLabel=$statusLabel;PrivateHardwareIds=$hardwareIds;PrivateCompatibleIds=$compatibleIds
@@ -135,7 +137,7 @@ function Get-DeviceWatchInventory {
     }
     try {
         if (Test-DWCancelled $ProgressState) { throw 'Inventory cancelled' }
-        $bios=Get-CimInstance -ClassName Win32_BIOS -Property Manufacturer,SMBIOSBIOSVersion,ReleaseDate -OperationTimeoutSec 15 -ErrorAction Stop
+        $bios=Get-CimInstance -ClassName Win32_BIOS -Property Manufacturer,SMBIOSBIOSVersion,ReleaseDate -OperationTimeoutSec (Get-DWRemainingSeconds $ProgressState 15) -ErrorAction Stop
         $version=[string]$bios.SMBIOSBIOSVersion;if ([string]::IsNullOrWhiteSpace($version)) { $version='Not exposed' }
         $provider=[string]$bios.Manufacturer;if ([string]::IsNullOrWhiteSpace($provider)) { $provider='Computer manufacturer' }
         $date=ConvertTo-DWDate $bios.ReleaseDate;$description='System BIOS / UEFI version reported by SMBIOS.'
@@ -148,7 +150,7 @@ function Get-DeviceWatchInventory {
     } catch { $notices.Add('The system BIOS / UEFI version could not be read.') }
     try {
         if (Test-DWCancelled $ProgressState) { throw 'Inventory cancelled' }
-        $disks=@(Get-CimInstance -ClassName Win32_DiskDrive -Property Model,FirmwareRevision,Manufacturer,PNPDeviceID,Index -OperationTimeoutSec 15 -ErrorAction Stop)
+        $disks=@(Get-CimInstance -ClassName Win32_DiskDrive -Property Model,FirmwareRevision,Manufacturer,PNPDeviceID,Index -OperationTimeoutSec (Get-DWRemainingSeconds $ProgressState 15) -ErrorAction Stop)
         foreach ($disk in $disks) {
             if (Test-DWCancelled $ProgressState) { break }
             $diskIndex++
@@ -157,7 +159,7 @@ function Get-DeviceWatchInventory {
             $provider=[string]$disk.Manufacturer
             if ([string]::IsNullOrWhiteSpace($provider) -or $provider -match '^\(Standard disk drives\)$') { $provider='Storage manufacturer' }
             $diskIdentity=[string](Get-DWValue $disk 'PNPDeviceID' '')
-            if (-not $diskIdentity) { $diskIdentity='disk-index:'+ [string](Get-DWValue $disk 'Index' $diskIndex) }
+            if (-not $diskIdentity) { $diskIdentity='unknown-disk:'+ [guid]::NewGuid().ToString('N') }
             $items.Add((New-DWItem @{
                 Id=(Get-DWPublicId 'disk-firmware' $diskName $provider $diskIdentity $IdentityKey)
                 Name=($diskName.Trim()+' firmware');Kind='firmware';InstalledVersion=$version.Trim();Provider=$provider
@@ -184,6 +186,11 @@ function Test-DWCancelled {
     if ($State.ContainsKey('DeadlineUtc') -and [datetime]::UtcNow -ge [datetime]$State.DeadlineUtc) { $State['DeadlineExceeded']=$true; return $true }
     foreach ($key in @('CancelRequested','CancellationRequested','Cancel')) { if ($State.ContainsKey($key) -and [bool]$State[$key]) { return $true } }
     return $false
+}
+function Get-DWRemainingSeconds {
+    param([hashtable]$State,[int]$Maximum)
+    if ($null -eq $State -or -not $State.ContainsKey('DeadlineUtc')) { return $Maximum }
+    return [int][Math]::Max(1,[Math]::Min($Maximum,[Math]::Ceiling(([datetime]$State.DeadlineUtc-[datetime]::UtcNow).TotalSeconds)))
 }
 function Initialize-DWSearchCallback {
     if ($null -ne ('DeviceWatch.Native.SearchCompletedCallback' -as [type])) { return }
@@ -226,10 +233,11 @@ function Search-DeviceWatchUpdates {
         $searcher=$session.CreateUpdateSearcher()
         $searcher.CanAutomaticallyUpgradeService=$false
         $searcher.Online=$true
+        if (Test-DWCancelled $ProgressState) { $cancelled=$true;throw 'DeviceWatchCancelled' }
         Set-DWProgress $ProgressState 'Checking the configured Windows Update source...' 38
         $scanStage='starting search'
-        $job=$searcher.BeginSearch("IsInstalled=0 and IsHidden=0 and Type='Driver'",$callback,$null)
         $timer=[Diagnostics.Stopwatch]::StartNew()
+        $job=$searcher.BeginSearch("IsInstalled=0 and IsHidden=0 and Type='Driver'",$callback,$null)
         while (!$job.IsCompleted) {
             if (Test-DWCancelled $ProgressState) {
                 $cancelled=$true;$job.RequestAbort()
@@ -247,12 +255,14 @@ function Search-DeviceWatchUpdates {
         }
         $timer.Stop()
         if (!$cancelled -and !$timedOut -and $job.IsCompleted) {
+            if (Test-DWCancelled $ProgressState) { $cancelled=$true;throw 'DeviceWatchCancelled' }
             $scanStage='reading search results'
             $result=$searcher.EndSearch($job)
             $resultCode=[int]$result.ResultCode;$success=($resultCode -eq 2);$partial=($resultCode -eq 3)
             if ($partial) { $notices.Add('Windows Update returned incomplete results. Listed offers can be reviewed, but missing offers are not a complete check.') }
             elseif (!$success) { $notices.Add('Windows Update could not complete the scan. Update availability remains unverified.') }
             for ($i=0;$i -lt $result.Updates.Count;$i++) {
+                if (Test-DWCancelled $ProgressState) { $cancelled=$true;throw 'DeviceWatchCancelled' }
                 $update=$result.Updates.Item($i)
                 $hardwareIds=New-Object 'System.Collections.Generic.List[string]'
                 $primaryId=[string](Get-DWValue $update 'DriverHardwareID' '')
@@ -279,6 +289,7 @@ function Search-DeviceWatchUpdates {
                 })
                 [void][Runtime.InteropServices.Marshal]::ReleaseComObject($update)
             }
+            if (Test-DWCancelled $ProgressState) { $cancelled=$true;throw 'DeviceWatchCancelled' }
             if ($result.Warnings.Count -gt 0) { $notices.Add('Windows Update reported scan warnings. Some offers may be missing.');$partial=$true;$success=$false }
         }
     } catch {
