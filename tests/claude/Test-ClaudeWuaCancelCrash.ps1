@@ -7,6 +7,7 @@
 [CmdletBinding()]
 param([Parameter(Mandatory = $true)][string]$CurrentModule, [Parameter(Mandatory = $true)][string]$BaselineModule, [int]$Cycles = 8)
 $ErrorActionPreference = 'Continue'
+$productCrash = $false
 $work = Join-Path $env:RUNNER_TEMP ('claude-crash-' + [guid]::NewGuid().ToString('N')); [void][IO.Directory]::CreateDirectory($work)
 $child = @'
 param([string]$Variant, [string]$Module, [int]$Cycles)
@@ -63,8 +64,11 @@ foreach ($v in @(
     $p = Start-Process -FilePath $psExe -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $file, '-Variant', $name, '-Module', $(if ($v[1]) { $v[1] } else { 'none' }), '-Cycles', $Cycles) -PassThru -NoNewWindow -RedirectStandardOutput $out -RedirectStandardError ($out + '.err')
     $null = $p.Handle; $exited = $p.WaitForExit(600000); if (-not $exited) { try { $p.Kill() } catch {} }
     $code = $p.ExitCode
+    if ($name -eq 'X1-product-current' -and ($code -ne 0 -or -not $exited)) { $productCrash = $true }
     Write-Output ('VARIANT {0} | exited={1} exit=0x{2:X8} | {3}' -f $name, $exited, ([int64]$code -band 0xFFFFFFFF), $(if ($code -eq 0) { 'NO CRASH' } else { 'CRASH/ABNORMAL' }))
     foreach ($l in @(Get-Content -LiteralPath $out -ErrorAction SilentlyContinue | Select-Object -Last 4)) { Write-Output ('  ' + $l) }
     foreach ($l in @(Get-Content -LiteralPath ($out + '.err') -ErrorAction SilentlyContinue | Where-Object { $_ -and $_.Trim() } | Select-Object -Last 4)) { Write-Output ('  err> ' + $l) }
     try { foreach ($e in @(Get-WinEvent -FilterHashtable @{ LogName = 'Application'; StartTime = $start; Id = 1000 } -ErrorAction Stop | Select-Object -First 1)) { Write-Output ('  event> ' + (($e.Message -split "`r?`n" | Where-Object { $_ -match 'Faulting module name|Exception code' }) -join ' | ')) } } catch {}
 }
+if ($productCrash) { Write-Output 'CLAUDE GATE FAIL: current product code crashes or hangs across repeated Windows Update cancellations (X1).'; exit 1 }
+Write-Output 'CLAUDE GATE PASS: current product survived repeated cancellations (X1).'
