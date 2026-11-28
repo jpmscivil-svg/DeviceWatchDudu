@@ -458,8 +458,8 @@ function New-CPagedHtml { param([object[]]$Rows, [int]$Page, [int]$Pages, [int]$
     (New-CSearchHtml $Rows).Replace('1 - 25</span>', ('x - y of ' + $Total + ' (page ' + $Page + ' of ' + $Pages + ')</span><input type="hidden" name="__VIEWSTATE" id="__VIEWSTATE" value="VS' + $Page + '" /><input type="hidden" name="__EVENTVALIDATION" value="EV' + $Page + '" />')) }
 function Invoke-CPaged { param([hashtable]$ByPage, [string]$Installed, [hashtable]$Details)
     & $provModule { param($byPage, $details, $hw, $inst)
-        $script:DWCatalogFetcher = { param($u, $form)
-            if ($u -like '*Search.aspx*') { if ($null -eq $form) { return $byPage[1] }; if ($form['__EVENTTARGET'] -ne 'ctl00$catalogBody$nextPageLinkText') { throw 'bad postback' }; $n = [int]($form['__VIEWSTATE'].Substring(2)) + 1; if ($byPage.ContainsKey($n)) { return $byPage[$n] }; throw 'no page' }
+        $script:DWCatalogFetcher = { param($u)
+            if ($u -like '*Search.aspx*') { $pm = [regex]::Match($u, '&p=(\d+)$'); $n = if ($pm.Success) { [int]$pm.Groups[1].Value + 1 } else { 1 }; if ($byPage.ContainsKey($n)) { return $byPage[$n] }; throw 'no page' }
             foreach ($k in $details.Keys) { if ($u.Contains($k)) { return $details[$k] } }; throw 'unexpected ' + $u }.GetNewClosure()
         try { Find-DeviceWatchCatalogDriver -HardwareIds $hw -InstalledVersion $inst } finally { $script:DWCatalogFetcher = $null } } $ByPage $Details $devHw $Installed }
 $gU4 = '44444444-4444-4444-8444-444444444444'

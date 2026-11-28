@@ -312,10 +312,9 @@ function Add-DeviceWatchSupportLinks {
 # ---------------------------------------------------------------------------------------------
 $script:DWCatalogFetcher = $null   # tests replace this inside the module; never exported
 function Invoke-DWCatalogGet {
- param([string]$Url,[int]$TimeoutSec,[hashtable]$Form)
- if ($null -ne $script:DWCatalogFetcher) { return [string](& $script:DWCatalogFetcher $Url $Form) }
+ param([string]$Url,[int]$TimeoutSec)
+ if ($null -ne $script:DWCatalogFetcher) { return [string](& $script:DWCatalogFetcher $Url) }
  [Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
- if ($null -ne $Form) { return [string](Invoke-WebRequest -Uri $Url -Method Post -Body $Form -ContentType 'application/x-www-form-urlencoded' -UseBasicParsing -TimeoutSec $TimeoutSec -Headers @{ 'User-Agent'='DeviceWatch' } -ErrorAction Stop).Content }
  return [string](Invoke-WebRequest -Uri $Url -UseBasicParsing -TimeoutSec $TimeoutSec -Headers @{ 'User-Agent'='DeviceWatch' } -ErrorAction Stop).Content
 }
 # Host platform for driver applicability. Tests set $script:DWHostPlatform inside the module.
@@ -386,13 +385,9 @@ function Get-DWCatalogPaging {
  param([string]$Html)
  $m=[regex]::Match($Html,'of\s+(\d+)\s*\(page\s+(\d+)\s+of\s+(\d+)\)')
  $raw=[regex]::Matches($Html,'<tr id="[0-9a-f-]{36}_R\d+"').Count
- $form=@{}
- foreach ($name in @('__VIEWSTATE','__VIEWSTATEGENERATOR','__EVENTVALIDATION')) {
-  $f=[regex]::Match($Html,'<input[^>]*name="'+$name+'"[^>]*value="([^"]*)"'); if ($f.Success) { $form[$name]=[Net.WebUtility]::HtmlDecode($f.Groups[1].Value) }
- }
- if ($m.Success) { return [pscustomobject]@{ Total=[int]$m.Groups[1].Value; Page=[int]$m.Groups[2].Value; Pages=[int]$m.Groups[3].Value; Raw=$raw; Form=$form } }
+ if ($m.Success) { return [pscustomobject]@{ Total=[int]$m.Groups[1].Value; Page=[int]$m.Groups[2].Value; Pages=[int]$m.Groups[3].Value; Raw=$raw } }
  # No paging text: a short page is the whole result; a full page (25 rows) is not known to be complete.
- return [pscustomobject]@{ Total=$raw; Page=1; Pages=$(if ($raw -ge 25) { 0 } else { 1 }); Raw=$raw; Form=$form }
+ return [pscustomobject]@{ Total=$raw; Page=1; Pages=$(if ($raw -ge 25) { 0 } else { 1 }); Raw=$raw }
 }
 function Get-DWCatalogSearch {
  param([string]$Key,[int]$TimeoutSec,[int]$MaxPages=15,[hashtable]$ProgressState)
@@ -401,9 +396,8 @@ function Get-DWCatalogSearch {
  $rows=New-Object 'System.Collections.Generic.List[object]'; $pageRows=Get-DWCatalogRows $html; foreach ($r in $pageRows) { $rows.Add($r) }   # Get-DWCatalogRows returns one array object; @() would nest it
  $paging=Get-DWCatalogPaging $html; $read=1; $total=$paging.Total; $pages=$paging.Pages
  while ($pages -gt $read -and $read -lt $MaxPages -and -not (Test-DWProviderStop $ProgressState)) {
-  if (-not $paging.Form.ContainsKey('__VIEWSTATE')) { break }
-  $form=@{ '__EVENTTARGET'='ctl00$catalogBody$nextPageLinkText'; '__EVENTARGUMENT'='' }; foreach ($k in $paging.Form.Keys) { $form[$k]=$paging.Form[$k] }
-  try { $html=Invoke-DWCatalogGet $url $TimeoutSec $form } catch { break }   # later page failed: result is incomplete, not an error
+  # The catalog pages with a zero-based "p" query parameter (Search.aspx?q=KEY&p=1 is page 2).
+  try { $html=Invoke-DWCatalogGet ($url+'&p='+$read) $TimeoutSec } catch { break }   # later page failed: result is incomplete, not an error
   $paging=Get-DWCatalogPaging $html
   if ($paging.Page -ne ($read+1)) { break }   # unexpected page: stop rather than double count
   $pageRows=Get-DWCatalogRows $html; foreach ($r in $pageRows) { $rows.Add($r) }

@@ -19,33 +19,11 @@ else {
     if ($r.Status -ne 'Newer') { Write-Output 'LIVE FAIL: expected Newer for an old installed version'; $fail++ }
 }
 # 1b) Paging through the real catalog (ASP.NET postback).
-$pg = & $prov { Get-DWCatalogSearch 'PCI\VEN_10DE&DEV_2684' 30 3 $null }
+$pg = & $prov { Get-DWCatalogSearch 'PCI\VEN_10DE&DEV_2684' 30 15 $null }
 Write-Output ('LIVE paging: total=' + $pg.Total + ' pages=' + $pg.Pages + ' read=' + $pg.PagesRead + ' rows=' + @($pg.Rows).Count + ' complete=' + $pg.Complete)
 if ($pg.Pages -gt 1 -and $pg.PagesRead -lt 2) { Write-Output 'LIVE FAIL: could not read catalog page 2'; $fail++ }
-# Probe (informational): why paging fails.
-try {
-    $u = 'https://www.catalog.update.microsoft.com/Search.aspx?q=' + [Uri]::EscapeDataString('PCI\VEN_10DE&DEV_2684')
-    $g = Invoke-WebRequest -Uri $u -UseBasicParsing -SessionVariable sess -TimeoutSec 30 -Headers @{ 'User-Agent' = 'DeviceWatch' }
-    $h = $g.Content
-    $inputs = [regex]::Matches($h, '<input[^>]*type="hidden"[^>]*>') | ForEach-Object { ([regex]::Match($_.Value, 'name="([^"]+)"').Groups[1].Value) + '(' + ([regex]::Match($_.Value, 'value="([^"]*)"').Groups[1].Value.Length) + ')' }
-    Write-Output ('PROBE PAGE hidden inputs: ' + ($inputs -join ', ') + ' | cookies=' + $sess.Cookies.Count + ' | form=' + ([regex]::Match($h, '<form[^>]*>').Value))
-    Write-Output ('PROBE PAGE handlePageChange: ' + (([regex]::Match($h, '(?s)function handlePageChange.{0,600}').Value) -replace '\s+', ' '))
-    $p = & $prov { param($x) Get-DWCatalogPaging $x } $h
-    Write-Output ('PROBE PAGE scripts: ' + (([regex]::Matches($h, '<script[^>]*src="([^"]+)"') | ForEach-Object { $_.Groups[1].Value }) -join ' ') + ' | PAGE_INDEX refs: ' + (([regex]::Matches($h, '.{0,60}PAGE_INDEX.{0,60}') | ForEach-Object { $_.Value -replace '\s+', ' ' }) -join ' || '))
-    foreach ($pi in @('p', 'page', 'pageIndex', 'PageIndex', 'pi', 'pg', 'pageNumber')) { try { $gg = Invoke-WebRequest -UseBasicParsing -TimeoutSec 30 -Uri ($u + '&' + $pi + '=1') -Headers @{ 'User-Agent' = 'DeviceWatch' }; $pp = & $prov { param($x) Get-DWCatalogPaging $x } $gg.Content; Write-Output ('PROBE GET ' + $pi + '=1 page=' + $pp.Page + '/' + $pp.Pages + ' first=' + [regex]::Match($gg.Content, '<tr id="([0-9a-f-]{36})_R').Groups[1].Value) } catch { Write-Output ('PROBE GET ' + $pi + ' error ' + $_.Exception.Message) } }
-    foreach ($target in @('ctl00$catalogBody$nextPageLinkText', 'ctl00$catalogBody$nextPageLink', 'ctl00$catalogBody$nextPage')) {
-        $body = @{ '__EVENTTARGET' = $target; '__EVENTARGUMENT' = '' }; foreach ($k in $p.Form.Keys) { $body[$k] = $p.Form[$k] }
-        foreach ($withSession in @($false, $true)) {
-            try {
-                $args2 = @{ Uri = $u; Method = 'Post'; Body = $body; ContentType = 'application/x-www-form-urlencoded'; UseBasicParsing = $true; TimeoutSec = 30; Headers = @{ 'User-Agent' = 'DeviceWatch' } }
-                if ($withSession) { $args2['WebSession'] = $sess }
-                $r2 = Invoke-WebRequest @args2
-                $pp = & $prov { param($x) Get-DWCatalogPaging $x } $r2.Content
-                Write-Output ('PROBE POST target=' + $target + ' session=' + $withSession + ' status=' + $r2.StatusCode + ' len=' + $r2.Content.Length + ' page=' + $pp.Page + '/' + $pp.Pages + ' title=' + ([regex]::Match($r2.Content, '<title>([^<]*)').Groups[1].Value.Trim()))
-            } catch { Write-Output ('PROBE POST target=' + $target + ' session=' + $withSession + ' error=' + $_.Exception.Message) }
-        }
-    }
-} catch { Write-Output ('PROBE PAGE error: ' + $_.Exception.Message) }
+if ($pg.Pages -ge 1 -and $pg.Pages -le 15 -and -not $pg.Complete) { Write-Output 'LIVE FAIL: all pages were within the cap but the result is not complete'; $fail++ }
+if (@($pg.Rows | Select-Object -ExpandProperty Id -Unique).Count -lt [Math]::Min(@($pg.Rows).Count, 26)) { Write-Output 'LIVE FAIL: pages returned duplicate rows'; $fail++ }
 # 2) An identifier nobody ships drivers for.
 $n = Find-DeviceWatchCatalogDriver -HardwareIds @('PCI\VEN_FFFE&DEV_FFFE&SUBSYS_00000000') -InstalledVersion '1.0.0.0'
 Write-Output ('LIVE unknown device: status=' + $n.Status)
