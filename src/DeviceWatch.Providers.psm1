@@ -524,7 +524,8 @@ function Get-DWAsusBiosReleases {
    $out.Add([pscustomobject]@{ Version=[int]$v.Trim(); Date=[string](Get-DWProperty $f 'ReleaseDate'); Notes=(Get-DWText ([string](Get-DWProperty $f 'Description') -replace '<br\s*/?>',' ' -replace '<[^>]+>','') 1500) })
   }
  }
- return ,@($out.ToArray() | Sort-Object Version -Descending)
+ # Plain pipeline output; callers wrap with @() (a leading comma would nest the array one level deeper).
+ return @($out.ToArray() | Sort-Object Version -Descending)
 }
 function Update-DeviceWatchAsusBios {
  [CmdletBinding()]
