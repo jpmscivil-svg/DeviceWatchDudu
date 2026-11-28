@@ -4,6 +4,9 @@ param([switch]$Demo, [switch]$SmokeTest)
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2.0
+# Shown in the header and window title so users can tell which build they are running.
+$script:DWVersion = '0.3.0'
+$script:DWBuild = '2026-11-28 review build (catalog driver check, BIOS routing, cancel fix)'
 trap {
     if ($SmokeTest) { throw $_ }
     try {
@@ -26,13 +29,15 @@ $controlNames = @(
     'PageHeading','PageSubtitle','CancelScan','ScanAll','OfferSummary','ReviewSummary','TotalSummary',
     'SearchBox','OnlineCheck','AddPortable','ResultCount','DeviceList','WelcomePanel','DetailKind',
     'DetailName','DetailDescription','DetailInstalled','DetailAvailable','DetailMatch','DetailCost',
-    'DetailSource','DetailNotes','OpenSource','IgnoreItem','CoverageNote','StatusText','ScanProgress','ShowNotices'
+    'DetailSource','DetailNotes','OpenSource','IgnoreItem','CoverageNote','StatusText','ScanProgress','ShowNotices','AppVersion'
 )
 $controls = @{}
 foreach ($name in $controlNames) {
     $controls[$name] = $window.FindName($name)
     if ($null -eq $controls[$name]) { throw 'The DeviceWatch interface is incomplete.' }
 }
+$controls.AppVersion.Text = 'Version ' + $script:DWVersion + '  /  ' + $script:DWBuild
+$window.Title = 'DeviceWatch ' + $script:DWVersion
 $ignored = @{}
 if (-not $Demo -and -not $SmokeTest) {
     foreach ($id in @((Read-DeviceWatchPreferences).IgnoredIds)) { $ignored[[string]$id] = $true }
@@ -318,6 +323,7 @@ $window.Add_Closing({
 Update-DWView
 if ($Demo -or $SmokeTest) { Set-DWResult (Get-DeviceWatchDemoResult) }
 if ($SmokeTest) {
+    if ($window.Title -ne ('DeviceWatch ' + $script:DWVersion) -or $controls.AppVersion.Text -notlike ('Version ' + $script:DWVersion + '*')) { throw 'UI smoke test: version label missing.' }
     if ($controls.DeviceList.Items.Count -ne 6) { throw 'UI smoke test: initial list failed.' }
     $script:dw.Category = 'firmware'; Update-DWView
     if ($controls.DeviceList.Items.Count -ne 2) { throw 'UI smoke test: firmware filter failed.' }

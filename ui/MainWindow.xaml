@@ -79,7 +79,7 @@
           <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE9D9;" Foreground="White" FontSize="17" VerticalAlignment="Center" HorizontalAlignment="Center"/>
         </Border>
         <TextBlock Grid.Column="1" Text="DeviceWatch" FontSize="18" FontWeight="SemiBold" Margin="11,0,0,0" VerticalAlignment="Center"/>
-        <TextBlock Grid.Column="2" Text="Drivers  /  Firmware  /  Hardware utilities" Foreground="#69796E" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+        <TextBlock x:Name="AppVersion" Grid.Column="2" Text="" Foreground="#69796E" HorizontalAlignment="Right" VerticalAlignment="Center" ToolTip="DeviceWatch version and build"/>
       </Grid>
     </Border>
     <Grid Grid.Row="1">
