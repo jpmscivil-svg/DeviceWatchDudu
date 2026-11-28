@@ -5,8 +5,8 @@ param([switch]$Demo, [switch]$SmokeTest)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2.0
 # Shown in the header and window title so users can tell which build they are running.
-$script:DWVersion = '0.4.0'
-$script:DWBuild = '2026-11-28 (categories, PC specs, Samsung SSD + ASUS BIOS online checks)'
+$script:DWVersion = '0.4.1'
+$script:DWBuild = '2026-11-28 (GPT G04-G09 fixes: catalog applicability and paging, ASUS beta filter, safer firmware claims)'
 trap {
     if ($SmokeTest) { throw $_ }
     try {
