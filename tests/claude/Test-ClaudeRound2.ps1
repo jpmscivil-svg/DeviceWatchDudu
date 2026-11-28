@@ -56,66 +56,87 @@ $gZ = 'UEFI\RES_{0C1A0000-0000-4000-8000-0000000000F9}'
 
 # ============================== matching ==============================
 Invoke-ClaudeCase 'C-M01' 'Regression' 'Unrelated UEFI offer leaves a driver row as NoOffer' {
-    $out = Invoke-CMerge @((New-CRow 'NIC' 'driver' @('PCI\VEN_AAAA&DEV_0001'))) @((New-COffer 'FW other' 'Firmware' @($gZ)))
+    $out = @(Invoke-CMerge @((New-CRow 'NIC' 'driver' @('PCI\VEN_AAAA&DEV_0001'))) @((New-COffer 'FW other' 'Firmware' @($gZ))))
     $d = Find-CRow $out 'NIC'; @{ Pass = ($d.Status -eq 'NoOffer'); Detail = 'status=' + $d.Status }
 }
 Invoke-ClaudeCase 'C-M02' 'Regression' 'Genuine UEFI match with global ErrorActionPreference=Stop (worker setting)' {
     $saved = $global:ErrorActionPreference
-    try { $global:ErrorActionPreference = 'Stop'; $out = Invoke-CMerge @((New-CRow 'SysFW' 'firmware' @($gA + '&REV_1', $gA))) @((New-COffer 'FW 2' 'System' @($gA))) }
+    try { $global:ErrorActionPreference = 'Stop'; $out = @(Invoke-CMerge @((New-CRow 'SysFW' 'firmware' @($gA + '&REV_1', $gA))) @((New-COffer 'FW 2' 'System' @($gA)))) }
     finally { $global:ErrorActionPreference = $saved }
     @{ Pass = ($out.Count -eq 1 -and $out[0].Status -eq 'Available' -and $out[0].WindowsUpdateTitle -ceq 'FW 2'); Detail = 'rows=' + $out.Count + ' status=' + $out[0].Status + ' title=[' + $out[0].WindowsUpdateTitle + ']' }
 }
 Invoke-ClaudeCase 'C-M03' 'Regression' 'Driver match after a UEFI offer keeps its own title' {
     $saved = $global:ErrorActionPreference
-    try { $global:ErrorActionPreference = 'Continue'; $out = Invoke-CMerge @((New-CRow 'GPU' 'driver' @('PCI\VEN_BBBB&DEV_0002'))) @((New-COffer 'FW other' 'Firmware' @($gZ)), (New-COffer 'GPU drv' 'Display' @('pci\ven_bbbb&dev_0002'))) 2>$null }
+    try { $global:ErrorActionPreference = 'Continue'; $out = @(Invoke-CMerge @((New-CRow 'GPU' 'driver' @('PCI\VEN_BBBB&DEV_0002'))) @((New-COffer 'FW other' 'Firmware' @($gZ)), (New-COffer 'GPU drv' 'Display' @('pci\ven_bbbb&dev_0002')))) 2>$null }
     finally { $global:ErrorActionPreference = $saved }
     $d = Find-CRow $out 'GPU'; @{ Pass = ($d.Status -eq 'Available' -and $d.WindowsUpdateTitle -ceq 'GPU drv'); Detail = 'status=' + $d.Status + ' title=[' + $d.WindowsUpdateTitle + ']' }
 }
 Invoke-ClaudeCase 'C-M04' 'Regression' 'Driver offer never matches a firmware row with the same ID; offer kept separately' {
-    $out = Invoke-CMerge @((New-CRow 'CtlFW' 'firmware' @('PCI\VEN_CCCC&DEV_0003'))) @((New-COffer 'Drv same id' 'System' @('PCI\VEN_CCCC&DEV_0003')))
+    $out = @(Invoke-CMerge @((New-CRow 'CtlFW' 'firmware' @('PCI\VEN_CCCC&DEV_0003'))) @((New-COffer 'Drv same id' 'System' @('PCI\VEN_CCCC&DEV_0003'))))
     $f = Find-CRow $out 'CtlFW'; @{ Pass = ($f.Status -ne 'Available' -and $out.Count -eq 2); Detail = 'fw=' + $f.Status + ' rows=' + $out.Count }
 }
 Invoke-ClaudeCase 'C-M05' 'Regression' 'Case and surrounding whitespace normalised on both sides' {
-    $out = Invoke-CMerge @((New-CRow 'Dock' 'driver' @(' USB\VID_1111&PID_0001 '))) @((New-COffer 'Dock drv' 'USB' @("`tusb\vid_1111&pid_0001  ")))
+    $out = @(Invoke-CMerge @((New-CRow 'Dock' 'driver' @(' USB\VID_1111&PID_0001 '))) @((New-COffer 'Dock drv' 'USB' @("`tusb\vid_1111&pid_0001  "))))
     @{ Pass = ($out.Count -eq 1 -and $out[0].Status -eq 'Available'); Detail = 'rows=' + $out.Count + ' status=' + $out[0].Status }
 }
 Invoke-ClaudeCase 'C-M06' 'Regression' 'Empty / whitespace / null identifiers never match each other' {
-    $out = Invoke-CMerge @((New-CRow 'Blank' 'driver' @('', ' '))) @((New-COffer 'Blank offer' 'System' @('', ' ', $null)))
+    $out = @(Invoke-CMerge @((New-CRow 'Blank' 'driver' @('', ' '))) @((New-COffer 'Blank offer' 'System' @('', ' ', $null))))
     $b = Find-CRow $out 'Blank'; @{ Pass = ($b.Status -eq 'NoOffer' -and $out.Count -eq 2); Detail = 'status=' + $b.Status + ' rows=' + $out.Count }
 }
 Invoke-ClaudeCase 'C-M07' 'Regression' 'Prefix/suffix/other-bus look-alikes do not match' {
     $offers = @((New-COffer 'Longer' 'System' @('PCI\VEN_1234&DEV_5678&SUBSYS_000100001')), (New-COffer 'Shorter' 'System' @('PCI\VEN_1234&DEV_567')), (New-COffer 'Bus' 'System' @('ACPI\VEN_1234&DEV_5678&SUBSYS_00010000')))
-    $out = Invoke-CMerge @((New-CRow 'Bridge' 'driver' @('PCI\VEN_1234&DEV_5678&SUBSYS_00010000'))) $offers
+    $out = @(Invoke-CMerge @((New-CRow 'Bridge' 'driver' @('PCI\VEN_1234&DEV_5678&SUBSYS_00010000'))) $offers)
     $r = Find-CRow $out 'Bridge'; @{ Pass = ($r.Status -eq 'NoOffer' -and $out.Count -eq 4); Detail = 'status=' + $r.Status + ' rows=' + $out.Count }
 }
 Invoke-ClaudeCase 'C-M08' 'Regression' 'Repeated IDs inside one offer and two offers for one row: titles once each, offer order' {
     $o1 = New-COffer 'Audio 1' 'MEDIA' @('HDAUDIO\FUNC_01&VEN_2222&DEV_0001', 'hdaudio\func_01&ven_2222&dev_0001', 'HDAUDIO\FUNC_01&VEN_2222')
     $o2 = New-COffer 'Audio 2' 'MEDIA' @('HDAUDIO\FUNC_01&VEN_2222')
-    $out = Invoke-CMerge @((New-CRow 'Audio' 'driver' @('HDAUDIO\FUNC_01&VEN_2222&DEV_0001', 'HDAUDIO\FUNC_01&VEN_2222'))) @($o1, $o2)
+    $out = @(Invoke-CMerge @((New-CRow 'Audio' 'driver' @('HDAUDIO\FUNC_01&VEN_2222&DEV_0001', 'HDAUDIO\FUNC_01&VEN_2222'))) @($o1, $o2))
     @{ Pass = ($out.Count -eq 1 -and $out[0].WindowsUpdateTitle -ceq ('Audio 1' + [Environment]::NewLine + 'Audio 2')); Detail = 'rows=' + $out.Count }
 }
 Invoke-ClaudeCase 'C-M09' 'Regression' 'Row order preserved; unmatched offers appended in offer order' {
     $rows = @((New-CRow 'R-c' 'driver' @('X\3')), (New-CRow 'R-a' 'driver' @('X\1')), (New-CRow 'R-b' 'driver' @('X\2')))
-    $out = Invoke-CMerge $rows @((New-COffer 'U-2' 'System' @('Y\2')), (New-COffer 'M-1' 'System' @('X\1')), (New-COffer 'U-1' 'System' @('Y\1')))
+    $out = @(Invoke-CMerge $rows @((New-COffer 'U-2' 'System' @('Y\2')), (New-COffer 'M-1' 'System' @('X\1')), (New-COffer 'U-1' 'System' @('Y\1'))))
     $names = @($out | ForEach-Object { $_.Name }) -join ','
     @{ Pass = ($names -ceq 'R-c,R-a,R-b,U-2,U-1'); Detail = $names }
 }
 Invoke-ClaudeCase 'C-M10' 'Regression' 'Partial scan: no NoOffer claims, reported offers kept' {
-    $out = Invoke-CMerge @((New-CRow 'P1' 'driver' @('X\1')), (New-CRow 'P2' 'driver' @('X\2'))) @((New-COffer 'O1' 'System' @('X\1'))) $false $true
+    $out = @(Invoke-CMerge @((New-CRow 'P1' 'driver' @('X\1')), (New-CRow 'P2' 'driver' @('X\2'))) @((New-COffer 'O1' 'System' @('X\1'))) $false $true)
     @{ Pass = ((Find-CRow $out 'P1').Status -eq 'Available' -and (Find-CRow $out 'P2').Status -eq 'Review'); Detail = (Find-CRow $out 'P1').Status + '/' + (Find-CRow $out 'P2').Status }
 }
 Invoke-ClaudeCase 'C-M11' 'Regression' 'Non-optional unmatched offer opens main Windows Update page (F10)' {
-    $out = Invoke-CMerge @() @((New-COffer 'Auto offer' 'System' @('Z\1') $false))
+    $out = @(Invoke-CMerge @() @((New-COffer 'Auto offer' 'System' @('Z\1') $false)))
     @{ Pass = ($out[0].ActionTarget -ceq 'ms-settings:windowsupdate'); Detail = 'target=' + $out[0].ActionTarget }
 }
 Invoke-ClaudeCase 'C-M12' 'Design' 'Generic shared compatible ID must not mark every sharing device "available" in the list' {
-    $out = Invoke-CMerge @((New-CRow 'Mouse' 'driver' @('HID\VID_3333&PID_0001') @('HID_DEVICE_SYSTEM_MOUSE')), (New-CRow 'Pen' 'driver' @('HID\VID_4444&PID_0002') @('HID_DEVICE_SYSTEM_MOUSE'))) @((New-COffer 'Generic pointer' 'HIDClass' @('HID_DEVICE_SYSTEM_MOUSE')))
+    $out = @(Invoke-CMerge @((New-CRow 'Mouse' 'driver' @('HID\VID_3333&PID_0001') @('HID_DEVICE_SYSTEM_MOUSE')), (New-CRow 'Pen' 'driver' @('HID\VID_4444&PID_0002') @('HID_DEVICE_SYSTEM_MOUSE'))) @((New-COffer 'Generic pointer' 'HIDClass' @('HID_DEVICE_SYSTEM_MOUSE'))))
     $n = @($out | Where-Object { $_.Status -eq 'Available' -and $_.Name -in @('Mouse', 'Pen') }).Count
     @{ Pass = ($n -le 1); Detail = 'rows Available=' + $n + ' (caveat text only in details pane)' }
 }
 Invoke-ClaudeCase 'C-M13' 'Design' 'UEFI resource offer on RES GUID (compatible-ID shape) is not labelled "not unique device identification"' {
-    $out = Invoke-CMerge @((New-CRow 'Device Firmware' 'firmware' @($gA + '&REV_5') @($gA))) @((New-COffer 'Capsule' 'Firmware' @($gA)))
+    $out = @(Invoke-CMerge @((New-CRow 'Device Firmware' 'firmware' @($gA + '&REV_5') @($gA))) @((New-COffer 'Capsule' 'Firmware' @($gA))))
     $f = $out[0]; @{ Pass = ($f.Status -eq 'Available' -and $f.MatchDetails -notmatch 'not unique'); Detail = 'status=' + $f.Status + ' caveat=' + [bool]($f.MatchDetails -match 'not unique') }
+}
+
+Invoke-ClaudeCase 'C-D01' 'Diagnostic' 'C-M02 variant: same data, global EAP=Continue' {
+    $saved = $global:ErrorActionPreference
+    try { $global:ErrorActionPreference = 'Continue'; $out = @(Invoke-CMerge @((New-CRow 'SysFW' 'firmware' @($gA + '&REV_1', $gA))) @((New-COffer 'FW 2' 'System' @($gA)))) }
+    finally { $global:ErrorActionPreference = $saved }
+    @{ Pass = ($out.Count -eq 1 -and $out[0].Status -eq 'Available'); Detail = 'rows=' + $out.Count + ' status=' + $out[0].Status }
+}
+Invoke-ClaudeCase 'C-D02' 'Diagnostic' 'C-M02 variant: single RES id on row, global EAP=Stop' {
+    $saved = $global:ErrorActionPreference
+    try { $global:ErrorActionPreference = 'Stop'; $out = @(Invoke-CMerge @((New-CRow 'SysFW' 'firmware' @($gA))) @((New-COffer 'FW 2' 'System' @($gA)))) }
+    finally { $global:ErrorActionPreference = $saved }
+    @{ Pass = ($out.Count -eq 1 -and $out[0].Status -eq 'Available'); Detail = 'rows=' + $out.Count + ' status=' + $out[0].Status }
+}
+Invoke-ClaudeCase 'C-D03' 'Diagnostic' 'C-M02 variant: REV id first then RES id, offer class Firmware, EAP=Continue' {
+    $out = @(Invoke-CMerge @((New-CRow 'SysFW' 'firmware' @($gA + '&REV_1', $gA))) @((New-COffer 'FW 2' 'Firmware' @($gA))))
+    @{ Pass = ($out.Count -eq 1 -and $out[0].Status -eq 'Available'); Detail = 'rows=' + $out.Count + ' status=' + $out[0].Status }
+}
+Invoke-ClaudeCase 'C-D04' 'Diagnostic' 'Two-ID driver row, second ID matches, EAP=Continue' {
+    $out = @(Invoke-CMerge @((New-CRow 'Two' 'driver' @('PCI\VEN_7&DEV_1&SUBSYS_1', 'PCI\VEN_7&DEV_1'))) @((New-COffer 'Two drv' 'System' @('PCI\VEN_7&DEV_1'))))
+    @{ Pass = ($out.Count -eq 1 -and $out[0].Status -eq 'Available'); Detail = 'rows=' + $out.Count + ' status=' + $out[0].Status }
 }
 
 # ============================== identity ==============================
