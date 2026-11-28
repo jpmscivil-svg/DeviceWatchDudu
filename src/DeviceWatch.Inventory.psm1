@@ -278,30 +278,41 @@ function Merge-DeviceWatchUpdates {
     $complete=[bool](Get-DWValue $ScanResult 'Success' $false);$partial=[bool](Get-DWValue $ScanResult 'Partial' $false)
     $offers=@()
     if ($complete -or $partial) { $offers=@(Get-DWValue $ScanResult 'Updates' @()) }
+    # Classify once; StartsWith avoids the automatic $Matches variable entirely.
+    $classifiedOffers = @(foreach ($offer in $offers) {
+        $ids = @(Get-DWValue $offer 'HardwareIds' @())
+        $isFirmware = ([string](Get-DWValue $offer 'DriverClass' '') -ieq 'Firmware')
+        if (-not $isFirmware) {
+            foreach ($id in $ids) {
+                if (([string]$id).Trim().StartsWith('UEFI\',[StringComparison]::OrdinalIgnoreCase)) { $isFirmware=$true; break }
+            }
+        }
+        [pscustomobject]@{ Offer=$offer; Ids=$ids; IsFirmware=$isFirmware }
+    })
     $checkedAt=Get-DWValue $ScanResult 'CheckedAt'
     foreach ($item in $Items) {
         $values=@{}
         foreach ($field in @('Id','Name','Kind','InstalledVersion','AvailableVersion','Status','StatusLabel','Provider','Description','MatchDetails','Cost','SourceName','SourceUrl','ActionLabel','ActionTarget','ReleaseNotes','Method','CheckedAt','WindowsUpdateTitle','PrivateHardwareIds')) {
             $value=Get-DWValue $item $field;if ($null -ne $value) { $values[$field]=$value }
         }
-        $copy=New-DWItem $values;$matches=New-Object 'System.Collections.Generic.List[object]'
+        $copy=New-DWItem $values;$matchedOffers=New-Object 'System.Collections.Generic.List[object]'
         for ($offerIndex=0;$offerIndex -lt $offers.Count;$offerIndex++) {
-            $offer=$offers[$offerIndex];$offerClass=[string](Get-DWValue $offer 'DriverClass' '');$offerIds=@(Get-DWValue $offer 'HardwareIds' @())
-            $offerIsFirmware=($offerClass -ieq 'Firmware' -or @($offerIds | Where-Object { [string]$_ -match '^UEFI\\' }).Count -gt 0)
+            $entry=$classifiedOffers[$offerIndex];$offer=$entry.Offer;$offerIds=$entry.Ids
+            $offerIsFirmware=$entry.IsFirmware
             if (($copy.Kind -eq 'firmware') -ne $offerIsFirmware) { continue }
             foreach ($hardwareId in $offerIds) {
                 if (Test-DeviceWatchHardwareMatch -HardwareIds @($copy.PrivateHardwareIds) -CandidateHardwareId ([string]$hardwareId)) {
-                    $matches.Add($offer);[void]$matchedUpdateIds.Add($offerIndex);break
+                    $matchedOffers.Add($offer);[void]$matchedUpdateIds.Add($offerIndex);break
                 }
             }
         }
-        if ($matches.Count -gt 0) {
+        if ($matchedOffers.Count -gt 0) {
             $copy.Status='Available';$copy.StatusLabel='Windows offer available';$copy.AvailableVersion='Not supplied by Windows'
-            $copy.WindowsUpdateTitle=(@($matches | ForEach-Object { [string](Get-DWValue $_ 'Title' '') }) -join [Environment]::NewLine)
+            $copy.WindowsUpdateTitle=(@($matchedOffers | ForEach-Object { [string](Get-DWValue $_ 'Title' '') }) -join [Environment]::NewLine)
             $copy.MatchDetails='Windows Update offered a package matching an exact hardware or compatible ID. The offer may be an alternative or older driver; review it in Windows Settings.'
             if ($copy.Kind -eq 'firmware') { $copy.MatchDetails='Windows Update offered a matching firmware package. Its package version is not the currently installed firmware revision. Review manufacturer guidance before installing.' }
             $copy.SourceName='Windows Update';$copy.ActionLabel='Open Windows Update';$copy.ActionTarget='ms-settings:windowsupdate-optionalupdates'
-            $copy.ReleaseNotes=(@($matches | ForEach-Object { [string](Get-DWValue $_ 'ReleaseNotes' '') } | Where-Object { $_ }) -join [Environment]::NewLine)
+            $copy.ReleaseNotes=(@($matchedOffers | ForEach-Object { [string](Get-DWValue $_ 'ReleaseNotes' '') } | Where-Object { $_ }) -join [Environment]::NewLine)
             $copy.Method='Windows Update exact hardware / compatible ID match';$copy.CheckedAt=$checkedAt
         } elseif ($complete -and $copy.Kind -eq 'driver') {
             $copy.Status='NoOffer';$copy.StatusLabel='No Windows offer';$copy.AvailableVersion='Not verified';$copy.WindowsUpdateTitle=''
@@ -314,8 +325,8 @@ function Merge-DeviceWatchUpdates {
     }
     for ($offerIndex=0;$offerIndex -lt $offers.Count;$offerIndex++) {
         if ($matchedUpdateIds.Contains($offerIndex)) { continue }
-        $offer=$offers[$offerIndex];$ids=@(Get-DWValue $offer 'HardwareIds' @());$kind='driver'
-        if ([string](Get-DWValue $offer 'DriverClass' '') -ieq 'Firmware' -or @($ids | Where-Object { [string]$_ -match '^UEFI\\' }).Count -gt 0) { $kind='firmware' }
+        $entry=$classifiedOffers[$offerIndex];$offer=$entry.Offer;$ids=$entry.Ids;$kind='driver'
+        if ($entry.IsFirmware) { $kind='firmware' }
         $provider=[string](Get-DWValue $offer 'Provider' '')
         if ([string]::IsNullOrWhiteSpace($provider)) { $provider=[string](Get-DWValue $offer 'Manufacturer' 'Windows Update') }
         if ([string]::IsNullOrWhiteSpace($provider)) { $provider='Windows Update' }
