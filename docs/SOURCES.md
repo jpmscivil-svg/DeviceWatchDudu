@@ -10,13 +10,13 @@ Windows management queries select specific properties; they do not export whole 
 - [Win32_BIOS](https://learn.microsoft.com/en-us/windows/win32/cimwin32prov/win32-bios): installed SMBIOS BIOS version and release date.
 - [Win32_DiskDrive](https://learn.microsoft.com/en-us/windows/win32/cimwin32prov/win32-diskdrive): disk model and reported firmware revision. Some controllers do not expose useful values.
 
-Installed metadata does not establish the newest compatible release. Generic BIOS platform vendors do not establish a PC or motherboard support site. Unknown manufacturers remain unresolved.
+Installed metadata does not establish the newest compatible release. Generic BIOS platform vendors do not establish a PC or motherboard support site. When the computer model is a known placeholder, the baseboard manufacturer and product are used for support routing only; this does not prove update compatibility. BIOS/UEFI summary and firmware resource rows remain separate when Windows does not expose a trustworthy association. Disk firmware rows do not infer applicability from model names. Unknown manufacturers remain unresolved.
 
 ## Windows Update
 
 Windows Update Agent searches `IsInstalled=0 and IsHidden=0 and Type='Driver'` against the configured default update service. DeviceWatch does not register another service or change update policy. Windows determines applicability.
 
-Local association uses exact case-insensitive hardware identifiers. Similar names, partial identifiers and a shared manufacturer are insufficient. Unmatched offers remain separate, rather than being assigned to a guessed device.
+Local association uses exact case-insensitive hardware identifiers, with compatible-ID-only matches explicitly marked as non-unique associations. Similar names, partial identifiers and a shared manufacturer are insufficient. Unmatched offers remain separate, rather than being assigned to a guessed device.
 
 The original offer title is retained. Driver metadata supplies matching information and a version date, but not a guaranteed separate version number. Missing versions must remain unavailable rather than inferred from unrelated numbers.
 
