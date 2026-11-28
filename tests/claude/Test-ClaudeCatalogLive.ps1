@@ -40,22 +40,22 @@ try {
 $asusRel = & $prov { Get-DWAsusBiosReleases (Invoke-DWCatalogGet ('https://www.asus.com/support/api/product.asmx/GetPDBIOS?website=global&model=' + [Uri]::EscapeDataString('ProArt Z790-CREATOR WIFI')) 30) }
 Write-Output ('LIVE ASUS releases parsed: ' + @($asusRel).Count + '; newest=' + @($asusRel)[0].Version + ' (' + @($asusRel)[0].Date + ')')
 if (@($asusRel).Count -lt 1) { Write-Output 'LIVE FAIL: ASUS BIOS list not parsed'; $fail++ }
-# Probe (informational): how firmware capsules are indexed.
-try {
-    foreach ($q in @('Intel Corporation - Firmware', 'Firmware UEFI')) {
-        $s = & $prov { param($k) Get-DWCatalogSearch $k 30 1 $null } $q
-        Write-Output ('PROBE FW search "' + $q + '" total=' + $s.Total + ' rows=' + @($s.Rows).Count + ' first=' + (@($s.Rows) | Select-Object -First 3 | ForEach-Object { $_.Title + ' [' + $_.Classification + '|' + $_.Products + ']' }) -join ' ; ')
-    }
-    $html = & $prov { Invoke-DWCatalogGet ('https://www.catalog.update.microsoft.com/Search.aspx?q=' + [Uri]::EscapeDataString('Intel Corporation - Firmware')) 30 }
-    $gid = [regex]::Match($html, '<tr id="([0-9a-f-]{36})_R\d+"').Groups[1].Value
-    $dh = & $prov { param($g) Invoke-DWCatalogGet ('https://www.catalog.update.microsoft.com/ScopedViewInline.aspx?updateid=' + $g) 30 } $gid
-    $d = & $prov { param($x) Get-DWCatalogDetail $x } $dh
-    $uefi = @($d.HardwareIds | Where-Object { $_ -like 'uefi*' })
-    Write-Output ('PROBE FW detail ids=' + ($uefi -join ',') + ' class=' + [regex]::Match($dh, '(?s)id="classificationDiv"[^>]*>(.*?)</div>').Groups[1].Value.Trim() + ' provider=' + (([regex]::Match($dh, '(?s)id="driverProviderDiv"[^>]*>(.*?)</div>').Groups[1].Value) -replace '<[^>]+>', ' ' -replace '\s+', ' ') + ' model=' + ($d.Models -join '|'))
-    $guid = [regex]::Match(($uefi -join ' '), '\{?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\}?').Groups[1].Value
-    foreach ($q in @($guid, ('{' + $guid + '}'), ('UEFI\RES_{' + $guid + '}'), ('RES_{' + $guid + '}'))) {
-        $s = & $prov { param($k) Get-DWCatalogSearch $k 30 1 $null } $q
-        Write-Output ('PROBE FW by "' + $q + '" total=' + $s.Total + ' rows=' + @($s.Rows).Count)
-    }
-} catch { Write-Output ('PROBE FW error ' + $_.Exception.Message) }
+# Probe (informational): NVIDIA official driver service; catalog firmware queries.
+function Get-ProbeText { param($u) try { $r = Invoke-WebRequest -UseBasicParsing -TimeoutSec 40 -Uri $u -Headers @{ 'User-Agent' = 'DeviceWatch' }; return $r.Content } catch { return 'ERR ' + $_.Exception.Message } }
+$t3 = Get-ProbeText 'https://www.nvidia.com/Download/API/lookupValueSearch.aspx?TypeID=3'
+Write-Output ('PROBE NV type3 len=' + $t3.Length + ' p2200=' + (([regex]::Matches($t3, '(?s)<LookupValue[^>]*>(?:(?!</LookupValue>).)*P2200(?:(?!</LookupValue>).)*</LookupValue>') | ForEach-Object { $_.Value -replace '\s+', ' ' }) -join ' || ') + ' rtx4070=' + (([regex]::Matches($t3, '(?s)<LookupValue[^>]*>(?:(?!</LookupValue>).)*RTX 4070<(?:(?!</LookupValue>).)*</LookupValue>') | ForEach-Object { $_.Value -replace '\s+', ' ' }) -join ' || '))
+Write-Output ('PROBE NV type3 head=' + ($t3.Substring(0, [Math]::Min(400, $t3.Length)) -replace '\s+', ' '))
+$t4 = Get-ProbeText 'https://www.nvidia.com/Download/API/lookupValueSearch.aspx?TypeID=4'
+Write-Output ('PROBE NV type4 (os) win11=' + (([regex]::Matches($t4, '(?s)<LookupValue[^>]*>(?:(?!</LookupValue>).)*Windows 1[01](?:(?!</LookupValue>).)*</LookupValue>') | ForEach-Object { $_.Value -replace '\s+', ' ' }) -join ' || '))
+$pf = [regex]::Match($t3, '(?s)<LookupValue[^>]*ParentID="(\d+)"[^>]*>\s*<Name>Quadro P2200</Name>\s*<Value>(\d+)</Value>')
+Write-Output ('PROBE NV p2200 psid=' + $pf.Groups[1].Value + ' pfid=' + $pf.Groups[2].Value)
+foreach ($os in @('57', '135')) {
+    $j = Get-ProbeText ('https://gfwsl.geforce.com/services_toolkit/services/com/nvidia/services/AjaxDriverService.php?func=DriverManualLookup&psid=' + $pf.Groups[1].Value + '&pfid=' + $pf.Groups[2].Value + '&osID=' + $os + '&languageCode=1033&beta=0&isWHQL=1&dltype=-1&dch=1&upCRD=0&qnf=0&sort1=0&numberOfResults=2')
+    Write-Output ('PROBE NV lookup os=' + $os + ' len=' + $j.Length + ' body=' + ($j.Substring(0, [Math]::Min(1500, $j.Length)) -replace '\s+', ' '))
+}
+$pf2 = Get-ProbeText ('https://www.nvidia.com/Download/processFind.aspx?psid=' + $pf.Groups[1].Value + '&pfid=' + $pf.Groups[2].Value + '&osid=135&lid=1&whql=1&lang=en-us&ctk=0&dtcid=1')
+Write-Output ('PROBE NV processFind len=' + $pf2.Length + ' rows=' + (([regex]::Matches($pf2, 'driverResults/\d+|details/\d+|\b5\d\d\.\d\d\b') | Select-Object -First 8 | ForEach-Object { $_.Value }) -join ','))
+$q = Find-DeviceWatchCatalogDriver -HardwareIds @('PCI\VEN_10DE&DEV_1C31&SUBSYS_131B10DE', 'PCI\VEN_10DE&DEV_1C31') -InstalledVersion '32.0.15.8299'
+Write-Output ('PROBE P2200 catalog status=' + $q.Status + ' version=' + (Get-Member -InputObject $q -Name Version -ErrorAction SilentlyContinue | ForEach-Object { $q.Version }) + ' complete=' + $q.Complete + ' total=' + $q.Total + ' checked=' + $q.Checked)
+foreach ($qq in @('firmware', 'System Firmware', 'Intel firmware', 'Intel Management Engine Firmware')) { $s = & $prov { param($k) Get-DWCatalogSearch $k 30 1 $null } $qq; Write-Output ('PROBE FW "' + $qq + '" total=' + $s.Total + ' kept=' + @($s.Rows).Count + ' sample=' + ((@($s.Rows) | Select-Object -First 2 | ForEach-Object { $_.Title + ' [' + $_.Classification + ']' }) -join ' ; ')) }
 if ($fail) { exit 1 } else { Write-Output 'LIVE PASS' }
