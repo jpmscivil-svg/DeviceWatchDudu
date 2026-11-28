@@ -264,30 +264,33 @@ function Search-DeviceWatchUpdates {
             for ($i=0;$i -lt $result.Updates.Count;$i++) {
                 if (Test-DWCancelled $ProgressState) { $cancelled=$true;throw 'DeviceWatchCancelled' }
                 $update=$result.Updates.Item($i)
-                $hardwareIds=New-Object 'System.Collections.Generic.List[string]'
-                $primaryId=[string](Get-DWValue $update 'DriverHardwareID' '')
-                if ($primaryId) { $hardwareIds.Add($primaryId) }
-                # PowerShell enumerates COM collections returned through a function.
-                # Normalize zero/one/many entries before reading individual metadata.
-                $entries=@(Get-DWValue $update 'WindowsDriverUpdateEntries')
-                foreach ($entry in $entries) {
-                    $entryId=[string](Get-DWValue $entry 'DriverHardwareID' '')
-                    if ($entryId) { $hardwareIds.Add($entryId) }
+                try {
+                    $hardwareIds=New-Object 'System.Collections.Generic.List[string]'
+                    $primaryId=[string](Get-DWValue $update 'DriverHardwareID' '')
+                    if ($primaryId) { $hardwareIds.Add($primaryId) }
+                    # PowerShell enumerates COM collections returned through a function.
+                    # Normalize zero/one/many entries before reading individual metadata.
+                    $entries=@(Get-DWValue $update 'WindowsDriverUpdateEntries')
+                    foreach ($entry in $entries) {
+                        $entryId=[string](Get-DWValue $entry 'DriverHardwareID' '')
+                        if ($entryId) { $hardwareIds.Add($entryId) }
+                    }
+                    $identity=Get-DWValue $update 'Identity'
+                    $updates.Add([pscustomobject]@{
+                        Id=[string](Get-DWValue $identity 'UpdateID' '')
+                        Title=[string](Get-DWValue $update 'Title' 'Windows driver offer')
+                        DriverClass=[string](Get-DWValue $update 'DriverClass' '')
+                        HardwareIds=@($hardwareIds.ToArray() | Sort-Object -Unique)
+                        Provider=[string](Get-DWValue $update 'DriverProvider' '')
+                        Manufacturer=[string](Get-DWValue $update 'DriverManufacturer' '')
+                        Model=[string](Get-DWValue $update 'DriverModel' '')
+                        DriverDate=(ConvertTo-DWDate (Get-DWValue $update 'DriverVerDate'))
+                        BrowseOnly=[bool](Get-DWValue $update 'BrowseOnly' $false)
+                        ReleaseNotes=[string](Get-DWValue $update 'Description' '')
+                    })
+                } finally {
+                    if ($null -ne $update -and [Runtime.InteropServices.Marshal]::IsComObject($update)) { try { [void][Runtime.InteropServices.Marshal]::ReleaseComObject($update) } catch {} }
                 }
-                $identity=Get-DWValue $update 'Identity'
-                $updates.Add([pscustomobject]@{
-                    Id=[string](Get-DWValue $identity 'UpdateID' '')
-                    Title=[string](Get-DWValue $update 'Title' 'Windows driver offer')
-                    DriverClass=[string](Get-DWValue $update 'DriverClass' '')
-                    HardwareIds=@($hardwareIds.ToArray() | Sort-Object -Unique)
-                    Provider=[string](Get-DWValue $update 'DriverProvider' '')
-                    Manufacturer=[string](Get-DWValue $update 'DriverManufacturer' '')
-                    Model=[string](Get-DWValue $update 'DriverModel' '')
-                    DriverDate=(ConvertTo-DWDate (Get-DWValue $update 'DriverVerDate'))
-                    BrowseOnly=[bool](Get-DWValue $update 'BrowseOnly' $false)
-                    ReleaseNotes=[string](Get-DWValue $update 'Description' '')
-                })
-                [void][Runtime.InteropServices.Marshal]::ReleaseComObject($update)
             }
             if (Test-DWCancelled $ProgressState) { $cancelled=$true;throw 'DeviceWatchCancelled' }
             if ($result.Warnings.Count -gt 0) { $notices.Add('Windows Update reported scan warnings. Some offers may be missing.');$partial=$true;$success=$false }
