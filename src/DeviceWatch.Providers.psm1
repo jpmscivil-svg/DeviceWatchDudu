@@ -89,6 +89,9 @@ function Test-DeviceWatchActionTarget {
  if ($Target -cmatch '^https://www\.asus\.com/supportonly/(?:[A-Za-z0-9._-]|%20){2,80}/HelpDesk_BIOS/$') { return $true }
  if ($Target -cmatch '^https://www\.nvidia\.com/en-us/drivers/details/[0-9]{1,9}/$') { return $true }
  if ($Target -cmatch '^https://fwupd\.org/lvfs/devices/[A-Za-z0-9._-]{3,120}$') { return $true }
+ if ($Target -ceq 'https://www.rme-audio.de/downloads.html') { return $true }
+ # "Search the web for this device": a plain search for the maker, model and "driver".
+ if ($Target -cmatch '^https://www\.google\.com/search\?q=[A-Za-z0-9%+._-]{1,240}$') { return $true }
  $uri=$null
  if (-not [uri]::TryCreate($Target,[UriKind]::Absolute,[ref]$uri)) { return $false }
  if ($uri.Scheme -ne 'https' -or $uri.Port -ne 443 -or $uri.UserInfo -or $uri.Query -or $uri.Fragment) { return $false }
@@ -1062,4 +1065,81 @@ function Start-DeviceWatchUninstall {
  if ($arguments) { Start-Process -FilePath $exe -ArgumentList $arguments -ErrorAction Stop } else { Start-Process -FilePath $exe -ErrorAction Stop }
  return [pscustomobject]@{ Name=$entry[0].Name; Program=$exe }
 }
-Export-ModuleMember -Function Get-DeviceWatchUtilities,Get-DeviceWatchPortableUtility,Update-DeviceWatchUtilities,Add-DeviceWatchSupportLinks,Test-DeviceWatchActionTarget,Compare-DeviceWatchVersion,Find-DeviceWatchCatalogDriver,Update-DeviceWatchCatalogDrivers,Update-DeviceWatchSamsungFirmware,Update-DeviceWatchAsusBios,Update-DeviceWatchNvidiaDrivers,Set-DeviceWatchEvidence,Clear-DeviceWatchOnlineCache,Set-DeviceWatchOnlineRefresh,Test-DeviceWatchDownloadUrl,Save-DeviceWatchDownload,Start-DeviceWatchInstaller,Find-DeviceWatchUninstallEntry,Start-DeviceWatchUninstall
+# ---------------------------------------------------------------------------------------------
+# RME: rme-audio.de/downloads.html lists each Windows driver with version, date and supported
+# products. Windows reports RME's own numbering (package 1.0.37 installs as 1.0.37.0; 0.9845 as
+# 0.9.845.0). MADIface-series USB IDs come from RME's own driver INF.
+# ---------------------------------------------------------------------------------------------
+$script:RmeDownloadsUrl='https://www.rme-audio.de/downloads.html'
+$script:RmeMadifacePids=@('3FCA','3FCB','3FCC','3FDA','3FC1','3FC2','3FF0','3FC3','3FF1','3FF2')
+function Get-DWRmeDrivers {
+ param([string]$Html)
+ $out=New-Object 'System.Collections.Generic.List[object]'
+ foreach ($m in [regex]::Matches($Html,'(?s)<li[^>]*data-os="windows"[^>]*data-driver="driver"[^>]*>(.*?)</li>')) {
+  $b=$m.Groups[1].Value
+  $title=([regex]::Match($b,'(?s)sub-row-title">\s*<div>(.*?)</div>').Groups[1].Value -replace '<[^>]+>','' -replace '\s+',' ').Trim()
+  $date=[regex]::Match($b,'(?s)sub-row-title">.*?</div>\s*<div>\s*(\d{4}-\d{2}-\d{2})\s*</div>').Groups[1].Value
+  $file=[regex]::Match($b,'href="(https://(?:www\.)?rme-audio\.de/downloads/(driver_[a-z]+_win_(\d+))\.zip)"')
+  $ver=[regex]::Match($b,'version\s*<strong>\s*([0-9]+(?:\.[0-9]+){1,3})\s*</strong>').Groups[1].Value
+  $products=@(([regex]::Match($b,'(?s)<b>Supported products</b>\s*<br\s*/?>(.*?)</div>').Groups[1].Value -replace '<[^>]+>','' -replace '\s+',' ').Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+  if (-not $file.Success -or -not $ver -or -not $date) { continue }
+  # The version in the text must agree with the number in the file name (1.0.37 <-> 1037, 0.9845 <-> 09845).
+  if (($ver -replace '\.','') -ne $file.Groups[3].Value) { continue }
+  $family=if ($file.Groups[2].Value -like 'driver_madiface_*') { 'madiface' } else { $file.Groups[2].Value -replace '^driver_|_win_\d+$','' }
+  $out.Add([pscustomobject]@{ Title=$title; Date=$date; Version=$ver; Family=$family; Products=$products; FileUrl=$file.Groups[1].Value })
+ }
+ return @($out.ToArray())
+}
+function ConvertTo-DWRmeVersion {
+ param([string]$Text)
+ $t=([string]$Text).Trim()
+ if ($t -match '^0\.9\d{3}$') { $t='0.9.'+$t.Substring(3) }         # 0.9845 -> 0.9.845
+ if ($t -match '^\d+\.\d+$') { $v2=[version]$t; return [version]::new($v2.Major,$v2.Minor,0) }   # Fireface USB series: 1.283
+ if ($t -notmatch '^\d+\.\d+\.\d+(\.\d+)?$') { return $null }
+ $v=[version]$t; return [version]::new($v.Major,$v.Minor,$v.Build)
+}
+function Update-DeviceWatchRmeDrivers {
+ [CmdletBinding()]
+ param([AllowEmptyCollection()][object[]]$Items=@(),[hashtable]$ProgressState,[int]$TimeoutSec=30)
+ $notices=New-Object 'System.Collections.Generic.List[string]'
+ $rows=@($Items | Where-Object { [string](Get-DWProperty $_ 'Kind') -eq 'driver' -and ([string](Get-DWProperty $_ 'Provider') -match '(?i)^RME' -or @(@(Get-DWProperty $_ 'PrivateHardwareIds') | Where-Object { [string]$_ -match '^USB\\VID_2A39&' }).Count -gt 0) })
+ if ($rows.Count -eq 0 -or (Test-DWProviderStop $ProgressState)) { return [pscustomobject]@{ Items=@($Items); Notices=@() } }
+ if ($null -ne $ProgressState) { $ProgressState['Phase']='Checking RME driver releases...' }
+ try { $drivers=@(Get-DWRmeDrivers (Invoke-DWCatalogGet $script:RmeDownloadsUrl $TimeoutSec)) }
+ catch { foreach ($r in $rows) { Set-DWProperty $r 'Evidence' 'Unavailable' }; $notices.Add('The RME downloads page could not be read.'); return [pscustomobject]@{ Items=@($Items); Notices=@($notices.ToArray()) } }
+ if ($drivers.Count -eq 0) { foreach ($r in $rows) { Set-DWProperty $r 'Evidence' 'Unavailable' }; $notices.Add('The RME downloads page format was not recognised.'); return [pscustomobject]@{ Items=@($Items); Notices=@($notices.ToArray()) } }
+ foreach ($row in $rows) {
+  $ids=@(Get-DWProperty $row 'PrivateHardwareIds')
+  $usbPid=@($ids | ForEach-Object { [regex]::Match([string]$_,'^USB\\VID_2A39&PID_([0-9A-F]{4})').Groups[1].Value } | Where-Object { $_ } | Select-Object -First 1)
+  $name=(([string](Get-DWProperty $row 'Name')) -replace '(?i)^RME\s+','' -replace '(?i)\s+USB\s*[23](\.\d)?$','').Trim()
+  $family=$null; $why=''
+  if ($usbPid.Count -and $script:RmeMadifacePids -contains $usbPid[0].ToUpperInvariant()) { $family='madiface'; $why='USB ID in RME''s MADIface driver' }
+  else {
+   $hits=@($drivers | Where-Object { @($_.Products | Where-Object { $_ -ieq $name -or $_ -ieq ('Fireface '+$name) }).Count -gt 0 } | ForEach-Object { $_.Family } | Select-Object -Unique)
+   if ($hits.Count -eq 1) { $family=$hits[0]; $why='named in RME''s supported products' }
+  }
+  if (-not $family) { Set-DWProperty $row 'Evidence' 'Unavailable'; Set-DWProperty $row 'MatchDetails' ((([string](Get-DWProperty $row 'MatchDetails'))+' RME''s downloads page does not identify one Windows driver for this device.').Trim()); continue }
+  $latest=@($drivers | Where-Object { $_.Family -eq $family } | Sort-Object @{Expression={ ConvertTo-DWRmeVersion $_.Version }} -Descending)[0]
+  $latestV=ConvertTo-DWRmeVersion $latest.Version
+  $installedText=[string](Get-DWProperty $row 'InstalledVersion')
+  $installedV=if ($installedText -match '^(0|1)\.0\.0\.0$') { $null } else { ConvertTo-DWRmeVersion $installedText }
+  Set-DWProperty $row 'ManufacturerCheckedAt' ([DateTimeOffset]::Now.ToString('o'))
+  Set-DWProperty $row 'AvailableVersion' ($latest.Version+' ('+$latest.Date+')')
+  Set-DWProperty $row 'SourceName' ('RME downloads: '+$latest.Title); Set-DWProperty $row 'SourceUrl' $script:RmeDownloadsUrl
+  Set-DWProperty $row 'ActionTarget' $script:RmeDownloadsUrl; Set-DWProperty $row 'ActionLabel' 'Open RME downloads'
+  $hasOffer=[bool][string](Get-DWProperty $row 'WindowsUpdateTitle')
+  if ($null -eq $installedV -or $null -eq $latestV) {
+   if (-not $hasOffer) { Set-DWProperty $row 'Status' 'Review'; Set-DWProperty $row 'StatusLabel' ('RME latest: '+$latest.Version+' ('+$latest.Date+') - check your version'); Set-DWProperty $row 'Evidence' 'Unavailable' }
+   Set-DWProperty $row 'MatchDetails' ('RME''s newest Windows driver for this device ('+$why+') is '+$latest.Version+', released '+$latest.Date+'. Windows reports "'+$installedText+'" for this component, which is not RME''s driver version; open RME Settings (About) to compare.')
+  } elseif ($installedV -lt $latestV) {
+   if (-not $hasOffer) { Set-DWProperty $row 'Status' 'Available' }
+   Set-DWProperty $row 'StatusLabel' ('Newer RME driver: '+$latest.Version+' ('+$latest.Date+')'); Set-DWProperty $row 'Evidence' 'Confirmed'
+   Set-DWProperty $row 'MatchDetails' ('RME lists driver '+$latest.Version+' ('+$latest.Date+') for this device ('+$why+'); installed '+$installedV.ToString()+'. RME may also offer a firmware update with its Flash Update Tool on the same page.')
+  } else {
+   if (-not $hasOffer) { Set-DWProperty $row 'Status' 'Current'; Set-DWProperty $row 'StatusLabel' ('Latest RME driver installed ('+$installedV.ToString()+')'); Set-DWProperty $row 'Evidence' 'Current' }
+   Set-DWProperty $row 'MatchDetails' ('Installed '+$installedV.ToString()+' matches RME''s newest Windows driver for this device ('+$latest.Version+', '+$latest.Date+').')
+  }
+ }
+ return [pscustomobject]@{ Items=@($Items); Notices=@($notices.ToArray()) }
+}
+Export-ModuleMember -Function Get-DeviceWatchUtilities,Get-DeviceWatchPortableUtility,Update-DeviceWatchUtilities,Add-DeviceWatchSupportLinks,Test-DeviceWatchActionTarget,Compare-DeviceWatchVersion,Find-DeviceWatchCatalogDriver,Update-DeviceWatchCatalogDrivers,Update-DeviceWatchSamsungFirmware,Update-DeviceWatchAsusBios,Update-DeviceWatchNvidiaDrivers,Set-DeviceWatchEvidence,Clear-DeviceWatchOnlineCache,Set-DeviceWatchOnlineRefresh,Test-DeviceWatchDownloadUrl,Save-DeviceWatchDownload,Start-DeviceWatchInstaller,Find-DeviceWatchUninstallEntry,Start-DeviceWatchUninstall,Update-DeviceWatchRmeDrivers

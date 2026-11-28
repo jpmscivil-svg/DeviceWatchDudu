@@ -107,6 +107,8 @@ function Get-DeviceWatchScan {
             foreach ($notice in @($asusScan.Notices)) { if ($notice) { $notices.Add([string]$notice) } }
             $nvidiaScan = Update-DeviceWatchNvidiaDrivers -Items $hardware -ProgressState $ProgressState
             foreach ($notice in @($nvidiaScan.Notices)) { if ($notice) { $notices.Add([string]$notice) } }
+            $rmeScan = Update-DeviceWatchRmeDrivers -Items $hardware -ProgressState $ProgressState
+            foreach ($notice in @($rmeScan.Notices)) { if ($notice) { $notices.Add([string]$notice) } }
         }
         if (-not (Test-DWScanStop $ProgressState)) {
             $ProgressState.Phase = 'Checking supported utility publishers...'
@@ -229,7 +231,7 @@ function Invoke-DeviceWatchItemCheck {
         elseif ([string]$copy.Method -eq 'Windows disk firmware inventory') { $runs+=Update-DeviceWatchSamsungFirmware -Items @($copy) -ProgressState $ProgressState }
         else {
             $runs+=Update-DeviceWatchCatalogDrivers -Items @($copy) -ProgressState $ProgressState -BudgetSeconds 100
-            if ($copy.Kind -eq 'driver') { $ProgressState.Percent=70; $runs+=Update-DeviceWatchNvidiaDrivers -Items @($copy) -ProgressState $ProgressState }
+            if ($copy.Kind -eq 'driver') { $ProgressState.Percent=70; $runs+=Update-DeviceWatchNvidiaDrivers -Items @($copy) -ProgressState $ProgressState; $runs+=Update-DeviceWatchRmeDrivers -Items @($copy) -ProgressState $ProgressState }
         }
         foreach ($r in $runs) { foreach ($n in @($r.Notices)) { if ($n) { $notices.Add([string]$n) } } }
         # Only the manufacturer lookup is fresh; any Windows Update result keeps its own original timestamp.

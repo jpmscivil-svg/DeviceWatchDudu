@@ -57,4 +57,9 @@ try {
     Write-Output ('LIVE LVFS: guid=' + $g + ' name=' + $(if ($id) { $id.Name + ' url=' + $id.Url } else { 'not found' }))
     if (-not $g) { Write-Output 'LIVE NOTE: no GUID on the LVFS sample page (informational)' } elseif (-not $id) { Write-Output 'LIVE FAIL: LVFS GUID lookup did not identify a known public GUID'; $fail++ }
 } catch { Write-Output ('LIVE NOTE: LVFS unreachable: ' + $_.Exception.Message) }
+# 7) RME downloads page through DeviceWatch's parser (Joao's UFX+).
+$ufx = [pscustomobject]@{ Id = 'r'; Name = 'RME Fireface UFX+'; Kind = 'driver'; Provider = 'RME'; InstalledVersion = '0.9.845.0'; AvailableVersion = 'Not verified'; Status = 'Review'; StatusLabel = ''; MatchDetails = ''; WindowsUpdateTitle = ''; PrivateHardwareIds = @('USB\VID_2A39&PID_3FC1') }
+[void](Update-DeviceWatchRmeDrivers -Items @($ufx))
+Write-Output ('LIVE RME: status=' + $ufx.Status + ' evidence=' + $ufx.Evidence + ' latest=' + $ufx.AvailableVersion + ' label=' + $ufx.StatusLabel)
+if ($ufx.Status -ne 'Available' -or $ufx.AvailableVersion -notmatch '^1\.\d') { Write-Output 'LIVE FAIL: RME driver list not usable'; $fail++ }
 if ($fail) { exit 1 } else { Write-Output 'LIVE PASS' }

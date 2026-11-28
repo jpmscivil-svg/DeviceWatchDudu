@@ -800,6 +800,30 @@ Invoke-ClaudeCase 'C-G16' 'Regression' 'G16: a per-device check refreshes only t
 } $has051
 try { [IO.Directory]::Delete($dlRoot, $true) } catch {}
 
+# ============================== 0.5.2: RME (Joao's UFX+) ==============================
+$hasRme = [bool](Get-Command Update-DeviceWatchRmeDrivers -ErrorAction SilentlyContinue)
+$rmeHtml = '<ul><li data-id="120" data-os="windows" data-driver="driver" data-connection="usb"><div class="sub-row-title"><div>x64 / Arm 64 bit driver for Windows 10 and up, Fireface USB series</div><div>2026-11-25</div><div><a href="https://rme-audio.de/downloads/driver_usb_win_1283.zip">z</a></div></div><div class="sub-row-description"><div><p>Driver for Windows, version <strong>1.283</strong>.</p></div></div><div class="sub-row-products"><div class="supported-products"><b>Supported products</b><br /> Babyface Pro, Fireface UCX II, Fireface UFX </div></div></li>' +
+    '<li data-id="119" data-os="windows" data-driver="driver" data-connection="usb"><div class="sub-row-title"><div>x64 / Arm 64 bit driver for Windows 10 and up, MADIface USB series</div><div>2026-11-25</div><div><a href="https://www.rme-audio.de/downloads/driver_madiface_win_1037.zip">z</a></div></div><div class="sub-row-description"><div><p>Driver for Windows 10 / 11, version <strong>1.0.37</strong>.</p></div></div><div class="sub-row-products"><div class="supported-products"><b>Supported products</b><br /> ADI-2 DAC FS, Fireface UFX II, Fireface UFX III, Fireface UFX+, MADIface Pro </div></div></li>' +
+    '<li data-id="90" data-os="windows" data-driver="driver" data-connection="usb"><div class="sub-row-title"><div>Windows USB driver for MADIface XT / Fireface UFX+</div><div>2024-12-18</div><div><a href="https://rme-audio.de/downloads/driver_madiface_win_09845.zip">z</a></div></div><div class="sub-row-description"><div><p>Older, version <strong>0.9845</strong>.</p></div></div><div class="sub-row-products"><div class="supported-products"><b>Supported products</b><br /> Fireface UFX+ </div></div></li></ul>'
+function Invoke-CRme { param([object[]]$Rows) & $provModule { param($rows, $html) $script:DWCatalogFetcher = { param($u) if ($u -eq 'https://www.rme-audio.de/downloads.html') { return $html }; throw 'unexpected ' + $u }.GetNewClosure()
+    try { Update-DeviceWatchRmeDrivers -Items $rows } finally { $script:DWCatalogFetcher = $null } } $Rows $rmeHtml }
+function New-CRmeRow { param([string]$Name, [string]$Version, [string]$UsbPid = '3FC1') $r = New-CRow $Name 'driver' @(('USB\VID_2A39&PID_' + $UsbPid)); $r.Provider = 'RME'; $r.InstalledVersion = $Version; $r }
+Invoke-ClaudeCase 'C-RM01' 'Regression' 'RME: old driver (0.9.845.0) -> Update available 1.0.37; current -> Up to date; placeholder 1.0.0.0 -> shows latest and asks to compare; never claims from the placeholder' {
+    $old = New-CRmeRow 'RME Fireface UFX+' '0.9.845.0'; $cur = New-CRmeRow 'RME Fireface UFX+' '1.0.37.0'; $ph = New-CRmeRow 'RME UFX+ USB 3.0' '1.0.0.0'
+    [void](Invoke-CRme @($old, $cur, $ph))
+    $ok = ($old.Status -eq 'Available' -and $old.Evidence -eq 'Confirmed' -and $old.AvailableVersion -like '1.0.37*' -and (Test-DeviceWatchActionTarget $old.ActionTarget) -and
+           $cur.Status -eq 'Current' -and $cur.Evidence -eq 'Current' -and $ph.Status -eq 'Review' -and $ph.Evidence -eq 'Unavailable' -and $ph.StatusLabel -match '1\.0\.37')
+    @{ Pass = $ok; Detail = $old.Status + '/' + $old.AvailableVersion + ' ; ' + $cur.Status + ' ; ' + $ph.Status + '/' + $ph.StatusLabel }
+} $hasRme
+Invoke-ClaudeCase 'C-RM02' 'Regression' 'RME: version text must agree with the file name; a device RME does not list gets no claim' {
+    $bad = $rmeHtml.Replace('<strong>1.0.37</strong>', '<strong>1.0.38</strong>')
+    $r1 = New-CRmeRow 'RME Fireface UFX+' '0.9.845.0'
+    [void](& $provModule { param($rows, $html) $script:DWCatalogFetcher = { param($u) return $html }.GetNewClosure(); try { Update-DeviceWatchRmeDrivers -Items $rows } finally { $script:DWCatalogFetcher = $null } } @($r1) $bad)
+    $unknown = New-CRmeRow 'RME Synthetic Box' '2.0.0.0' 'FFFF'
+    [void](Invoke-CRme @($unknown))
+    @{ Pass = ($r1.AvailableVersion -like '0.9845*' -and $unknown.Status -ne 'Available' -and $unknown.Evidence -eq 'Unavailable'); Detail = 'mismatch-row-skipped->' + $r1.AvailableVersion + ' unknown=' + $unknown.Evidence }
+} $hasRme
+
 # ============================== output ==============================
 $results | Format-Table -AutoSize -Wrap Id, Kind, Result, Ms, Name, Detail
 $results | Where-Object { $_.Result -ne 'PASS' } | ForEach-Object { Write-Output ('DETAIL {0} [{1}/{2}]: {3}' -f $_.Id, $_.Kind, $_.Result, $_.Detail) }

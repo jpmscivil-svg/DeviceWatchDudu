@@ -34,7 +34,7 @@ $controlNames = @(
     'SearchBox','OnlineCheck','AddPortable','ResultCount','DeviceList','WelcomePanel','DetailKind',
     'DetailName','DetailDescription','DetailInstalled','DetailAvailable','DetailMatch','DetailCost',
     'DetailSource','DetailNotes','OpenSource','IgnoreItem','CoverageNote','StatusText','ScanProgress','ShowNotices','AppVersion','ShowSpecs',
-    'DetailEvidence','DetailChecked','CheckItemOnline','DownloadItem','RefreshOnline','InstallItem','UninstallItem'
+    'DetailEvidence','DetailChecked','CheckItemOnline','DownloadItem','RefreshOnline','InstallItem','UninstallItem','SearchWeb'
 )
 $controls = @{}
 foreach ($name in $controlNames) {
@@ -81,6 +81,7 @@ function Update-DWDetails {
         $c.DownloadItem.Visibility = 'Collapsed'
         $c.InstallItem.Visibility = 'Collapsed'
         $c.UninstallItem.Visibility = 'Collapsed'
+        $c.SearchWeb.IsEnabled = $false
         return
     }
     $c.DetailKind.Text = ([string]$item.Kind).ToUpperInvariant()
@@ -116,6 +117,7 @@ function Update-DWDetails {
     $checkedText = ($times -join '  |  ')
     if ($script:dw.Mode -eq 'item' -and [object]::ReferenceEquals($script:dw.WorkItem, $item)) { $checkedText = 'Checking online now...' }
     $c.DetailChecked.Text = $(if ($checkedText) { $checkedText } else { 'Not checked online yet' })
+    $c.SearchWeb.IsEnabled = ([string]$item.Kind -ne 'utility' -or [string]$item.Provider) -and -not ($script:dw.Demo -or $script:dw.SmokeTest)
     $mr = [string](Get-DWValue $item 'ManufacturerResult')
     if ($mr -and $c.DetailNotes.Text -notlike ('*' + $mr + '*')) { $c.DetailNotes.Text = ('Manufacturer: ' + $mr + [Environment]::NewLine + [Environment]::NewLine + $c.DetailNotes.Text).Trim() }
     # Install: a verified installer downloaded in this session, or the Windows Update page for a Windows offer.
@@ -538,6 +540,14 @@ $controls.UninstallItem.Add_Click({
     if ($ok -ne [Windows.MessageBoxResult]::OK) { return }
     try { $r = Start-DeviceWatchUninstall -Key $entry.Key; $script:dw.Controls.StatusText.Text = 'Uninstaller for ' + $r.Name + ' started. Scan again when it has finished.'; $item.PSObject.Properties.Remove('UninstallEntry') }
     catch { Show-DWMessage ([string]$_.Exception.Message) 'Uninstall' }
+})
+$controls.SearchWeb.Add_Click({
+    $item = $script:dw.Controls.DeviceList.SelectedItem
+    if ($null -eq $item) { return }
+    $maker = [string]$item.Provider; if ($maker -match '^(Microsoft|Microsoft Corporation|Microsoft Windows|Unknown|Storage manufacturer)$') { $maker = '' }
+    $words = (@($maker, ([string]$item.Name -replace '\s*\(\d+ logical processors\)$', ''), $(if ($item.Kind -eq 'firmware') { 'firmware update' } else { 'latest driver download' })) | Where-Object { $_ }) -join ' '
+    $url = 'https://www.google.com/search?q=' + ([Uri]::EscapeDataString(($words -replace '[^A-Za-z0-9 ._+-]', ' ').Trim()) -replace '%20', '+')
+    if (Test-DeviceWatchActionTarget -Target $url) { try { Start-Process -FilePath $url } catch { Show-DWMessage 'The browser could not be opened.' } }
 })
 $controls.RefreshOnline.Add_MouseLeftButtonUp({
     if ($script:dw.Busy) { return }
