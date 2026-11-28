@@ -154,4 +154,60 @@ try {
     Assert-QA (@(Get-ChildItem -LiteralPath $dir -Filter '*.tmp').Count -eq 0) 'Failed preference write removes temporary file.'
 } finally { if ([IO.Directory]::Exists($dir)) { [IO.Directory]::Delete($dir,$true) } }
 
+
+# Synthetic WUA session, including job lifecycle. Does not instantiate a COM object.
+function New-QAWuaSession([int]$Code,[hashtable]$State,[string]$Mode) {
+    $offer=[pscustomobject]@{
+        Identity=[pscustomobject]@{UpdateID='qa-wua-offer'};Title='Synthetic WUA offer'
+        DriverClass='System';DriverHardwareID='PCI\VEN_1234&DEV_5678'
+        WindowsDriverUpdateEntries=@([pscustomobject]@{DriverHardwareID='PCI\VEN_1234&DEV_1111'})
+        DriverProvider='Synthetic vendor';DriverManufacturer='Synthetic vendor';DriverModel='Synthetic device'
+        DriverVerDate=[datetime]'2026-04-03';BrowseOnly=$false;Description='Synthetic metadata'
+    }
+    $collection=[pscustomobject]@{Count=1;Rows=@($offer)}
+    $collection | Add-Member ScriptMethod Item { param($i) $this.Rows[$i] }
+    $job=[pscustomobject]@{IsCompleted=($Mode -eq 'Complete');Aborted=$false;Cleaned=$false}
+    $job | Add-Member ScriptMethod RequestAbort { $this.Aborted=$true; $this.IsCompleted=$true }
+    $job | Add-Member ScriptMethod CleanUp { $this.Cleaned=$true }
+    $searcher=[pscustomobject]@{
+        CanAutomaticallyUpgradeService=$true;Online=$false;Job=$job;Mode=$Mode;State=$State;Criteria=''
+        Result=[pscustomobject]@{ResultCode=$Code;Updates=$collection;Warnings=@()}
+    }
+    $searcher | Add-Member ScriptMethod BeginSearch {
+        param($criteria,$callback,$context)
+        $this.Criteria=$criteria
+        if ($this.Mode -eq 'Cancel') { $this.State.CancelRequested=$true }
+        if ($this.Mode -eq 'Deadline') { $this.State.DeadlineUtc=[datetime]::UtcNow.AddSeconds(-1) }
+        $this.Job
+    }
+    $searcher | Add-Member ScriptMethod EndSearch { param($job) $this.Result }
+    $session=[pscustomobject]@{ClientApplicationID='';Searcher=$searcher}
+    $session | Add-Member ScriptMethod CreateUpdateSearcher { $this.Searcher }
+    $session
+}
+Import-Module (Join-Path $root 'src\DeviceWatch.Inventory.psm1') -Force
+foreach ($code in 2,3,4) {
+    $state=@{CancelRequested=$false}
+    $session=New-QAWuaSession $code $state 'Complete'
+    $factory={ $session }.GetNewClosure()
+    $result=Search-DeviceWatchUpdates -ProgressState $state -SessionFactory $factory
+    Assert-QA ($result.Success -eq ($code -eq 2) -and $result.Partial -eq ($code -eq 3)) "WUA result code $code preserves source confidence."
+    Assert-QA ($session.Searcher.Job.Cleaned) 'Completed WUA job is cleaned up.'
+    Assert-QA ($session.Searcher.Criteria -ceq "IsInstalled=0 and IsHidden=0 and Type='Driver'") 'Only applicable driver metadata search is issued.'
+    if ($code -eq 2) {
+        Assert-QA (@($result.Updates).Count -eq 1 -and $result.Updates[0].HardwareIds.Count -eq 2) 'Primary and additional WUA identifiers retained.'
+        Assert-QA ($result.Updates[0].DriverDate -ceq '2026-04-03') 'WUA driver metadata date retained.'
+    }
+}
+foreach ($mode in 'Cancel','Deadline') {
+    $state=@{CancelRequested=$false;DeadlineUtc=[datetime]::UtcNow.AddMinutes(1)}
+    $session=New-QAWuaSession 2 $state $mode
+    $factory={ $session }.GetNewClosure()
+    $result=Search-DeviceWatchUpdates -ProgressState $state -SessionFactory $factory
+    Assert-QA (-not $result.Success -and $result.Cancelled -and @($result.Updates).Count -eq 0) "$mode cannot claim successful results."
+    Assert-QA ($session.Searcher.Job.Aborted) "$mode aborts the WUA job."
+}
+$pre=Search-DeviceWatchUpdates -ProgressState @{CancelRequested=$true} -SessionFactory { throw 'Factory must not run' }
+Assert-QA ($pre.Cancelled -and -not $pre.Success) 'Pre-cancelled search is not started.'
+
 Write-Host ("GPT QA PASS: {0} checks; synthetic data only." -f $script:checks)
