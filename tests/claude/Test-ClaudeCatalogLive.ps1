@@ -22,6 +22,28 @@ else {
 $pg = & $prov { Get-DWCatalogSearch 'PCI\VEN_10DE&DEV_2684' 30 3 $null }
 Write-Output ('LIVE paging: total=' + $pg.Total + ' pages=' + $pg.Pages + ' read=' + $pg.PagesRead + ' rows=' + @($pg.Rows).Count + ' complete=' + $pg.Complete)
 if ($pg.Pages -gt 1 -and $pg.PagesRead -lt 2) { Write-Output 'LIVE FAIL: could not read catalog page 2'; $fail++ }
+# Probe (informational): why paging fails.
+try {
+    $u = 'https://www.catalog.update.microsoft.com/Search.aspx?q=' + [Uri]::EscapeDataString('PCI\VEN_10DE&DEV_2684')
+    $g = Invoke-WebRequest -Uri $u -UseBasicParsing -SessionVariable sess -TimeoutSec 30 -Headers @{ 'User-Agent' = 'DeviceWatch' }
+    $h = $g.Content
+    $inputs = [regex]::Matches($h, '<input[^>]*type="hidden"[^>]*>') | ForEach-Object { ([regex]::Match($_.Value, 'name="([^"]+)"').Groups[1].Value) + '(' + ([regex]::Match($_.Value, 'value="([^"]*)"').Groups[1].Value.Length) + ')' }
+    Write-Output ('PROBE PAGE hidden inputs: ' + ($inputs -join ', ') + ' | cookies=' + $sess.Cookies.Count + ' | form=' + ([regex]::Match($h, '<form[^>]*>').Value))
+    Write-Output ('PROBE PAGE handlePageChange: ' + (([regex]::Match($h, '(?s)function handlePageChange.{0,600}').Value) -replace '\s+', ' '))
+    $p = & $prov { param($x) Get-DWCatalogPaging $x } $h
+    foreach ($target in @('ctl00$catalogBody$nextPageLinkText', 'ctl00$catalogBody$nextPageLink', 'ctl00$catalogBody$nextPage')) {
+        $body = @{ '__EVENTTARGET' = $target; '__EVENTARGUMENT' = '' }; foreach ($k in $p.Form.Keys) { $body[$k] = $p.Form[$k] }
+        foreach ($withSession in @($false, $true)) {
+            try {
+                $args2 = @{ Uri = $u; Method = 'Post'; Body = $body; ContentType = 'application/x-www-form-urlencoded'; UseBasicParsing = $true; TimeoutSec = 30; Headers = @{ 'User-Agent' = 'DeviceWatch' } }
+                if ($withSession) { $args2['WebSession'] = $sess }
+                $r2 = Invoke-WebRequest @args2
+                $pp = & $prov { param($x) Get-DWCatalogPaging $x } $r2.Content
+                Write-Output ('PROBE POST target=' + $target + ' session=' + $withSession + ' status=' + $r2.StatusCode + ' len=' + $r2.Content.Length + ' page=' + $pp.Page + '/' + $pp.Pages + ' title=' + ([regex]::Match($r2.Content, '<title>([^<]*)').Groups[1].Value.Trim()))
+            } catch { Write-Output ('PROBE POST target=' + $target + ' session=' + $withSession + ' error=' + $_.Exception.Message) }
+        }
+    }
+} catch { Write-Output ('PROBE PAGE error: ' + $_.Exception.Message) }
 # 2) An identifier nobody ships drivers for.
 $n = Find-DeviceWatchCatalogDriver -HardwareIds @('PCI\VEN_FFFE&DEV_FFFE&SUBSYS_00000000') -InstalledVersion '1.0.0.0'
 Write-Output ('LIVE unknown device: status=' + $n.Status)
