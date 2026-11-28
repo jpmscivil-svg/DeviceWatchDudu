@@ -91,4 +91,45 @@ Invoke-Child 'D1-direct-null-callback-MTA' 'direct-null' 'MTA' 120
 Invoke-Child 'D2-direct-typed-ISearchCompletedCallback-MTA' 'direct-typed' 'MTA' 120
 Invoke-Child 'D3-direct-sync-Search-MTA' 'direct-sync' 'MTA' 120
 Invoke-Child 'D4-direct-null-callback-STA' 'direct-null' 'STA' 120
+
+$repeatChild = @'
+param([string]$Mode, [string]$Module, [int]$Count)
+$ErrorActionPreference = 'Stop'
+trap { [Console]::Out.WriteLine('CHILD-TRAP ' + $_.Exception.GetType().FullName + ': ' + $_.Exception.Message); [Console]::Out.Flush(); exit 3 }
+function Emit([string]$Text) { [Console]::Out.WriteLine($Text); [Console]::Out.Flush() }
+Emit ('CHILD-BEGIN pid=' + $PID + ' mode=' + $Mode)
+for ($n = 1; $n -le $Count; $n++) {
+  $state = [hashtable]::Synchronized(@{ CancelRequested = $false })
+  $rs = [RunspaceFactory]::CreateRunspace(); $rs.ApartmentState = 'MTA'; $rs.ThreadOptions = 'ReuseThread'; $rs.Open()
+  $ps = [PowerShell]::Create(); $ps.Runspace = $rs
+  [void]$ps.AddScript('param($m,$s) $ErrorActionPreference="Stop"; Import-Module $m -Force; $r = Search-DeviceWatchUpdates -ProgressState $s -TimeoutSeconds 120; [pscustomobject]@{ Success=$r.Success; Cancelled=$r.Cancelled; TimedOut=$r.TimedOut; Offers=@($r.Updates).Count }').AddArgument($Module).AddArgument($state)
+  $sw = [Diagnostics.Stopwatch]::StartNew(); $a = $ps.BeginInvoke()
+  $cancelThis = ($Mode -eq 'cancel-then-search' -and $n -lt $Count) -or ($Mode -eq 'cancel-every')
+  if ($cancelThis) { Start-Sleep -Milliseconds 800; $state.CancelRequested = $true }
+  [void]$a.AsyncWaitHandle.WaitOne(180000)
+  $r = $null; $err = ''; try { $r = @($ps.EndInvoke($a))[-1] } catch { $err = $_.Exception.Message }
+  $ps.Dispose(); $rs.Dispose()
+  Emit ('CHILD-ITER ' + $n + ' cancel=' + $cancelThis + ' ms=' + $sw.ElapsedMilliseconds + ' ' + $(if ($r) { 'success=' + $r.Success + ' cancelled=' + $r.Cancelled + ' timedout=' + $r.TimedOut } else { 'error=' + $err }) + ' handles=' + (Get-Process -Id $PID).HandleCount + ' privMB=' + [Math]::Round((Get-Process -Id $PID).PrivateMemorySize64/1MB,1))
+}
+Emit 'CHILD-RESULT {"Completed":true}'
+exit 0
+'@
+$repeatFile = Join-Path $work 'repeat.ps1'; Set-Content -LiteralPath $repeatFile -Value $repeatChild -Encoding UTF8
+function Invoke-Repeat {
+    param([string]$Name, [string]$Mode, [int]$Count)
+    $out = Join-Path $work ($Name + '.out'); $errf = Join-Path $work ($Name + '.err')
+    $caseStart = Get-Date; $sw = [Diagnostics.Stopwatch]::StartNew()
+    $p = Start-Process -FilePath $psExe -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File',$repeatFile,'-Mode',$Mode,'-Module',$inv,'-Count',$Count) -PassThru -NoNewWindow -RedirectStandardOutput $out -RedirectStandardError $errf
+    $null = $p.Handle
+    $exited = $p.WaitForExit($CaseLimitSeconds * 1000 * 2); if (-not $exited) { try { $p.Kill() } catch {} ; [void]$p.WaitForExit(10000) }
+    $sw.Stop(); $code = $p.ExitCode
+    Write-Output ('CASE {0} | mode={1} count={2} | exited={3} exit={4} (0x{5:X8}) | wall={6} ms' -f $Name, $Mode, $Count, $exited, $code, ([int64]$code -band 0xFFFFFFFF), [Math]::Round($sw.Elapsed.TotalMilliseconds))
+    foreach ($l in @(Get-Content -LiteralPath $out -ErrorAction SilentlyContinue)) { Write-Output ('  ' + $l) }
+    foreach ($l in @(Get-Content -LiteralPath $errf -ErrorAction SilentlyContinue | Where-Object { $_ -and $_.Trim() } | Select-Object -Last 8)) { Write-Output ('  err> ' + $l) }
+    try { $ev = @(Get-WinEvent -FilterHashtable @{ LogName = 'Application'; StartTime = $caseStart } -ErrorAction Stop | Where-Object { $_.Id -in 1000, 1001, 1026 -and $_.Message -match 'powershell' })
+        foreach ($e in ($ev | Select-Object -First 2)) { Write-Output ('  event> id=' + $e.Id + ' ' + (($e.Message -split "`r?`n" | Where-Object { $_ -match 'Faulting module|Exception code|Exception Info|Description' } | Select-Object -First 4) -join ' | ')) } } catch {}
+}
+Invoke-Repeat 'R1-three-searches-one-process' 'repeat' 3
+Invoke-Repeat 'R2-cancel-then-search-one-process' 'cancel-then-search' 3
+Invoke-Repeat 'R3-ten-cancel-cycles-one-process' 'cancel-every' 10
 Write-Output ('Remaining powershell.exe processes after cases: {0}' -f @(Get-Process powershell -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne $PID }).Count)
