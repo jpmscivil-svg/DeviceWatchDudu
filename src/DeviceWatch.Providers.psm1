@@ -13,8 +13,8 @@ $script:Support = @(
  @{ Pattern='\bAMD\b|Advanced Micro Devices'; Name='AMD'; Url='https://www.amd.com/en/support' },
  @{ Pattern='\bIntel\b'; Name='Intel'; Url='https://www.intel.com/content/www/us/en/download-center/home.html' },
  @{ Pattern='\bSamsung\b'; Name='Samsung'; Url='https://semiconductor.samsung.com/consumer-storage/support/tools/' },
- @{ Pattern='Western Digital|\bWDC\b|\bWD\b|SanDisk'; Name='Western Digital'; Url='https://support-en.wd.com/' },
- @{ Pattern='\bCrucial\b|\bMicron\b'; Name='Crucial'; Url='https://www.crucial.com/support' },
+ @{ Pattern='Western Digital|\bWDC\b|\bWD\b|(?:^|[\s])WD_BLACK|(?:^|[\s])WDS[0-9]|SanDisk'; Name='Western Digital'; Url='https://support-en.wd.com/' },
+ @{ Pattern='\bCrucial\b|\bMicron\b|(?:^|[\s])Micron_|(?:^|[\s])CT[0-9]'; Name='Crucial'; Url='https://www.crucial.com/support' },
  @{ Pattern='\bFocusrite\b'; Name='Focusrite'; Url='https://downloads.focusrite.com/' },
  @{ Pattern='\bLogitech\b|\bLogi\b'; Name='Logitech'; Url='https://support.logi.com/' },
  @{ Pattern='\bCorsair\b|\biCUE\b'; Name='Corsair'; Url='https://www.corsair.com/us/en/s/downloads' },
@@ -133,13 +133,21 @@ function New-DWUtility {
   ReleaseNotes=''; Method=$Method; CheckedAt=''; WindowsUpdateTitle=''; PrivateHardwareIds=@()
  }
 }
+function Test-DWProviderStop {
+ param([hashtable]$ProgressState)
+ if ($null -eq $ProgressState) { return $false }
+ if ($ProgressState.ContainsKey('DeadlineUtc') -and [datetime]::UtcNow -ge [datetime]$ProgressState.DeadlineUtc) { $ProgressState['DeadlineExceeded']=$true; return $true }
+ return ($ProgressState.ContainsKey('CancelRequested') -and $ProgressState.CancelRequested)
+}
 function Get-DeviceWatchUtilities {
- [CmdletBinding()] param()
+ [CmdletBinding()] param([hashtable]$ProgressState)
  $seen=@{}; $results=New-Object 'System.Collections.Generic.List[object]'
  $roots=@('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall','HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall','HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall','HKCU:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall')
  foreach ($root in $roots) {
+  if (Test-DWProviderStop $ProgressState) { break }
   foreach ($key in @(Get-ChildItem -LiteralPath $root -ErrorAction SilentlyContinue)) {
    try {
+    if (Test-DWProviderStop $ProgressState) { continue }
     $name=Get-DWText ($key.GetValue('DisplayName')) 200
     $profile=Get-DWProfile $name
     if ($null -eq $profile) { continue }
@@ -165,6 +173,123 @@ function Get-DeviceWatchPortableUtility {
   }
   if ($null -eq $profile -or -not $profile.Repo) { return $null }
   $version=Get-DWText $info.ProductVersion 80
+  if ($version -match '^[vV]?[0-9]+(?:\.[0-9]+){0,3}\+[A-Za-z0-9.-]+
+  $item=New-DWUtility $profile $profile.Name $version 'User-selected executable metadata only'
+  $item.MatchDetails='Recognized product metadata from a user-selected executable. Metadata is not proof of authenticity.'
+  return $item
+ } catch { return $null }
+}
+function Update-DeviceWatchUtilities {
+ [CmdletBinding()]
+ param([AllowEmptyCollection()][object[]]$Items=@(),[hashtable]$ProgressState,[ValidateRange(1,120)][int]$TimeoutSeconds=15)
+ $notices=New-Object 'System.Collections.Generic.List[string]'; $cache=@{}
+ foreach ($item in $Items) {
+  if (Test-DWProviderStop $ProgressState) { break }
+  if ((Get-DWProperty $item 'Kind') -ne 'utility') { continue }
+  $profile=Get-DWProfile ([string](Get-DWProperty $item 'Name'))
+  if ($null -eq $profile -or -not $profile.Repo) { continue }
+  if ($null -ne $ProgressState) { $ProgressState['Phase']='Checking official utility releases...' }
+  Set-DWProperty $item 'AvailableVersion' 'Not verified'
+  Set-DWProperty $item 'ReleaseNotes' ''
+  Set-DWProperty $item 'Status' 'Review'
+  Set-DWProperty $item 'StatusLabel' 'Checking official release'
+  Set-DWProperty $item 'SourceName' 'Official GitHub releases'
+  Set-DWProperty $item 'SourceUrl' $profile.Url
+  Set-DWProperty $item 'ActionTarget' $profile.Url
+  Set-DWProperty $item 'ActionLabel' 'Open official releases'
+  Set-DWProperty $item 'Method' 'Official GitHub Releases API; stable releases only'
+  Set-DWProperty $item 'CheckedAt' ([DateTimeOffset]::Now.ToString('o'))
+  try {
+   $repo=$profile.Repo
+   if (-not $cache.ContainsKey($repo)) {
+    $endpoint='https://api.github.com/repos/'+$repo+'/releases/latest'
+    $headers=@{ Accept='application/vnd.github+json'; 'User-Agent'='DeviceWatch'; 'X-GitHub-Api-Version'='2022-11-28' }
+    [Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    $requestTimeout=$TimeoutSeconds
+    if ($null -ne $ProgressState -and $ProgressState.ContainsKey('DeadlineUtc')) { $requestTimeout=[int][Math]::Max(1,[Math]::Min($requestTimeout,[Math]::Ceiling(([datetime]$ProgressState.DeadlineUtc-[datetime]::UtcNow).TotalSeconds))) }
+    $cache[$repo]=Invoke-RestMethod -Uri $endpoint -Method Get -Headers $headers -TimeoutSec $requestTimeout -ErrorAction Stop
+   }
+   $release=$cache[$repo]
+   $tag=Get-DWText (Get-DWProperty $release 'tag_name') 80
+   $draft=Get-DWProperty $release 'draft'; $prerelease=Get-DWProperty $release 'prerelease'
+   if ($draft -isnot [bool] -or $draft -or $prerelease -isnot [bool] -or $prerelease -or $null -eq (Compare-DeviceWatchVersion $tag $tag)) { throw 'Unverified release metadata.' }
+   $url='https://github.com/'+$repo+'/releases/tag/'+[Uri]::EscapeDataString($tag)
+   if (-not (Test-DeviceWatchActionTarget $url)) { throw 'Unverified release URL.' }
+   $available=$tag -replace '^[vV]',''
+   Set-DWProperty $item 'AvailableVersion' $available
+   Set-DWProperty $item 'SourceUrl' $url
+   Set-DWProperty $item 'ActionTarget' $url
+   Set-DWProperty $item 'ActionLabel' 'Open release and downloads'
+   Set-DWProperty $item 'ReleaseNotes' (Get-DWText (Get-DWProperty $release 'body') 6000)
+   Set-DWProperty $item 'MatchDetails' 'Official project match. Choose the appropriate runtime and installation type on its release page.'
+   $comparison=Compare-DeviceWatchVersion ([string](Get-DWProperty $item 'InstalledVersion')) $available
+   if ($null -eq $comparison) {
+    Set-DWProperty $item 'StatusLabel' 'Version comparison needs review'
+    Set-DWProperty $item 'Description' 'An official stable release was found; the installed version could not be compared reliably.'
+   } elseif ($comparison -lt 0) {
+    Set-DWProperty $item 'Status' 'Available'
+    Set-DWProperty $item 'StatusLabel' 'Newer stable release available'
+    Set-DWProperty $item 'Description' 'The official project lists a newer stable release. Review its release notes and download options.'
+   } elseif ($comparison -eq 0) {
+    Set-DWProperty $item 'Status' 'Current'
+    Set-DWProperty $item 'StatusLabel' 'Matches latest stable release'
+    Set-DWProperty $item 'Description' 'The installed version matches the stable release returned by the official project.'
+   } else {
+    Set-DWProperty $item 'StatusLabel' 'Newer than stable release'
+    Set-DWProperty $item 'Description' 'The installed version exceeds the official stable release; its channel or version format needs review.'
+   }
+  } catch {
+   Set-DWProperty $item 'AvailableVersion' 'Not verified'
+   Set-DWProperty $item 'ReleaseNotes' ''
+   Set-DWProperty $item 'Status' 'Review'
+   Set-DWProperty $item 'StatusLabel' 'Online check unavailable'
+   Set-DWProperty $item 'Description' 'The official release could not be verified. Open the publisher page to check manually.'
+   $notice='An official utility release check was unavailable. Network access, rate limits, or release metadata may need review.'
+   if (-not $notices.Contains($notice)) { $notices.Add($notice) }
+  }
+ }
+ return [pscustomobject]@{ Items=@($Items); Notices=@($notices.ToArray()) }
+}
+function Add-DeviceWatchSupportLinks {
+ [CmdletBinding()]
+ param([AllowEmptyCollection()][object[]]$Items=@(),[AllowNull()][object]$SystemModel)
+ $systemText=''
+ if ($SystemModel -is [string]) { $systemText=$SystemModel }
+ elseif ($null -ne $SystemModel) { $systemText=([string](Get-DWProperty $SystemModel 'Manufacturer'))+' '+([string](Get-DWProperty $SystemModel 'Model')) }
+ foreach ($item in $Items) {
+  if (-not [string]::IsNullOrWhiteSpace([string](Get-DWProperty $item 'ActionTarget'))) { continue }
+  $existingUrl=[string](Get-DWProperty $item 'SourceUrl')
+  if (Test-DeviceWatchActionTarget $existingUrl) {
+   Set-DWProperty $item 'ActionTarget' $existingUrl; Set-DWProperty $item 'ActionLabel' 'Open official source'; continue
+  }
+  $name=[string](Get-DWProperty $item 'Name'); $provider=[string](Get-DWProperty $item 'Provider')
+  $profile=Get-DWProfile $name
+  if ($null -ne $profile -and (Test-DeviceWatchActionTarget $profile.Url)) {
+   Set-DWProperty $item 'ActionTarget' $profile.Url; Set-DWProperty $item 'ActionLabel' 'Open publisher page'
+   Set-DWProperty $item 'SourceUrl' $profile.Url; Set-DWProperty $item 'SourceName' $profile.Provider
+   continue
+  }
+  $candidates=@($provider+' '+$name)
+  # Prefer the PC maker for system BIOS; never let it override a known SSD/peripheral maker.
+  if ($name -match '^System (?:BIOS|Firmware)' -and $systemText) { $candidates=@($systemText)+$candidates }
+  $resolved=$false
+  foreach ($text in $candidates) {
+   foreach ($support in $script:Support) {
+    if ($text -match $support.Pattern -and (Test-DeviceWatchActionTarget $support.Url)) {
+     Set-DWProperty $item 'ActionTarget' $support.Url; Set-DWProperty $item 'ActionLabel' 'Open manufacturer support'
+     Set-DWProperty $item 'SourceUrl' $support.Url; Set-DWProperty $item 'SourceName' $support.Name
+     $details=[string](Get-DWProperty $item 'MatchDetails')
+     Set-DWProperty $item 'MatchDetails' ($details+' Generic manufacturer support page; no matching update has been verified here.').Trim()
+     $resolved=$true; break
+    }
+   }
+   if ($resolved) { break }
+  }
+ }
+ return @($Items)
+}
+Export-ModuleMember -Function Get-DeviceWatchUtilities,Get-DeviceWatchPortableUtility,Update-DeviceWatchUtilities,Add-DeviceWatchSupportLinks,Test-DeviceWatchActionTarget,Compare-DeviceWatchVersion
+) { $version=($version -split '\+',2)[0] }
   if (-not $version) { $version=Get-DWText $info.FileVersion 80 }
   $item=New-DWUtility $profile $profile.Name $version 'User-selected executable metadata only'
   $item.MatchDetails='Recognized product metadata from a user-selected executable. Metadata is not proof of authenticity.'
