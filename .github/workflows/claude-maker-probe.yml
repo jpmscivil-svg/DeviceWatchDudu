@@ -1,0 +1,17 @@
+# CLAUDE-AUTHORED: probe maker sources used by the 0.6 candidate (read-only).
+name: Claude maker probe
+on:
+  workflow_dispatch:
+  push:
+    branches: ['claude/**']
+    paths: ['tests/claude/Probe-ClaudeMakers.ps1', '.github/workflows/claude-maker-probe.yml']
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: windows-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4   # TODO: pin to a full commit SHA
+      - shell: powershell
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\claude\Probe-ClaudeMakers.ps1
