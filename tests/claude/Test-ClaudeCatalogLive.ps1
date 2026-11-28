@@ -40,4 +40,13 @@ try {
 $asusRel = & $prov { Get-DWAsusBiosReleases (Invoke-DWCatalogGet ('https://www.asus.com/support/api/product.asmx/GetPDBIOS?website=global&model=' + [Uri]::EscapeDataString('ProArt Z790-CREATOR WIFI')) 30) }
 Write-Output ('LIVE ASUS releases parsed: ' + @($asusRel).Count + '; newest=' + @($asusRel)[0].Version + ' (' + @($asusRel)[0].Date + ')')
 if (@($asusRel).Count -lt 1) { Write-Output 'LIVE FAIL: ASUS BIOS list not parsed'; $fail++ }
+# Probe (informational): candidate manufacturer support pages.
+foreach ($u in @('https://www.asus.com/supportonly/ProArt%20Z790-CREATOR%20WIFI/HelpDesk_BIOS/', 'https://www.asus.com/supportonly/proart-z790-creator-wifi/helpdesk_bios/', 'https://www.asus.com/motherboards-components/motherboards/proart/proart-z790-creator-wifi/helpdesk_bios/', 'https://www.asus.com/support/api/product.asmx/GetPDSupportUrl?website=global&model=ProArt%20Z790-CREATOR%20WIFI', 'https://www.asus.com/support/api/product.asmx/GetPDLevel?website=global&model=ProArt%20Z790-CREATOR%20WIFI',
+    'https://semiconductor.samsung.com/consumer-storage/internal-ssd/990-pro/', 'https://semiconductor.samsung.com/consumer-storage/internal-ssd/990pro/', 'https://semiconductor.samsung.com/consumer-storage/internal-ssd/870-evo/', 'https://semiconductor.samsung.com/consumer-storage/internal-ssd/960-pro/', 'https://semiconductor.samsung.com/consumer-storage/internal-ssd/990-evo-plus/')) {
+    try { $r = Invoke-WebRequest -UseBasicParsing -TimeoutSec 30 -Uri $u -MaximumRedirection 5 -Headers @{ 'User-Agent' = 'DeviceWatch' }
+        $t = [regex]::Match($r.Content, '(?is)<title>(.*?)</title>').Groups[1].Value -replace '\s+', ' '
+        $final = try { $r.BaseResponse.ResponseUri.AbsoluteUri } catch { '?' }
+        Write-Output ('PROBE LINK ' + $r.StatusCode + ' len=' + $r.Content.Length + ' final=' + $final + ' title=' + $t.Trim() + ' z790=' + ($r.Content -match '(?i)Z790-CREATOR') + ' 990=' + ($r.Content -match '(?i)990 PRO') + ' head=' + (($r.Content.Substring(0, [Math]::Min(160, $r.Content.Length))) -replace '\s+', ' ') + ' <= ' + $u)
+    } catch { Write-Output ('PROBE LINK error ' + $_.Exception.Message + ' <= ' + $u) }
+}
 if ($fail) { exit 1 } else { Write-Output 'LIVE PASS' }

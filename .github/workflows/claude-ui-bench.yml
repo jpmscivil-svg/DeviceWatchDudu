@@ -1,0 +1,21 @@
+# CLAUDE-AUTHORED: UI responsiveness benchmark (synthetic rows, no scan, no network).
+name: Claude UI benchmark
+on:
+  workflow_dispatch:
+  push:
+    branches: ['claude/**']
+    paths: ['Start-DeviceWatch.ps1', 'ui/**', 'tests/claude/Measure-ClaudeView.ps1', '.github/workflows/claude-ui-bench.yml']
+permissions:
+  contents: read
+jobs:
+  bench:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4   # TODO: pin to a full commit SHA
+      - name: UI benchmark (fail-closed only on script error)
+        shell: powershell
+        run: |
+          powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File .\tests\claude\Measure-ClaudeView.ps1 -RepoRoot . -Label $env:GITHUB_SHA.Substring(0,7) -OutFile claude-view.json -Sizes 200,1000,2000
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          (Get-Content claude-view.json -Raw | ConvertFrom-Json).Results | ForEach-Object { 'CLAUDE-VIEW-ROW ' + ($_ | ConvertTo-Json -Compress) }
