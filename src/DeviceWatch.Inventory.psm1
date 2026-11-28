@@ -219,16 +219,21 @@ namespace DeviceWatch.Native {
 }
 function Search-DeviceWatchUpdates {
     [CmdletBinding()]
-    param([hashtable]$ProgressState,[ValidateRange(5,600)][int]$TimeoutSeconds=120)
+    param([hashtable]$ProgressState,[ValidateRange(5,600)][int]$TimeoutSeconds=120,[scriptblock]$SessionFactory)
     $notices=New-Object 'System.Collections.Generic.List[string]';$updates=New-Object 'System.Collections.Generic.List[object]'
     $checkedAt=[datetime]::UtcNow.ToString('o');$success=$false;$partial=$false;$cancelled=$false;$timedOut=$false
     $session=$null;$searcher=$null;$job=$null;$result=$null;$callback=$null;$scanStage='initialization'
     try {
         if (Test-DWCancelled $ProgressState) { $cancelled=$true;throw 'DeviceWatchCancelled' }
         Set-DWProgress $ProgressState 'Preparing Windows Update metadata scan...' 35
-        Initialize-DWSearchCallback
-        $callback=New-Object DeviceWatch.Native.SearchCompletedCallback
-        $session=New-Object -ComObject Microsoft.Update.Session
+        if ($null -ne $SessionFactory) {
+            # Synthetic dependency injection for tests; the UI never passes a factory.
+            $session=& $SessionFactory
+        } else {
+            Initialize-DWSearchCallback
+            $callback=New-Object DeviceWatch.Native.SearchCompletedCallback
+            $session=New-Object -ComObject Microsoft.Update.Session
+        }
         $session.ClientApplicationID='DeviceWatch'
         $searcher=$session.CreateUpdateSearcher()
         $searcher.CanAutomaticallyUpgradeService=$false
