@@ -66,4 +66,92 @@ $partial=@(Invoke-QAMerge $rows @($driver) $false $true)
 Assert-QA ($partial[2].Status -eq 'Available' -and $partial[3].Status -eq 'Review') 'Partial results retain confirmed offers, not negative claims.'
 $cancelled=@(Invoke-QAMerge $rows @($driver) $false $false $true)
 Assert-QA (@($cancelled | Where-Object Status -ne 'Review').Count -eq 0) 'Cancelled scan cannot claim availability or no offer.'
+
+# Device identities: two identical models with identical hardware IDs are separate
+# physical devices. Raw instance identifiers must never leave the inventory.
+$module=Get-Module DeviceWatch.Inventory | Select-Object -First 1
+$identityResult=& $module {
+    function script:Get-CimInstance {
+        [CmdletBinding()]
+        param([string]$ClassName,[string[]]$Property,[string]$Filter,[int]$OperationTimeoutSec)
+        switch ($ClassName) {
+            'Win32_ComputerSystem' { [pscustomobject]@{Manufacturer='System manufacturer';Model='System Product Name'} }
+            'Win32_BaseBoard' { [pscustomobject]@{Manufacturer='ASUS';Product='Synthetic board'} }
+            'Win32_PnPSignedDriver' { return }
+            'Win32_PnPEntity' {
+                foreach ($suffix in @('QA-PRIVATE-INSTANCE-A','QA-PRIVATE-INSTANCE-B')) {
+                    [pscustomobject]@{
+                        DeviceID=('USB\VID_1234&PID_5678\'+$suffix);Name='Synthetic identical device'
+                        Manufacturer='Synthetic vendor';PNPClass='USB';HardwareID=@('USB\VID_1234&PID_5678')
+                        CompatibleID=@('USB\Class_00');ConfigManagerErrorCode=0
+                    }
+                }
+            }
+            'Win32_BIOS' { [pscustomobject]@{Manufacturer='Synthetic firmware';SMBIOSBIOSVersion='1.0';ReleaseDate=[datetime]'2026-01-01'} }
+            'Win32_DiskDrive' {
+                foreach ($n in 0,1) {
+                    [pscustomobject]@{Model='Synthetic disk';FirmwareRevision='1.0';Manufacturer='Synthetic vendor';PNPDeviceID=('SCSI\QA-PRIVATE-DISK-'+$n);Index=$n}
+                }
+            }
+            default { throw 'Unexpected synthetic CIM query' }
+        }
+    }
+    try {
+        $key=[byte[]](1..32)
+        $first=Get-DeviceWatchInventory -IdentityKey $key
+        $again=Get-DeviceWatchInventory -IdentityKey $key
+        $other=Get-DeviceWatchInventory -IdentityKey ([byte[]](2..33))
+        $cancelled=Get-DeviceWatchInventory -IdentityKey $key -ProgressState @{CancelRequested=$true}
+        [pscustomobject]@{First=$first;Again=$again;Other=$other;Cancelled=$cancelled}
+    } finally { Remove-Item Function:script:Get-CimInstance -ErrorAction SilentlyContinue }
+}
+$drivers=@($identityResult.First.Items | Where-Object Kind -eq 'driver')
+$diskRows=@($identityResult.First.Items | Where-Object Name -eq 'Synthetic disk firmware')
+Assert-QA ($drivers.Count -eq 2 -and $drivers[0].Id -ne $drivers[1].Id) 'Identical physical devices retain distinct identities.'
+Assert-QA ($diskRows.Count -eq 2 -and $diskRows[0].Id -ne $diskRows[1].Id) 'Identical storage devices retain distinct identities.'
+$firstIds=@($drivers.Id | Sort-Object)
+$againIds=@($identityResult.Again.Items | Where-Object Kind -eq 'driver' | ForEach-Object Id | Sort-Object)
+$otherIds=@($identityResult.Other.Items | Where-Object Kind -eq 'driver' | ForEach-Object Id | Sort-Object)
+Assert-QA (($firstIds -join ',') -ceq ($againIds -join ',')) 'Same local key yields stable physical device identities.'
+Assert-QA (@($firstIds | Where-Object { $_ -in $otherIds }).Count -eq 0) 'Different local key changes the physical device identities.'
+Assert-QA (($identityResult.First | ConvertTo-Json -Depth 8) -notmatch 'QA-PRIVATE-(INSTANCE|DISK)') 'Raw instance identifiers do not escape inventory.'
+Assert-QA ($identityResult.First.SystemModel -ceq 'ASUS Synthetic board') 'Placeholder system identity falls back to baseboard.'
+Assert-QA (@($identityResult.Cancelled.Items).Count -eq 0) 'Pre-cancelled inventory returns without querying hardware.'
+$compatible=New-QAOffer 'Compatible driver' 'System' @('USB\Class_00')
+$compatible.BrowseOnly=$false
+$compatible | Add-Member NoteProperty DriverDate ([datetime]'2026-04-03')
+$result=@(Invoke-QAMerge $drivers @($compatible))
+Assert-QA ($result.Count -eq 2) 'Compatible offer can associate with multiple separate devices.'
+foreach ($row in $result) {
+    Assert-QA ($row.MatchDetails -match 'only a compatible ID') 'Compatible-only association is explicitly non-unique.'
+    Assert-QA ($row.ActionTarget -ceq 'ms-settings:windowsupdate') 'Non-optional offer opens general Windows Update.'
+    Assert-QA ($row.ReleaseNotes -match '2026-04-03') 'Offer date is displayed separately from version.'
+}
+Import-Module (Join-Path $root 'src\DeviceWatch.Providers.psm1') -Force
+foreach ($pair in @(@('WD_BLACK SN850X','Western Digital'),@('WDS100T3X0E','Western Digital'),@('Micron_3400','Crucial'),@('CT1000P3SSD8','Crucial'))) {
+    $item=New-QARow ($pair[0]+' firmware') 'firmware' @()
+    $item.Provider='Storage manufacturer'
+    $linked=@(Add-DeviceWatchSupportLinks -Items @($item) -SystemModel 'Synthetic PC')
+    Assert-QA ($linked[0].SourceName -ceq $pair[1]) "Storage manufacturer recognition: $($pair[0])."
+}
+Import-Module (Join-Path $root 'src\DeviceWatch.Core.psm1') -Force
+$dir=Join-Path ([IO.Path]::GetTempPath()) ('dw-gpt-qa-'+[guid]::NewGuid().ToString('N'))
+try {
+    [void][IO.Directory]::CreateDirectory($dir)
+    $pref=Join-Path $dir 'preferences.json'
+    Write-DeviceWatchPreferences -Path $pref -IgnoredIds @('a'*64)
+    Write-DeviceWatchPreferences -Path $pref -IgnoredIds @('b'*64)
+    $read=Read-DeviceWatchPreferences -Path $pref
+    Assert-QA (@($read.IgnoredIds).Count -eq 1 -and $read.IgnoredIds[0] -ceq ('b'*64)) 'Preference overwrite replaces, not appends.'
+    Assert-QA (@(Get-ChildItem -LiteralPath $dir -Filter '*.tmp').Count -eq 0) 'Successful preference writes leave no temporary file.'
+    [IO.File]::WriteAllText($pref,'not valid JSON')
+    Assert-QA (@((Read-DeviceWatchPreferences -Path $pref).IgnoredIds).Count -eq 0) 'Corrupt preferences safely reset.'
+    # An existing directory at the target makes the final move fail after creating a temp file.
+    $bad=Join-Path $dir 'blocked.json'; [void][IO.Directory]::CreateDirectory($bad)
+    $failed=$false
+    try { Write-DeviceWatchPreferences -Path $bad -IgnoredIds @('a'*64) } catch { $failed=$true }
+    Assert-QA $failed 'Impossible destination must report failure.'
+    Assert-QA (@(Get-ChildItem -LiteralPath $dir -Filter '*.tmp').Count -eq 0) 'Failed preference write removes temporary file.'
+} finally { if ([IO.Directory]::Exists($dir)) { [IO.Directory]::Delete($dir,$true) } }
+
 Write-Host ("GPT QA PASS: {0} checks; synthetic data only." -f $script:checks)
