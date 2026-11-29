@@ -318,6 +318,7 @@ function Add-DeviceWatchSupportLinks {
 # list for that update contains one of the device's exact hardware IDs.
 # ---------------------------------------------------------------------------------------------
 $script:DWCatalogFetcher = $null   # tests replace this inside the module; never exported
+$script:DWCatalogSleep = $null   # tests record bounded catalog pauses instead of sleeping; never exported
 function Invoke-DWCatalogGet {
  param([string]$Url,[int]$TimeoutSec,[switch]$Fresh)
  if ($null -ne $script:DWCatalogFetcher) { return [string](& $script:DWCatalogFetcher $Url) }
@@ -430,8 +431,9 @@ function Get-DWCatalogPaging {
  # No paging text: a short page is the whole result; a full page (25 rows) is not known to be complete.
  return [pscustomobject]@{ Total=$raw; Page=1; Pages=$(if ($raw -ge 25) { 0 } else { 1 }); Raw=$raw; Ids=$ids; HasPaging=$false }
 }
+function Get-DWPauseLedger([hashtable]$Cache) { if ($null -eq $Cache) { return @{} }; if (-not $Cache.ContainsKey('pauseLedger')) { $Cache['pauseLedger']=@{ spent=0 } }; return $Cache['pauseLedger'] }
 function Get-DWCatalogSearch {
- param([string]$Key,[int]$TimeoutSec,[int]$MaxPages=15,[hashtable]$ProgressState,[AllowNull()][object]$Deadline,[switch]$Fresh)
+ param([string]$Key,[int]$TimeoutSec,[int]$MaxPages=15,[hashtable]$ProgressState,[AllowNull()][object]$Deadline,[switch]$Fresh,[hashtable]$PauseLedger)
  $url='https://www.catalog.update.microsoft.com/Search.aspx?q='+[Uri]::EscapeDataString($Key)
  $t=Get-DWRequestTimeout $Deadline $TimeoutSec; if ($t -le 0) { throw 'DeviceWatchDeadline' }
  $html=Invoke-DWCatalogGet $url $t -Fresh:$Fresh
@@ -439,7 +441,14 @@ function Get-DWCatalogSearch {
  # retry before concluding that no driver exists.
  # Round 12, owner's PC: after many searches in a row the catalog starts answering "no results" for a while, then
  # recovers. An empty answer is asked again after a pause (5 s, then 20 s), never reused (-Fresh).
- foreach ($pause in @(if ($null -ne $script:DWCatalogFetcher) { 0 } else { 5, 20 })) { if ((Get-DWCatalogPaging $html).Total -ne 0) { break }; if ((Get-DWRequestTimeout $Deadline $TimeoutSec) -le $pause) { break }; Start-Sleep -Seconds $pause; $t=Get-DWRequestTimeout $Deadline $TimeoutSec; if ($t -gt 0) { $html=Invoke-DWCatalogGet $url $t -Fresh } }
+ # Round 13: pauses are bounded - at most 30 s in total per catalog stage (PauseLedger), and never past the deadline,
+ # so waiting for a paused catalog cannot use up the time the remaining devices need. Retries after the cap are immediate.
+ if ($null -eq $PauseLedger) { $PauseLedger=@{} }; if (-not $PauseLedger.ContainsKey('spent')) { $PauseLedger['spent']=0 }
+ foreach ($pause in @(5, 20)) {
+  if ((Get-DWCatalogPaging $html).Total -ne 0) { break }
+  $wait=[Math]::Max(0,[Math]::Min($pause, 30-[int]$PauseLedger['spent'])); $left=if ($null -ne $Deadline) { ([datetime]$Deadline - [datetime]::UtcNow).TotalSeconds } else { [double]::MaxValue }; if ($left -le $wait + 1) { break }
+  if ($wait -gt 0) { $PauseLedger['spent']=[int]$PauseLedger['spent']+$wait; if ($null -ne $script:DWCatalogSleep) { & $script:DWCatalogSleep $wait } elseif ($null -eq $script:DWCatalogFetcher) { Start-Sleep -Seconds $wait } }
+  $t=Get-DWRequestTimeout $Deadline $TimeoutSec; if ($t -gt 0) { $html=Invoke-DWCatalogGet $url $t -Fresh } }
  $rows=New-Object 'System.Collections.Generic.List[object]'; $pageRows=Get-DWCatalogRows $html; foreach ($r in $pageRows) { $rows.Add($r) }   # Get-DWCatalogRows returns one array object; @() would nest it
  $paging=Get-DWCatalogPaging $html; $read=1; $total=$paging.Total; $pages=$paging.Pages; $consistent=$true
  $seenIds=New-Object 'System.Collections.Generic.HashSet[string]'; $rawRows=0
@@ -485,7 +494,7 @@ function Find-DeviceWatchCatalogDriver {
  try {
   $searchKey='search|'+$key
   if ((Get-DWRequestTimeout $Deadline $TimeoutSec) -le 0) { return [pscustomobject]@{ Status='Stopped'; Key=$key } }
-  if (-not $Cache.ContainsKey($searchKey)) { $Cache[$searchKey]=Get-DWCatalogSearch $key $TimeoutSec $MaxPages $ProgressState $Deadline }
+  if (-not $Cache.ContainsKey($searchKey)) { $Cache[$searchKey]=Get-DWCatalogSearch $key $TimeoutSec $MaxPages $ProgressState $Deadline -PauseLedger (Get-DWPauseLedger $Cache) }
   $search=$Cache[$searchKey]; $rows=@($search.Rows); $complete=[bool]$search.Complete
   $platform=Get-DWHostPlatform
   if ($rows.Count -eq 0 -and $complete) {
@@ -496,9 +505,9 @@ function Find-DeviceWatchCatalogDriver {
    # device, asked again, is still empty. A failed check is remembered for a minute so a paused catalog costs one wait.
    $now=[datetime]::UtcNow
    if ($Cache.ContainsKey('canaryFailAt') -and ($now - [datetime]$Cache['canaryFailAt']).TotalSeconds -lt 60) { return [pscustomobject]@{ Status='Error'; Key=$key; Unavailable=$true } }
-   $c=$null; try { $c=Get-DWCatalogSearch 'PCI\VEN_8086&DEV_2723' $TimeoutSec 1 $ProgressState $Deadline -Fresh } catch {}
+   $c=$null; try { $c=Get-DWCatalogSearch 'PCI\VEN_8086&DEV_2723' $TimeoutSec 1 $ProgressState $Deadline -Fresh -PauseLedger (Get-DWPauseLedger $Cache) } catch {}
    if ($null -eq $c -or [int]$c.Total -le 0) { $Cache['canaryFailAt']=[datetime]::UtcNow; return [pscustomobject]@{ Status='Error'; Key=$key; Unavailable=$true } }
-   $again=Get-DWCatalogSearch $key $TimeoutSec $MaxPages $ProgressState $Deadline -Fresh; $Cache[$searchKey]=$again; $search=$again; $rows=@($search.Rows); $complete=[bool]$search.Complete
+   $again=Get-DWCatalogSearch $key $TimeoutSec $MaxPages $ProgressState $Deadline -Fresh -PauseLedger (Get-DWPauseLedger $Cache); $Cache[$searchKey]=$again; $search=$again; $rows=@($search.Rows); $complete=[bool]$search.Complete
   }
   if ($rows.Count -eq 0) { if ($complete) { return [pscustomobject]@{ Status='NotFound'; Key=$key } } else { return [pscustomobject]@{ Status='Unverified'; Key=$key; Complete=$false; Total=$search.Total; Checked=0 } } }
   $exact=@($HardwareIds | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) } | ForEach-Object { ([string]$_).Trim() })
@@ -552,13 +561,13 @@ function Update-DeviceWatchCatalogDrivers {
   if ($kind -ne 'driver') { continue }
   $provider=[string](Get-DWProperty $item 'Provider')
   if ($provider -match '^(Microsoft|Microsoft Corporation|Microsoft Windows)$') { continue }
-  if ((Test-DWProviderStop $ProgressState) -or $budget.Elapsed.TotalSeconds -ge $BudgetSeconds) { $stats.Skipped++; continue }
+  if ((Test-DWProviderStop $ProgressState) -or $budget.Elapsed.TotalSeconds -ge $BudgetSeconds) { $stats.Skipped++; Set-DWProperty $item 'CatalogResult' 'Stopped'; Set-DWProperty $item 'MatchDetails' ((([string](Get-DWProperty $item 'MatchDetails'))+' The Microsoft Update Catalog check stopped at its time limit before this device; it was not checked.').Trim()); continue }
   if ($null -ne $ProgressState) { $ProgressState['Phase']='Checking Microsoft Update Catalog for newer drivers...' }
   $r=Find-DeviceWatchCatalogDriver -HardwareIds @(Get-DWProperty $item 'PrivateHardwareIds') -CompatibleIds @(Get-DWProperty $item 'PrivateCompatibleIds') -InstalledVersion ([string](Get-DWProperty $item 'InstalledVersion')) -TimeoutSec $TimeoutSec -ProgressState $ProgressState -Cache $cache -Deadline $deadline
   if ($r.Status -eq 'NoKey') { continue }
   Set-DWProperty $item 'CatalogResult' ([string]$r.Status)
   if ($r.Status -eq 'Error' -and $r.PSObject.Properties['Unavailable'] -and $r.Unavailable) { Set-DWProperty $item 'CatalogUnavailable' $true }   # Round 12: lets a fresh Windows Update scan stand in (Option B)   # Round 11 review: other sources need to know whether the catalog was actually checked
-  if ($r.Status -eq 'Stopped') { $stats.Skipped++; continue }
+  if ($r.Status -eq 'Stopped') { $stats.Skipped++; Set-DWProperty $item 'MatchDetails' ((([string](Get-DWProperty $item 'MatchDetails'))+' The Microsoft Update Catalog check stopped at its time limit before this device; it was not checked.').Trim()); continue }
   $stats.Checked++
   Set-DWProperty $item 'ManufacturerCheckedAt' ([DateTimeOffset]::Now.ToString('o'))
   $hasOffer=([string](Get-DWProperty $item 'Status') -eq 'Available')
@@ -780,7 +789,7 @@ function Update-DWCatalogFirmwareIdentity {
  $t=Get-DWRequestTimeout $Deadline $TimeoutSec; if ($t -le 0) { return }
  try {
   $key='fwsearch|'+$guid
-  if (-not $Cache.ContainsKey($key)) { $Cache[$key]=Get-DWCatalogSearch $guid $TimeoutSec 4 $ProgressState $Deadline }
+  if (-not $Cache.ContainsKey($key)) { $Cache[$key]=Get-DWCatalogSearch $guid $TimeoutSec 4 $ProgressState $Deadline -PauseLedger (Get-DWPauseLedger $Cache) }
   $hit=$null
   foreach ($row in @($Cache[$key].Rows | Select-Object -First 4)) {
    $t=Get-DWRequestTimeout $Deadline $TimeoutSec; if ($t -le 0) { break }

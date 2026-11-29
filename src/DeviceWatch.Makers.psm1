@@ -405,15 +405,14 @@ function Set-DeviceWatchAsusBoardFindings {
   # actually checked for this device and showed nothing newer; otherwise a newer compatible driver is not ruled out.
   $cat=[string](Get-DWAsusRowValue $row 'CatalogResult' '')
   $catChecked=($cat -in @('NotFound','Current','InstalledNewer','CompatibleOnly','CurrentUnconfirmed'))
-  # Round 12 (GPT Option B): when the catalog is unavailable, a fresh, complete Windows Update scan of this PC that
-  # included optional offers, was not restricted by policy and offered nothing for this device is the
-  # second source instead. Failed, partial, cancelled, stale or restricted scans never count.
-  $wuAt=[datetime]::MinValue;$wuProof=([string](Get-DWAsusRowValue $row 'WindowsUpdateProof' '') -eq 'NoOffer' -and [datetime]::TryParse([string](Get-DWAsusRowValue $row 'WindowsUpdateProofAt' ''),[Globalization.CultureInfo]::InvariantCulture,[Globalization.DateTimeStyles]::RoundtripKind,[ref]$wuAt) -and ([datetime]::UtcNow - $wuAt.ToUniversalTime()).TotalHours -lt 6 -and ([datetime]::UtcNow - $wuAt.ToUniversalTime()).TotalMinutes -gt -5)
-  $viaWu=($f.Result -eq 'UpToDate' -and -not $catChecked -and [bool](Get-DWAsusRowValue $row 'CatalogUnavailable' $false) -and $wuProof)
-  if ($f.Result -eq 'UpToDate' -and $prevEv -ne 'Possible' -and -not ($prevSt -eq 'Current' -and $prevEv -eq 'Current') -and -not $catChecked -and -not $viaWu) {
+  # Round 13 (GPT decision E, option B1): ASUS's newest plus no Windows Update offer does not establish that the
+  # installed driver is globally current. Only a completed catalog check does; otherwise each source's own result is
+  # reported and the device stays "Unable to verify". (Option B's "verified sources" claim is withdrawn.)
+  if ($f.Result -eq 'UpToDate' -and $prevEv -ne 'Possible' -and -not ($prevSt -eq 'Current' -and $prevEv -eq 'Current') -and -not $catChecked) {
+   $catWhy=if ($cat -eq 'Stopped') {' The Microsoft Update Catalog check stopped at its time limit before this device, so a newer compatible driver is not ruled out.'} elseif ([bool](Get-DWAsusRowValue $row 'CatalogUnavailable' $false)) {' The Microsoft Update Catalog was unavailable from this PC, so a newer compatible driver is not ruled out.'} else {' The Microsoft Update Catalog was not checked for this device here, so a newer compatible driver is not ruled out.'}
    $wp=[string](Get-DWAsusRowValue $row 'WindowsUpdateProof' '')
-   $wuWhy=switch ($wp) { 'NoOffer' {' The Windows Update scan that offered nothing is not recent enough to count.'} 'HiddenOffer' {' Windows Update has a driver offer for this device that was hidden on this PC.'} 'Restricted' {' Windows Update on this PC is restricted ('+[string](Get-DWAsusRowValue $row 'WindowsUpdatePolicy' '')+'), so a missing offer proves nothing.'} 'NotProof' {' The Windows Update scan did not complete, so a missing offer proves nothing.'} default {''} }
-   $row | Add-Member NoteProperty MatchDetails ((([string](Get-DWAsusRowValue $row 'MatchDetails' ''))+' '+$summary+' The Microsoft Update Catalog was not checked for this device here, so a newer compatible driver is not ruled out.'+$wuWhy).Trim()) -Force
+   $wuWhy=switch ($wp) { 'NoOffer' {' Windows Update (complete scan of this PC, optional drivers included, hidden offers not searched) offered no driver for this device; it offers only drivers targeted at this PC, so that does not show the driver is the newest.'} 'HiddenOffer' {' Windows Update has a driver offer for this device that was hidden on this PC.'} 'Restricted' {' Windows Update on this PC is restricted ('+[string](Get-DWAsusRowValue $row 'WindowsUpdatePolicy' '')+'), so a missing offer shows nothing.'} 'NotProof' {' The Windows Update scan did not complete, so a missing offer shows nothing.'} default {''} }
+   $row | Add-Member NoteProperty MatchDetails ((([string](Get-DWAsusRowValue $row 'MatchDetails' ''))+' '+$summary+$catWhy+$wuWhy).Trim()) -Force
    $row | Add-Member NoteProperty StatusLabel ('Latest ASUS driver installed ('+$f.Published+'); not confirmed as the newest') -Force
    continue
   }
@@ -426,12 +425,11 @@ function Set-DeviceWatchAsusBoardFindings {
   $row | Add-Member NoteProperty Status $(if ($f.Result -eq 'UpdateAvailable') {'Available'} else {'Current'}) -Force
   $row | Add-Member NoteProperty Evidence $f.Evidence -Force
   $row | Add-Member NoteProperty AvailableVersion $f.Published -Force
-  $row | Add-Member NoteProperty StatusLabel $(if ($f.Result -eq 'UpdateAvailable') {'Newer ASUS driver: '+$f.Published} elseif ($viaWu) {'Up to date '+[char]0x2014+' verified sources'} else {'Latest ASUS driver installed'}) -Force
+  $row | Add-Member NoteProperty StatusLabel $(if ($f.Result -eq 'UpdateAvailable') {'Newer ASUS driver: '+$f.Published} else {'Latest ASUS driver installed'}) -Force
   $row | Add-Member NoteProperty SourceName ('ASUS board support: '+$f.Package) -Force
   # Other sources' findings for this row (Microsoft Update Catalog, Intel) stay beside ASUS's answer.
   $prior=[string](Get-DWAsusRowValue $row 'MatchDetails' '')
-  $wuText=if ($viaWu) {' Verified sources: ASUS (this exact device on this board) and a Windows Update scan of this PC completed '+$wuAt.ToUniversalTime().ToString('yyyy-MM-dd HH:mm')+' UTC, including optional drivers, which offered no driver for this device (offers hidden on this PC are not searched). The Microsoft Update Catalog was unavailable, so it was not checked.'} else {''}
-  $row | Add-Member NoteProperty MatchDetails (($f.Reason+$wuText+$(if ($prior -and $prior -notmatch '^(Not verified|Review)$') {' Other sources: '+$prior} else {''})).Trim()) -Force
+  $row | Add-Member NoteProperty MatchDetails (($f.Reason+$(if ($prior -and $prior -notmatch '^(Not verified|Review)$') {' Other sources: '+$prior} else {''})).Trim()) -Force
   if ($PageUrl -and (Test-DeviceWatchMakerLink $PageUrl)) {$row | Add-Member NoteProperty ActionTarget $PageUrl -Force;$row | Add-Member NoteProperty SourceUrl $PageUrl -Force;$row | Add-Member NoteProperty ActionLabel 'Open the board''s driver page' -Force}
   $row | Add-Member NoteProperty ManufacturerCheckedAt ([datetime]::UtcNow.ToString('o')) -Force
  }

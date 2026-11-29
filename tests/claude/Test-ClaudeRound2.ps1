@@ -366,14 +366,26 @@ Invoke-ClaudeCase 'C-C11' 'Regression' 'Round 12: a catalog pause is not "no dri
         $script:DWCatalogFetcher = { param($u)
             if ($u -match 'DEV_2723') { $calls.canary++; return $full }
             if ($u -match 'updateid=') { return '<span id="ScopedViewHandler_driverModel">x</span><div id="driverhwIDs"><div> pci\ven_9999&amp;dev_0001 </div></div>' }
-            $calls.dev++; if ($calls.dev -le 2) { return $empty } else { return $full } }.GetNewClosure()
+            $calls.dev++; if ($calls.dev -le 3) { return $empty } else { return $full } }.GetNewClosure()
         try { $r1 = Find-DeviceWatchCatalogDriver -HardwareIds $hw -InstalledVersion '24.40.0.4' } finally { $script:DWCatalogFetcher = $null }
         $calls2 = @{ canary = 0 }; $cache = @{}
         $script:DWCatalogFetcher = { param($u) if ($u -match 'DEV_2723') { $calls2.canary++ }; return $empty }.GetNewClosure()
         try { $a = Find-DeviceWatchCatalogDriver -HardwareIds @('PCI\VEN_9999&DEV_0001') -Cache $cache; $b = Find-DeviceWatchCatalogDriver -HardwareIds @('PCI\VEN_9999&DEV_0002') -Cache $cache } finally { $script:DWCatalogFetcher = $null }
         [pscustomobject]@{ R1 = $r1.Status; Dev = $calls.dev; Canary = $calls.canary; A = $a.Status; B = $b.Status; AU = [bool]$a.Unavailable; Canary2 = $calls2.canary }
     } $empty $full $gU1 $devHw
-    @{ Pass = ($out.R1 -ne 'Error' -and $out.R1 -ne 'NotFound' -and $out.Dev -ge 3 -and $out.Canary -eq 1 -and $out.A -eq 'Error' -and $out.AU -and $out.B -eq 'Error' -and $out.Canary2 -eq 2); Detail = ('first=' + $out.R1 + ' deviceAsks=' + $out.Dev + ' canary=' + $out.Canary + ' | paused: ' + $out.A + '/' + $out.B + ' canaryAsks=' + $out.Canary2) }
+    @{ Pass = ($out.R1 -ne 'Error' -and $out.R1 -ne 'NotFound' -and $out.Dev -ge 4 -and $out.Canary -eq 1 -and $out.A -eq 'Error' -and $out.AU -and $out.B -eq 'Error' -and $out.Canary2 -eq 3); Detail = ('first=' + $out.R1 + ' deviceAsks=' + $out.Dev + ' canary=' + $out.Canary + ' | paused: ' + $out.A + '/' + $out.B + ' canaryAsks=' + $out.Canary2) }
+} $hasCatalog
+Invoke-ClaudeCase 'C-C12' 'Regression' 'Round 13: catalog pauses are bounded - 5 s then 20 s, at most 30 s per catalog stage, never past the deadline' {
+    $empty = '<html><span id="ctl00_catalogBody_searchDuration"></span><table></table></html>'
+    $out = & $provModule { param($empty)
+        $slept = New-Object 'System.Collections.Generic.List[int]'; $cache = @{}
+        $script:DWCatalogFetcher = { param($u) return $empty }.GetNewClosure(); $script:DWCatalogSleep = { param($s) $slept.Add([int]$s) }.GetNewClosure()
+        try { $st = @(foreach ($i in 1..5) { (Find-DeviceWatchCatalogDriver -HardwareIds @('PCI\VEN_9999&DEV_000' + $i) -Cache $cache).Status })
+              $late = Find-DeviceWatchCatalogDriver -HardwareIds @('PCI\VEN_9999&DEV_00AA') -Deadline ([datetime]::UtcNow.AddSeconds(3)) -Cache @{} }
+        finally { $script:DWCatalogFetcher = $null; $script:DWCatalogSleep = $null }
+        [pscustomobject]@{ Slept = @($slept.ToArray()); Status = $st; Late = $late.Status } } $empty
+    $total = ($out.Slept | Measure-Object -Sum).Sum
+    @{ Pass = ($out.Slept.Count -ge 2 -and $out.Slept[0] -eq 5 -and $out.Slept[1] -eq 20 -and $total -le 30 -and @($out.Status | Where-Object { $_ -ne 'Error' }).Count -eq 0 -and $out.Late -in @('Error', 'Stopped')); Detail = ('pauses=' + ($out.Slept -join ',') + ' total=' + $total + ' statuses=' + ($out.Status -join ',') + ' short-deadline=' + $out.Late) }
 } $hasCatalog
 Invoke-ClaudeCase 'C-C07' 'Regression' 'Catalog: network failure is reported as Error, never as a version claim' {
     $r = Invoke-CCatalog @{} $devHw
