@@ -404,12 +404,15 @@ function Set-DeviceWatchAsusBoardFindings {
   # A board-maker "latest installed" is up to date only when the global source (Microsoft Update Catalog) was
   # actually checked for this device and showed nothing newer; otherwise a newer compatible driver is not ruled out.
   $cat=[string](Get-DWAsusRowValue $row 'CatalogResult' '')
-  $catChecked=($cat -in @('NotFound','Current','InstalledNewer','CompatibleOnly','CurrentUnconfirmed'))
+  # Final review: only conclusive catalog evidence counts - nothing listed for this exact device (NotFound, after the
+  # check device confirmed the catalog answers), or the installed version equals/exceeds the newest exact match for
+  # this Windows and architecture. A compatible-ID-only match or an unconfirmed platform match is not conclusive.
+  $catChecked=($cat -in @('NotFound','Current','InstalledNewer'))
   # Round 13 (GPT decision E, option B1): ASUS's newest plus no Windows Update offer does not establish that the
   # installed driver is globally current. Only a completed catalog check does; otherwise each source's own result is
   # reported and the device stays "Unable to verify". (Option B's "verified sources" claim is withdrawn.)
   if ($f.Result -eq 'UpToDate' -and $prevEv -ne 'Possible' -and -not ($prevSt -eq 'Current' -and $prevEv -eq 'Current') -and -not $catChecked) {
-   $catWhy=if ($cat -eq 'Stopped') {' The Microsoft Update Catalog check stopped at its time limit before this device, so a newer compatible driver is not ruled out.'} elseif ([bool](Get-DWAsusRowValue $row 'CatalogUnavailable' $false)) {' The Microsoft Update Catalog was unavailable from this PC, so a newer compatible driver is not ruled out.'} else {' The Microsoft Update Catalog was not checked for this device here, so a newer compatible driver is not ruled out.'}
+   $catWhy=if ($cat -eq 'CompatibleOnly') {' The Microsoft Update Catalog matched this device only by a compatible ID, which does not show whether a newer driver for this exact device exists.'} elseif ($cat -eq 'CurrentUnconfirmed') {' The Microsoft Update Catalog''s newest match is not confirmed for this Windows version and architecture, so it does not show the installed driver is the newest.'} elseif ($cat -eq 'Stopped') {' The Microsoft Update Catalog check stopped at its time limit before this device, so a newer compatible driver is not ruled out.'} elseif ([bool](Get-DWAsusRowValue $row 'CatalogUnavailable' $false)) {' The Microsoft Update Catalog was unavailable from this PC, so a newer compatible driver is not ruled out.'} else {' The Microsoft Update Catalog was not checked for this device here, so a newer compatible driver is not ruled out.'}
    $wp=[string](Get-DWAsusRowValue $row 'WindowsUpdateProof' '')
    $wuWhy=switch ($wp) { 'NoOffer' {' Windows Update (complete scan of this PC, optional drivers included, hidden offers not searched) offered no driver for this device; it offers only drivers targeted at this PC, so that does not show the driver is the newest.'} 'HiddenOffer' {' Windows Update has a driver offer for this device that was hidden on this PC.'} 'Restricted' {' Windows Update on this PC is restricted ('+[string](Get-DWAsusRowValue $row 'WindowsUpdatePolicy' '')+'), so a missing offer shows nothing.'} 'NotProof' {' The Windows Update scan did not complete, so a missing offer shows nothing.'} default {''} }
    $row | Add-Member NoteProperty MatchDetails ((([string](Get-DWAsusRowValue $row 'MatchDetails' ''))+' '+$summary+$catWhy+$wuWhy).Trim()) -Force
