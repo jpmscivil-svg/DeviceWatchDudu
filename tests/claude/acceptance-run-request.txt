@@ -1,1 +1,2 @@
-Programme candidate regression replay requested 2026-11-29T22:47Z on dev/gpt-0.7.
+Baseline comparison: approved 0.6 release candidate, same private inventory and expected results.
+baseline: d2f8c864f1f3af4576329624e425b41551145394

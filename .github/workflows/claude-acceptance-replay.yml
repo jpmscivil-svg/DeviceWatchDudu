@@ -23,6 +23,18 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683   # v4.2.2, pinned
         with:
           persist-credentials: false
+          fetch-depth: 0
+      - name: Select the code under test (optional baseline commit from this branch's history, for comparisons)
+        shell: powershell
+        run: |
+          $req = Get-Content tests\claude\acceptance-run-request.txt -Raw
+          $m = [regex]::Match($req, '(?m)^baseline:\s*([0-9a-f]{40})\s*$')
+          if ($m.Success) {
+            $sha = $m.Groups[1].Value
+            git merge-base --is-ancestor $sha HEAD; if ($LASTEXITCODE -ne 0) { throw 'The baseline must be an ancestor of this branch.' }
+            git checkout $sha -- src tests/claude/Invoke-ClaudeAcceptanceReplay.ps1
+            'REPLAY code under test: baseline ' + $sha
+          } else { 'REPLAY code under test: ' + (git rev-parse HEAD) }
       - name: Replay the private inventory (aggregate only)
         shell: powershell
         env:
