@@ -431,13 +431,15 @@ function Get-DWCatalogPaging {
  return [pscustomobject]@{ Total=$raw; Page=1; Pages=$(if ($raw -ge 25) { 0 } else { 1 }); Raw=$raw; Ids=$ids; HasPaging=$false }
 }
 function Get-DWCatalogSearch {
- param([string]$Key,[int]$TimeoutSec,[int]$MaxPages=15,[hashtable]$ProgressState,[AllowNull()][object]$Deadline)
+ param([string]$Key,[int]$TimeoutSec,[int]$MaxPages=15,[hashtable]$ProgressState,[AllowNull()][object]$Deadline,[switch]$Fresh)
  $url='https://www.catalog.update.microsoft.com/Search.aspx?q='+[Uri]::EscapeDataString($Key)
  $t=Get-DWRequestTimeout $Deadline $TimeoutSec; if ($t -le 0) { throw 'DeviceWatchDeadline' }
- $html=Invoke-DWCatalogGet $url $t
+ $html=Invoke-DWCatalogGet $url $t -Fresh:$Fresh
  # Real PC replay (Round 11): the catalog intermittently answers "no results" for a device it lists. One fresh
  # retry before concluding that no driver exists.
- if ((Get-DWCatalogPaging $html).Total -eq 0) { Start-Sleep -Seconds 3; $t=Get-DWRequestTimeout $Deadline $TimeoutSec; if ($t -gt 0) { $html=Invoke-DWCatalogGet $url $t -Fresh } }   # -Fresh: the first answer must not be reused
+ # Round 12, owner's PC: after many searches in a row the catalog starts answering "no results" for a while, then
+ # recovers. An empty answer is asked again after a pause (5 s, then 20 s), never reused (-Fresh).
+ foreach ($pause in @(if ($null -ne $script:DWCatalogFetcher) { 0 } else { 5, 20 })) { if ((Get-DWCatalogPaging $html).Total -ne 0) { break }; if ((Get-DWRequestTimeout $Deadline $TimeoutSec) -le $pause) { break }; Start-Sleep -Seconds $pause; $t=Get-DWRequestTimeout $Deadline $TimeoutSec; if ($t -gt 0) { $html=Invoke-DWCatalogGet $url $t -Fresh } }
  $rows=New-Object 'System.Collections.Generic.List[object]'; $pageRows=Get-DWCatalogRows $html; foreach ($r in $pageRows) { $rows.Add($r) }   # Get-DWCatalogRows returns one array object; @() would nest it
  $paging=Get-DWCatalogPaging $html; $read=1; $total=$paging.Total; $pages=$paging.Pages; $consistent=$true
  $seenIds=New-Object 'System.Collections.Generic.HashSet[string]'; $rawRows=0
@@ -489,8 +491,14 @@ function Find-DeviceWatchCatalogDriver {
   if ($rows.Count -eq 0 -and $complete) {
    # Real PC replay (Round 11): some machines get "no results" for every catalog search. Before concluding that no
    # driver exists, a device the catalog always lists must return results; otherwise the catalog is unavailable.
-   if (-not $Cache.ContainsKey('canary')) { $Cache['canary']=$false; try { $c=Get-DWCatalogSearch 'PCI\VEN_8086&DEV_2723' $TimeoutSec 1 $ProgressState $Deadline; $Cache['canary']=([int]$c.Total -gt 0) } catch {} }
-   if (-not $Cache['canary']) { return [pscustomobject]@{ Status='Error'; Key=$key; Unavailable=$true } }
+   # Round 12, owner's PC: the catalog also pauses ("no results" for everything) after many searches, so an empty
+   # answer is only "no driver" if the check device answers right now (asked fresh, never from memory) and this
+   # device, asked again, is still empty. A failed check is remembered for a minute so a paused catalog costs one wait.
+   $now=[datetime]::UtcNow
+   if ($Cache.ContainsKey('canaryFailAt') -and ($now - [datetime]$Cache['canaryFailAt']).TotalSeconds -lt 60) { return [pscustomobject]@{ Status='Error'; Key=$key; Unavailable=$true } }
+   $c=$null; try { $c=Get-DWCatalogSearch 'PCI\VEN_8086&DEV_2723' $TimeoutSec 1 $ProgressState $Deadline -Fresh } catch {}
+   if ($null -eq $c -or [int]$c.Total -le 0) { $Cache['canaryFailAt']=[datetime]::UtcNow; return [pscustomobject]@{ Status='Error'; Key=$key; Unavailable=$true } }
+   $again=Get-DWCatalogSearch $key $TimeoutSec $MaxPages $ProgressState $Deadline -Fresh; $Cache[$searchKey]=$again; $search=$again; $rows=@($search.Rows); $complete=[bool]$search.Complete
   }
   if ($rows.Count -eq 0) { if ($complete) { return [pscustomobject]@{ Status='NotFound'; Key=$key } } else { return [pscustomobject]@{ Status='Unverified'; Key=$key; Complete=$false; Total=$search.Total; Checked=0 } } }
   $exact=@($HardwareIds | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) } | ForEach-Object { ([string]$_).Trim() })

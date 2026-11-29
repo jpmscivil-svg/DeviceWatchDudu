@@ -67,6 +67,8 @@ jobs:
           if ($x3.Code -ne 1 -or -not ($x3.Out -match 'falseClaims=1')) { throw 'R12: an exception marker must never excuse a claim' }
           $wo = @(powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\claude\Invoke-ClaudeAcceptanceReplay.ps1 -InventoryPath $path -RepoRoot . -WindowsUpdateFromThisPc); $wc = $LASTEXITCODE
           if ($wc -ne 2 -or -not ($wo -match 'for the owner''s PC, not CI')) { throw 'R12: the on-PC Windows Update replay must refuse to run on CI' }
+          $x4 = & $run (& $mk { param($x) $x.Records[0].Version = 'Windows Update offer' })
+          if ($x4.Code -ne 1 -or -not ($x4.Out -match 'mismatch record 0 version')) { throw 'R12: an expected Windows Update offer must not accept an update claimed from another source' }
           'R12 external exceptions and on-PC Windows Update guard PASS'
           $reject = [ordered]@{
             'no app list'          = @({ param($x) $x.PSObject.Properties.Remove('Apps') }, 'no Apps list')

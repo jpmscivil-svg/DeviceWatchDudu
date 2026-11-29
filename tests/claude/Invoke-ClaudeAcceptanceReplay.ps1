@@ -74,7 +74,7 @@ if ($WindowsUpdateFromThisPc) {
             if (@($chips | Where-Object { $c = $_; @($offerIds | Where-Object { $_.StartsWith($c) }).Count }).Count) { $items[$i] | Add-Member -NotePropertyName WindowsUpdateProof -NotePropertyValue 'NotProof' -Force }
         }
     }
-    $wuSummary = 'success=' + [bool]$scan.Success + ' partial=' + [bool]$scan.Partial + ' cancelled=' + [bool]$scan.Cancelled + ' timedOut=' + [bool]$scan.TimedOut + ' restricted=' + [bool]$(if ($scan.PSObject.Properties['PolicyRestricted']) { $scan.PolicyRestricted } else { $true }) + ' offers=' + @($scan.Updates).Count + ' noOfferProofs=' + @($items | Where-Object { [string]$_.WindowsUpdateProof -eq 'NoOffer' }).Count
+    $wuSummary = 'success=' + [bool]$scan.Success + ' partial=' + [bool]$scan.Partial + ' cancelled=' + [bool]$scan.Cancelled + ' timedOut=' + [bool]$scan.TimedOut + ' restricted=' + [bool]$(if ($scan.PSObject.Properties['PolicyRestricted']) { $scan.PolicyRestricted } else { $true }) + ' (' + $(if ($scan.PSObject.Properties['PolicyReason']) { [string]$scan.PolicyReason } else { 'not reported' }) + ') optional=' + [bool]$(if ($scan.PSObject.Properties['IncludesOptional']) { $scan.IncludesOptional } else { $false }) + ' offers=' + @($scan.Updates).Count + ' noOfferProofs=' + @($items | Where-Object { [string]$_.WindowsUpdateProof -eq 'NoOffer' }).Count
 }
 Say ('windows-update ' + $wuSummary)
 # Installed companion software comes from the export, never from the runner (G20).
@@ -121,7 +121,7 @@ foreach ($row in $items) {
         if ([string]$row.Evidence -notin @('Confirmed', 'Current') -or -not $approved) { $fails.Add('A4 component claim without Confirmed/Current evidence and an approved source (record ' + $row.ReplayIndex + ')') }
     }
     $recordResult[[int]$row.ReplayIndex] = $code[$r] + ' ' + [string]$f.Evidence
-    $recordDetail[[int]$row.ReplayIndex] = [pscustomobject]@{ Result = $code[$r]; Evidence = [string]$f.Evidence; Scope = [string]$f.Scope; Version = (Get-ReplayVersion ([string]$row.AvailableVersion)); Installed = (Get-ReplayVersion ([string]$row.InstalledVersion)); Why = ([string]$row.StatusLabel + ' | catalog=' + $(if ($row.PSObject.Properties['CatalogResult']) { [string]$row.CatalogResult } else { 'not checked' }) + ' | ' + [string]$f.Reason) }
+    $recordDetail[[int]$row.ReplayIndex] = [pscustomobject]@{ Result = $code[$r]; Evidence = [string]$f.Evidence; Scope = [string]$f.Scope; Version = (Get-ReplayVersion ([string]$row.AvailableVersion)); Installed = (Get-ReplayVersion ([string]$row.InstalledVersion)); WuOffer = [bool][string]$row.WindowsUpdateTitle; WuTitle = [string]$row.WindowsUpdateTitle; Why = ([string]$row.StatusLabel + ' | catalog=' + $(if ($row.PSObject.Properties['CatalogResult']) { [string]$row.CatalogResult } else { 'not checked' }) + ' | ' + [string]$f.Reason) }
 }
 # Physical devices. Withheld rows are physical devices too; they count as "unable to verify: name withheld".
 $phys = @{ UpdateAvailable = 0; UpToDate = 0; Unsupported = 0; CantCheck = 0 }; $notConnected = 0
@@ -194,6 +194,9 @@ if ($ExpectedPath) {
             if ([string]$e.Result -notin @('UPD', 'CUR', 'UNS', 'UNV')) { $bad = 'an expected Result is not UPD, CUR, UNS or UNV'; break }
             if (-not $e.PSObject.Properties['Scope'] -or [string]$e.Scope -notin @('Driver', 'Firmware', 'MakerApp', 'Support')) { $bad = 'an expected record lacks its Scope (Driver, Firmware, MakerApp or Support)'; break }
             $ev = if ($e.PSObject.Properties['Version']) { Get-ReplayVersion ([string]$e.Version) } else { '' }
+            # Round 12: Windows Update offers carry no version (Windows does not supply one); the expected result then
+            # names the source instead, and DeviceWatch's claim must come from a Windows Update offer.
+            if ($e.PSObject.Properties['Version'] -and [string]$e.Version -ceq 'Windows Update offer') { $ev = 'WU' }
             if ([string]$e.Result -eq 'UPD' -and -not $ev) { $bad = 'an expected "Update available" lacks the version that should be offered'; break }
             # Round 12: an external-source exception names a source that refuses automated clients. The expected result
             # stays the truth; a mismatch there is reported separately, and only when DeviceWatch made no claim.
@@ -227,6 +230,7 @@ if ($ExpectedPath) {
             $kind = ''
             if ($got.Result -ne $want.Result) { $kind = 'result' }
             elseif ($null -ne $wantScope -and $gotScope -ne $wantScope) { $kind = 'scope' }
+            elseif ($want.Version -ceq 'WU' -and $got.Result -eq 'UPD') { if (-not ($got.PSObject.Properties['WuOffer'] -and $got.WuOffer)) { $kind = 'version' } }
             elseif ($want.Version -and $got.Result -in @('UPD', 'CUR') -and $got.Version -ne $want.Version) { $kind = 'version' }
             if (-not $kind) { return 0 }
             $kinds.Add($what + ' ' + $ix + ' ' + $kind)
@@ -249,6 +253,7 @@ if ($ExpectedPath) {
         foreach ($k in $exKinds) { Say $k }
         # PRIVATE, owner's PC only: why each mismatched record got its result (names and versions included). Never in
         # the public acceptance workflow, where only opaque codes may be printed.
+        if ($ExplainMismatches -and $env:GITHUB_WORKFLOW -ne 'Claude acceptance replay') { foreach ($ix in @($recordDetail.Keys | Sort-Object)) { if ($recordDetail[$ix].WuOffer) { Write-Output ('DETAIL wu-offer record ' + $ix + ': ' + ($recordDetail[$ix].WuTitle -replace '\s+', ' ')) } } }
         if ($ExplainMismatches -and $env:GITHUB_WORKFLOW -ne 'Claude acceptance replay') { foreach ($k in $kinds) { if ($k -match '^record (\d+) ') { $d = $recordDetail[[int]$Matches[1]]; if ($d) { Write-Output ('DETAIL record ' + $Matches[1] + ' got ' + $d.Result + ': ' + $d.Why) } } } }
         Say ('expected checked=' + $seen.Count + ' apps=' + $appSeen.Count + ' misses=' + $miss + ' falseClaims=' + $wrong + ' externalExceptions=' + $exceptions)
         if ($miss -or $wrong) { $fails.Add('A5 manual check: ' + $miss + ' miss(es), ' + $wrong + ' false claim(s)'); $acceptance = 'FAILED' }

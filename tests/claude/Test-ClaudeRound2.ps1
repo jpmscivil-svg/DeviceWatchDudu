@@ -358,6 +358,23 @@ Invoke-ClaudeCase 'C-C06' 'Regression' 'Catalog: server-only, non-driver and non
     $r = Invoke-CCatalog $pages $devHw
     @{ Pass = ($r.Status -eq 'NotFound'); Detail = 'status=' + $r.Status }
 } $hasCatalog
+Invoke-ClaudeCase 'C-C11' 'Regression' 'Round 12: a catalog pause is not "no driver" - the check device is asked fresh, the device asked again; a failed check is not reused for other devices after a minute' {
+    $empty = '<html><span id="ctl00_catalogBody_searchDuration"></span><table></table></html>'
+    $full = New-CSearchHtml @((New-CRowSpec $gU1 '24.40.0.4'))
+    $out = & $provModule { param($empty, $full, $gU1, $hw)
+        $calls = @{ dev = 0; canary = 0 }
+        $script:DWCatalogFetcher = { param($u)
+            if ($u -match 'DEV_2723') { $calls.canary++; return $full }
+            if ($u -match 'updateid=') { return '<span id="ScopedViewHandler_driverModel">x</span><div id="driverhwIDs"><div> pci\ven_9999&amp;dev_0001 </div></div>' }
+            $calls.dev++; if ($calls.dev -le 2) { return $empty } else { return $full } }.GetNewClosure()
+        try { $r1 = Find-DeviceWatchCatalogDriver -HardwareIds $hw -InstalledVersion '24.40.0.4' } finally { $script:DWCatalogFetcher = $null }
+        $calls2 = @{ canary = 0 }; $cache = @{}
+        $script:DWCatalogFetcher = { param($u) if ($u -match 'DEV_2723') { $calls2.canary++ }; return $empty }.GetNewClosure()
+        try { $a = Find-DeviceWatchCatalogDriver -HardwareIds @('PCI\VEN_9999&DEV_0001') -Cache $cache; $b = Find-DeviceWatchCatalogDriver -HardwareIds @('PCI\VEN_9999&DEV_0002') -Cache $cache } finally { $script:DWCatalogFetcher = $null }
+        [pscustomobject]@{ R1 = $r1.Status; Dev = $calls.dev; Canary = $calls.canary; A = $a.Status; B = $b.Status; AU = [bool]$a.Unavailable; Canary2 = $calls2.canary }
+    } $empty $full $gU1 $devHw
+    @{ Pass = ($out.R1 -ne 'Error' -and $out.R1 -ne 'NotFound' -and $out.Dev -ge 3 -and $out.Canary -eq 1 -and $out.A -eq 'Error' -and $out.AU -and $out.B -eq 'Error' -and $out.Canary2 -eq 2); Detail = ('first=' + $out.R1 + ' deviceAsks=' + $out.Dev + ' canary=' + $out.Canary + ' | paused: ' + $out.A + '/' + $out.B + ' canaryAsks=' + $out.Canary2) }
+} $hasCatalog
 Invoke-ClaudeCase 'C-C07' 'Regression' 'Catalog: network failure is reported as Error, never as a version claim' {
     $r = Invoke-CCatalog @{} $devHw
     @{ Pass = ($r.Status -eq 'Error' -and -not ($r.PSObject.Properties['Version'])); Detail = 'status=' + $r.Status }

@@ -22,6 +22,10 @@ $sw.Restart(); $inp = Search-DeviceWatchUpdates -TimeoutSeconds 120; $inpMs = $s
 $i1 = ($iso.Success -and $inp.Success -and @($iso.Updates).Count -eq @($inp.Updates).Count -and $iso.Isolated)
 Write-Output ('CLAUDE-ISO I1 ' + $(if ($i1) {'PASS'} else {'FAIL'}) + ' isolated: success=' + $iso.Success + ' offers=' + @($iso.Updates).Count + ' ms=' + $isoMs + ' | in-process: success=' + $inp.Success + ' offers=' + @($inp.Updates).Count + ' ms=' + $inpMs + ' | notices=' + (@($iso.Notices) -join ' '))
 if (-not $i1) { $fail++ }
+# Round 12 (Option B): the evidence fields survive the separate process, matching the in-process scan.
+$i1b = ($iso.IncludesOptional -eq $inp.IncludesOptional -and $iso.PolicyRestricted -eq $inp.PolicyRestricted -and $iso.PolicyReason -eq $inp.PolicyReason -and [bool]$iso.CompletedAt -and $iso.IncludesOptional)
+Write-Output ('CLAUDE-ISO I1b ' + $(if ($i1b) {'PASS'} else {'FAIL'}) + ' isolated: optional=' + $iso.IncludesOptional + ' restricted=' + $iso.PolicyRestricted + ' (' + $iso.PolicyReason + ') completed=' + [bool]$iso.CompletedAt + ' | in-process: optional=' + $inp.IncludesOptional + ' restricted=' + $inp.PolicyRestricted)
+if (-not $i1b) { $fail++ }
 
 $state = [hashtable]::Synchronized(@{ CancelRequested = $false })
 $bg = Start-Bg $state

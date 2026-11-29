@@ -808,6 +808,9 @@ function Invoke-DeviceWatchUpdateSearchIsolated {
     try { $r=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($line[0].Substring(9))) | ConvertFrom-Json }
     catch { return (& $fail 'The Windows Update check process returned an unreadable result. Availability remains unverified.' $false $false) }
     $updates=@(foreach ($u in @($r.Updates)) { if ($null -ne $u) { $u | Add-Member -NotePropertyName HardwareIds -NotePropertyValue @($u.HardwareIds) -Force; $u } })
-    return [pscustomobject]@{Success=[bool]$r.Success;Partial=[bool]$r.Partial;Cancelled=[bool]$r.Cancelled;TimedOut=[bool]$r.TimedOut;Updates=$updates;Notices=@(@($r.Notices) | Where-Object { $_ });CheckedAt=[string]$r.CheckedAt;Isolated=$true}
+    # Round 12: the Option B evidence fields travel with the result; a missing field reads as "not proof".
+    $rv={param($n,$d) $p=$r.PSObject.Properties[$n]; if ($p -and $null -ne $p.Value) {$p.Value} else {$d}}
+    return [pscustomobject]@{Success=[bool]$r.Success;Partial=[bool]$r.Partial;Cancelled=[bool]$r.Cancelled;TimedOut=[bool]$r.TimedOut;Updates=$updates;Notices=@(@($r.Notices) | Where-Object { $_ });CheckedAt=[string]$r.CheckedAt;Isolated=$true
+        IncludesOptional=[bool](& $rv 'IncludesOptional' $false);IncludesHidden=[bool](& $rv 'IncludesHidden' $false);PolicyRestricted=[bool](& $rv 'PolicyRestricted' $true);PolicyReason=[string](& $rv 'PolicyReason' '');CompletedAt=[string](& $rv 'CompletedAt' '')}
 }
 Export-ModuleMember -Function Get-DeviceWatchInventory,Search-DeviceWatchUpdates,Merge-DeviceWatchUpdates,Test-DeviceWatchHardwareMatch,Invoke-DeviceWatchUpdateSearchIsolated
