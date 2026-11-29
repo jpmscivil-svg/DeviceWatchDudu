@@ -166,7 +166,9 @@ function Get-DWTapeFaultValue([string]$Fault, $Original) {
 function Invoke-DWTapePoint {
     # The one seam between DeviceWatch and the outside world. -Live is the real call; it receives -Argument.
     [CmdletBinding()]
-    param([Parameter(Mandatory = $true)][string]$Kind, [string]$Key = '', [Parameter(Mandatory = $true)][scriptblock]$Live, $Argument = $null, [scriptblock]$Keep = $null)
+    # -OnFault: for seams whose live code reports failure in its result instead of throwing (Windows Update), turns an
+    # injected fault into that same result shape, so a fault replays exactly as the real failure would.
+    param([Parameter(Mandatory = $true)][string]$Kind, [string]$Key = '', [Parameter(Mandatory = $true)][scriptblock]$Live, $Argument = $null, [scriptblock]$Keep = $null, [scriptblock]$OnFault = $null)
     $s = Get-DWTapeState
     if ($null -eq $s) { return (& $Live $Argument) }
     $Key = Protect-DWTapeKey $Key
@@ -200,6 +202,7 @@ function Invoke-DWTapePoint {
         [void]$s.FaultsUsed.Add($k + '=' + $fault)
         [void]$s.Failures.Add([pscustomobject]@{ Kind = $Kind; Key = $Key; Outcome = $fault; Injected = $true })
         $orig = if ($null -ne $entry -and $entry.Outcome -eq 'Ok') { ConvertFrom-DWTapeEntryValue $entry } else { '' }
+        if ($OnFault -and $fault -ne 'Malformed') { return (& $OnFault $fault) }
         $fv = Get-DWTapeFaultValue $fault $orig
         if ($null -eq $fv) { return }   # nothing, exactly like a live call that returned nothing
         return $fv

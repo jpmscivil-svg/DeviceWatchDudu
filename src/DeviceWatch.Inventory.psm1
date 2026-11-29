@@ -366,11 +366,16 @@ function Get-DWWindowsUpdateDriverPolicy {
     if ((& $read 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\DriverSearching' 'SearchOrderConfig') -eq '0') { $reasons.Add('driver downloads from Windows Update are turned off') }
     [pscustomobject]@{ Restricted=($reasons.Count -gt 0); Reason=($reasons -join '; ') }
 }
+function Get-DWUpdateFaultResult([string]$Fault) {
+    # The result a failed or timed-out Windows Update scan really returns (the scan reports failure; it never throws).
+    $t = ($Fault -eq 'Timeout')
+    [pscustomobject]@{ Success = $false; Partial = $false; Cancelled = $false; TimedOut = $t; Updates = @(); Notices = @($(if ($t) { 'The Windows Update scan timed out. Availability remains unverified.' } else { 'The Windows Update scan failed. Availability remains unverified.' })); CheckedAt = [datetime]::UtcNow.ToString('o'); Isolated = $false; IncludesOptional = $false; IncludesHidden = $false; PolicyRestricted = $false; PolicyReason = ''; CompletedAt = '' }
+}
 function Search-DeviceWatchUpdates {
     [CmdletBinding()]
     param([hashtable]$ProgressState,[ValidateRange(5,600)][int]$TimeoutSeconds=120,[scriptblock]$SessionFactory,[scriptblock]$PolicyReader)
     if ($SessionFactory -or $PolicyReader) { return (Search-DWUpdatesLive @PSBoundParameters) }   # unit tests drive the live code directly
-    Invoke-DWTapePoint -Kind 'windows-update' -Key 'search' -Argument $PSBoundParameters -Live { param($a) Search-DWUpdatesLive @a }
+    Invoke-DWTapePoint -Kind 'windows-update' -Key 'search' -Argument $PSBoundParameters -Live { param($a) Search-DWUpdatesLive @a } -OnFault ${function:Get-DWUpdateFaultResult}
 }
 function Search-DWUpdatesLive {
     [CmdletBinding()]
@@ -793,7 +798,7 @@ function Invoke-DeviceWatchUpdateSearchIsolated {
     # The same recorded input as the in-process search: in replay no child process is started.
     [CmdletBinding()]
     param([hashtable]$ProgressState,[ValidateRange(5,600)][int]$TimeoutSeconds=120)
-    Invoke-DWTapePoint -Kind 'windows-update' -Key 'search' -Argument $PSBoundParameters -Live { param($a) Invoke-DWUpdateSearchIsolatedLive @a }
+    Invoke-DWTapePoint -Kind 'windows-update' -Key 'search' -Argument $PSBoundParameters -Live { param($a) Invoke-DWUpdateSearchIsolatedLive @a } -OnFault ${function:Get-DWUpdateFaultResult}
 }
 function Invoke-DWUpdateSearchIsolatedLive {
     [CmdletBinding()]

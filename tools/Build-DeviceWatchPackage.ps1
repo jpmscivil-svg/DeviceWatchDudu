@@ -1,0 +1,87 @@
+﻿#requires -Version 5.1
+# CLAUDE-AUTHORED (Workstream H): builds the portable Windows distribution on a Windows machine or CI runner.
+#   DeviceWatch.exe  native launcher (C#, .NET Framework 4.x compiler that ships with Windows), icon, version info,
+#                    asInvoker manifest, GUI subsystem (no console)
+#   DeviceWatch-<version>-portable.zip  the launcher plus the application files (no tests, no local data)
+#   SHA256SUMS.txt   checksums of the zip and the executable
+# Unsigned. Nothing here bypasses SmartScreen or antivirus; Windows may warn about an unsigned download.
+[CmdletBinding()]
+param([string]$OutDir = '', [string]$Version = '0.9.0', [string]$Label = 'development', [string]$Commit = '')
+$ErrorActionPreference = 'Stop'; Set-StrictMode -Version 2.0
+$repo = Split-Path -Parent $PSScriptRoot
+if (-not $OutDir) { $OutDir = Join-Path $repo 'dist' }
+if (-not $Commit) { $Commit = (& git -C $repo rev-parse HEAD 2>$null) }
+$short = if ($Commit) { ([string]$Commit).Substring(0, [Math]::Min(7, ([string]$Commit).Length)) } else { 'local' }
+$numeric = (($Version -split '[^0-9]+' | Where-Object { $_ } | Select-Object -First 3) + @('0', '0', '0') | Select-Object -First 3) -join '.'
+$numeric += '.0'
+if (Test-Path $OutDir) { Remove-Item -LiteralPath $OutDir -Recurse -Force }
+$build = Join-Path $OutDir 'build'; $stage = Join-Path $OutDir 'DeviceWatch'
+[void][IO.Directory]::CreateDirectory($build); [void][IO.Directory]::CreateDirectory($stage)
+
+# ---- icon (drawn here; no binary files live in the repository) ----
+Add-Type -AssemblyName System.Drawing
+function New-DWIconImage([int]$s) {
+    $bmp = New-Object Drawing.Bitmap $s, $s, ([Drawing.Imaging.PixelFormat]::Format32bppArgb)
+    $g = [Drawing.Graphics]::FromImage($bmp)
+    $g.SmoothingMode = 'AntiAlias'; $g.Clear([Drawing.Color]::Transparent)
+    $r = [Math]::Max(2, [int]($s * 0.22)); $path = New-Object Drawing.Drawing2D.GraphicsPath
+    $w = $s - 1
+    $path.AddArc(0, 0, 2 * $r, 2 * $r, 180, 90); $path.AddArc($w - 2 * $r, 0, 2 * $r, 2 * $r, 270, 90); $path.AddArc($w - 2 * $r, $w - 2 * $r, 2 * $r, 2 * $r, 0, 90); $path.AddArc(0, $w - 2 * $r, 2 * $r, 2 * $r, 90, 90); $path.CloseFigure()
+    $brush = New-Object Drawing.Drawing2D.LinearGradientBrush ((New-Object Drawing.Point 0, 0), (New-Object Drawing.Point $s, $s), [Drawing.Color]::FromArgb(255, 31, 111, 235), [Drawing.Color]::FromArgb(255, 11, 46, 120))
+    $g.FillPath($brush, $path)
+    $pen = New-Object Drawing.Pen ([Drawing.Color]::White), ([Math]::Max(1.0, $s / 14.0))
+    $g.DrawRectangle($pen, [float]($s * 0.2), [float]($s * 0.24), [float]($s * 0.6), [float]($s * 0.4))
+    $g.DrawLine($pen, [float]($s * 0.38), [float]($s * 0.76), [float]($s * 0.62), [float]($s * 0.76))
+    $g.DrawLine($pen, [float]($s * 0.5), [float]($s * 0.64), [float]($s * 0.5), [float]($s * 0.76))
+    $check = New-Object Drawing.Pen ([Drawing.Color]::FromArgb(255, 63, 220, 120)), ([Math]::Max(1.5, $s / 10.0))
+    $check.StartCap = 'Round'; $check.EndCap = 'Round'
+    $g.DrawLines($check, [Drawing.PointF[]]@((New-Object Drawing.PointF ([float]($s * 0.33)), ([float]($s * 0.45))), (New-Object Drawing.PointF ([float]($s * 0.46)), ([float]($s * 0.56))), (New-Object Drawing.PointF ([float]($s * 0.68)), ([float]($s * 0.34)))))
+    $g.Dispose(); return $bmp
+}
+function Get-DWDib([Drawing.Bitmap]$bmp) {
+    $s = $bmp.Width; $rect = New-Object Drawing.Rectangle 0, 0, $s, $s
+    $data = $bmp.LockBits($rect, 'ReadOnly', ([Drawing.Imaging.PixelFormat]::Format32bppArgb))
+    $px = New-Object byte[] ($s * $s * 4); [Runtime.InteropServices.Marshal]::Copy($data.Scan0, $px, 0, $px.Length); $bmp.UnlockBits($data)
+    $ms = New-Object IO.MemoryStream; $bw = New-Object IO.BinaryWriter $ms
+    $mask = [int]([Math]::Ceiling($s / 32.0) * 4) * $s
+    $bw.Write([int]40); $bw.Write([int]$s); $bw.Write([int]($s * 2)); $bw.Write([int16]1); $bw.Write([int16]32); $bw.Write([int]0); $bw.Write([int]($s * $s * 4 + $mask)); $bw.Write([int]0); $bw.Write([int]0); $bw.Write([int]0); $bw.Write([int]0)
+    for ($y = $s - 1; $y -ge 0; $y--) { $bw.Write($px, $y * $s * 4, $s * 4) }   # bottom-up BGRA
+    $bw.Write((New-Object byte[] $mask)); $bw.Flush(); return , $ms.ToArray()
+}
+$images = @()
+foreach ($s in @(16, 24, 32, 48)) { $b = New-DWIconImage $s; $images += , @($s, (Get-DWDib $b)); $b.Dispose() }
+$big = New-DWIconImage 256; $pm = New-Object IO.MemoryStream; $big.Save($pm, [Drawing.Imaging.ImageFormat]::Png); $big.Dispose(); $images += , @(256, $pm.ToArray())
+$ico = Join-Path $build 'DeviceWatch.ico'
+$fs = [IO.File]::Create($ico); $w = New-Object IO.BinaryWriter $fs
+$w.Write([int16]0); $w.Write([int16]1); $w.Write([int16]$images.Count)
+$offset = 6 + 16 * $images.Count
+foreach ($im in $images) { $sz = [int]$im[0]; $bytes = [byte[]]$im[1]; $w.Write([byte]$(if ($sz -ge 256) { 0 } else { $sz })); $w.Write([byte]$(if ($sz -ge 256) { 0 } else { $sz })); $w.Write([byte]0); $w.Write([byte]0); $w.Write([int16]1); $w.Write([int16]32); $w.Write([int]$bytes.Length); $w.Write([int]$offset); $offset += $bytes.Length }
+foreach ($im in $images) { $w.Write([byte[]]$im[1]) }
+$w.Flush(); $fs.Dispose()
+
+# ---- launcher ----
+$gen = Join-Path $build 'BuildInfo.Generated.cs'
+[IO.File]::WriteAllText($gen, ('namespace DeviceWatchLauncher { internal static partial class BuildInfo { public const string NumericVersion = "' + $numeric + '"; public const string DisplayVersion = "' + $Version + '-' + $Label + '+' + $short + '"; } }'))
+$csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+if (-not (Test-Path $csc)) { $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework\v4.0.30319\csc.exe' }
+$exe = Join-Path $stage 'DeviceWatch.exe'
+& $csc /nologo /target:winexe /optimize+ /platform:anycpu ('/out:' + $exe) ('/win32icon:' + $ico) ('/win32manifest:' + (Join-Path $repo 'launcher\DeviceWatchLauncher.manifest')) /reference:System.Windows.Forms.dll (Join-Path $repo 'launcher\DeviceWatchLauncher.cs') $gen
+if ($LASTEXITCODE -ne 0 -or -not (Test-Path $exe)) { throw 'The launcher did not compile.' }
+
+# ---- application files (exactly what the app needs; never tests, local data or generated results) ----
+foreach ($f in @('Start-DeviceWatch.ps1', 'Start-DeviceWatch-Physical.ps1', 'Start-DeviceWatch.cmd', 'LICENSE', 'README.md', 'PRIVACY.md')) { Copy-Item -LiteralPath (Join-Path $repo $f) -Destination $stage }
+foreach ($d in @('src', 'ui', 'data', 'docs')) { Copy-Item -LiteralPath (Join-Path $repo $d) -Destination (Join-Path $stage $d) -Recurse }
+[void][IO.Directory]::CreateDirectory((Join-Path $stage 'tools'))
+foreach ($t in @('Set-DeviceWatchSearchKey.ps1', 'Set-DeviceWatchAi.ps1', 'Record-DeviceWatchTape.ps1', 'DeviceWatch-Knowledge.ps1')) { $src = Join-Path $repo ('tools\' + $t); if (Test-Path $src) { Copy-Item -LiteralPath $src -Destination (Join-Path $stage 'tools') } }
+$readme = "DeviceWatch Dudu $Version ($Label, commit $short)`r`n`r`nRun DeviceWatch.exe from this folder. Keep the folder together: the program needs the files next to it.`r`nWindows may warn that the publisher is unknown, because this build is not code-signed. That is expected.`r`nDeviceWatch only reads: it never installs drivers, flashes firmware or changes Windows settings.`r`n"
+[IO.File]::WriteAllText((Join-Path $stage 'READ-ME-FIRST.txt'), $readme)
+
+# ---- zip and checksums ----
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$zip = Join-Path $OutDir ('DeviceWatch-' + $Version + '-' + $short + '-portable.zip')
+[IO.Compression.ZipFile]::CreateFromDirectory($stage, $zip, [IO.Compression.CompressionLevel]::Optimal, $true)
+$sum = foreach ($f in @($zip, $exe)) { (Get-FileHash -Algorithm SHA256 -LiteralPath $f).Hash.ToLowerInvariant() + '  ' + $(if ($f -eq $exe) { 'DeviceWatch/DeviceWatch.exe' } else { Split-Path -Leaf $f }) }
+[IO.File]::WriteAllText((Join-Path $OutDir 'SHA256SUMS.txt'), (($sum -join "`n") + "`n"))
+Write-Output ('PACKAGE ' + $zip)
+Write-Output ('PACKAGE exe ' + $exe + ' version ' + $numeric + ' (' + $Version + '-' + $Label + '+' + $short + ')')
+$sum | ForEach-Object { Write-Output ('SHA256 ' + $_) }
