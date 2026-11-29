@@ -1,0 +1,29 @@
+# CLAUDE-AUTHORED: real Windows Update Agent integration (search only), each case in its own process.
+name: Claude WUA integration
+on:
+  workflow_dispatch:
+  push:
+    branches: ['claude/**', 'dev/**']
+permissions:
+  contents: read
+jobs:
+  wua:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4   # TODO: pin to a full commit SHA
+        with:
+          fetch-depth: 0
+      - name: Isolate WUA cancel crash (current vs baseline vs direct-protocol variants)
+        shell: powershell
+        run: |
+          $b = Join-Path $env:RUNNER_TEMP 'baseline-Inventory.psm1'
+          git show 31f5ffd4db7635d675e1e05d925793436eec5609:src/DeviceWatch.Inventory.psm1 | Set-Content -LiteralPath $b -Encoding UTF8
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\claude\Test-ClaudeWuaCancelCrash.ps1 -CurrentModule (Resolve-Path .\src\DeviceWatch.Inventory.psm1).Path -BaselineModule $b
+          if ($LASTEXITCODE -ne 0) { throw "WUA cancel gate failed" }
+      - name: Real WUA search cases (isolated child processes)
+        shell: powershell
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\claude\Test-ClaudeWuaIsolated.ps1 -RepoRoot .
+      - name: Windows Update process isolation prototype (fail-closed)
+        shell: powershell
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\claude\Test-ClaudeIsolation.ps1 -RepoRoot .

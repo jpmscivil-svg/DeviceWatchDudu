@@ -1,0 +1,34 @@
+# CLAUDE-AUTHORED: independent spot-check of public vendor sources (ASUS packages, Microsoft Update Catalog,
+# Intel Wi-Fi page) in Python, separate from DeviceWatch's own code. Public board model only; no private data.
+name: Claude independent source check
+on:
+  workflow_dispatch:
+  push:
+    branches: ['dev/gpt-0.6', 'dev/gpt-0.6-rc']
+    paths: ['tools/claude/independent_check.py', '.github/workflows/claude-independent-check.yml']
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683   # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Read the vendor sources
+        run: python3 tools/claude/independent_check.py
+  intel-from-windows:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - name: Can Windows PowerShell read Intel's Wi-Fi download page and release notes?
+        shell: powershell
+        run: |
+          $ProgressPreference = 'SilentlyContinue'
+          foreach ($u in @('https://www.intel.com/content/www/us/en/download/19351/intel-wireless-wi-fi-drivers-for-windows-10-and-windows-11.html', 'https://www.intel.com/content/www/us/en/download/19351.html', 'https://downloadmirror.intel.com/926939/ReleaseNotes_WiFi_24.70.0.pdf')) {
+            try { $r = Invoke-WebRequest -UseBasicParsing -TimeoutSec 60 -Uri $u -Headers @{ 'User-Agent' = 'DeviceWatch-independent-check' }
+              $t = [string]$r.Content; $m = [regex]::Match(($t -replace '<[^>]+>', ' ' -replace '\s+', ' '), 'The ([\d.]+) package installs the Wi-Fi driver version ([\d.]+) for the following Intel. Wireless Adapters:(.{0,400})')
+              'INTELWIN ' + $u + ' status=' + $r.StatusCode + ' bytes=' + $t.Length + ' sentence=' + $m.Success + $(if ($m.Success) { ' package=' + $m.Groups[1].Value + ' driver=' + $m.Groups[2].Value + ' AX211=' + ($m.Groups[3].Value -match 'AX211') } else { '' })
+            } catch { 'INTELWIN ' + $u + ' failed: ' + $_.Exception.Message }
+          }

@@ -1,0 +1,201 @@
+﻿# CLAUDE (Phase 1 item 1): reusable provider architecture, refactored incrementally.
+# Every provider declares Id, Makers, Stage, TestMatch and Invoke. The provider bodies are the existing,
+# tested checkers (unchanged); this module only lists them and runs them in order. The app (Core scan and
+# the physical view) and the acceptance replay call the SAME two runners, so the replay exercises the
+# application's own decision pipeline.
+Set-StrictMode -Version 2.0
+Import-Module (Join-Path $PSScriptRoot 'DeviceWatch.Providers.psm1')
+Import-Module (Join-Path $PSScriptRoot 'DeviceWatch.Physical.psm1')
+Import-Module (Join-Path $PSScriptRoot 'DeviceWatch.Makers.psm1')
+Import-Module (Join-Path $PSScriptRoot 'DeviceWatch.SourceMemory.psm1')
+function Get-DWPPValue($o, [string]$n, $d = $null) { if ($null -ne $o) { $p = $o.PSObject.Properties[$n]; if ($p -and $null -ne $p.Value) { return $p.Value } }; return $d }
+function New-DWPipelineProvider {
+    param([string]$Id, [string[]]$Makers, [ValidateSet('Hardware', 'Physical')][string]$Stage, [scriptblock]$TestMatch, [scriptblock]$Invoke)
+    if (-not $Id -or -not $Makers.Count -or -not $TestMatch -or -not $Invoke) { throw 'Incomplete provider contract.' }
+    [pscustomobject]@{ Id = $Id; Makers = $Makers; Stage = $Stage; TestMatch = $TestMatch; Invoke = $Invoke }
+}
+function New-DeviceWatchCheckContext {
+    # Everything a provider may depend on that is not the device itself. The app fills it from this PC;
+    # the acceptance replay fills it from the export (OS build, architecture, installed companion apps).
+    [CmdletBinding()]
+    param([hashtable]$ProgressState = @{}, [string]$BoardMaker = '', [string]$BoardProduct = '', [int]$WindowsBuild = 0, [string]$Architecture = '', [scriptblock]$InstalledReader = $null, [scriptblock]$Fetcher = $null, [scriptblock]$PageFetcher = $null, $SearchProvider = $null, [string]$RegistryPath = '', [switch]$PreserveComponents, [switch]$Refresh, [int]$DiscoveryCards = 15, [int]$PhysicalBudgetSeconds = 120)
+    if (-not $ProgressState.ContainsKey('CancelRequested')) { $ProgressState.CancelRequested = $false }
+    # G25: a platform given here (the replay's exported one) is applied to EVERY provider while the runners run.
+    $override = [bool]($WindowsBuild -and $Architecture)
+    $host0 = Get-DWHostPlatform
+    if (-not $WindowsBuild) { $WindowsBuild = [int]$host0.Build }
+    if (-not $Architecture) { $Architecture = [string]$host0.Arch }
+    $Architecture = $Architecture.ToUpperInvariant()
+    if (-not $RegistryPath) { $RegistryPath = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'DeviceWatch\sources.json' }
+    [pscustomobject]@{ ProgressState = $ProgressState; BoardMaker = $BoardMaker; BoardProduct = $BoardProduct; WindowsBuild = $WindowsBuild; Architecture = $Architecture; InstalledReader = $InstalledReader; Fetcher = $Fetcher; PageFetcher = $PageFetcher; SearchProvider = $SearchProvider; RegistryPath = $RegistryPath; PreserveComponents = [bool]$PreserveComponents; Refresh = [bool]$Refresh; DiscoveryCards = $DiscoveryCards; PhysicalBudgetSeconds = $PhysicalBudgetSeconds; Cache = @{}; PlatformOverride = $override }
+}
+function Use-DWPlatform($ctx, [scriptblock]$Body) {
+    if (-not $ctx.PlatformOverride) { return (& $Body) }
+    $prev = Set-DeviceWatchPlatformOverride -Build $ctx.WindowsBuild -Architecture $ctx.Architecture
+    try { return (& $Body) } finally { Restore-DeviceWatchPlatformOverride $prev }
+}
+function Test-DWPPStop($ctx) { $p = $ctx.ProgressState; return ([bool]$p.CancelRequested -or ($p.ContainsKey('DeadlineUtc') -and [datetime]::UtcNow -ge [datetime]$p.DeadlineUtc)) }
+# ---------------- Hardware stage: component rows (the 0.5.2 providers, unchanged) ----------------
+function Get-DeviceWatchHardwareProviders {
+    @(
+        (New-DWPipelineProvider 'microsoft-catalog' @('*') 'Hardware' { param($items, $ctx) $true } {
+            param($items, $ctx)
+            $ctx.ProgressState.Phase = 'Checking Microsoft Update Catalog for newer drivers...'; $ctx.ProgressState.Percent = 70
+            $budget = [int][Math]::Max(5, [Math]::Min(150, ([datetime]$ctx.ProgressState.DeadlineUtc - [datetime]::UtcNow).TotalSeconds - 25))
+            $sel = if ($ctx.PreserveComponents) { @($items | Where-Object { -not (Test-DWInternalComponent $_) -and ((Get-DWMakerProfile @($_.Name)) -in @($null, 'RME')) }) } else { $items }
+            Update-DeviceWatchCatalogDrivers -Items $sel -ProgressState $ctx.ProgressState -BudgetSeconds $budget }),
+        (New-DWPipelineProvider 'samsung-ssd' @('Samsung') 'Hardware' { param($items, $ctx) $true } { param($items, $ctx) Update-DeviceWatchSamsungFirmware -Items $items -ProgressState $ctx.ProgressState }),
+        (New-DWPipelineProvider 'asus-bios' @('ASUS') 'Hardware' { param($items, $ctx) [bool]$ctx.BoardMaker } { param($items, $ctx) Update-DeviceWatchAsusBios -Items $items -BoardMaker $ctx.BoardMaker -BoardProduct $ctx.BoardProduct -ProgressState $ctx.ProgressState }),
+        (New-DWPipelineProvider 'nvidia' @('NVIDIA') 'Hardware' { param($items, $ctx) $true } { param($items, $ctx) Update-DeviceWatchNvidiaDrivers -Items $items -ProgressState $ctx.ProgressState }),
+        (New-DWPipelineProvider 'rme' @('RME') 'Hardware' { param($items, $ctx) $true } { param($items, $ctx)
+            # The installed RME driver package version, from the context's reader (export or this PC).
+            $pkg = ''
+            try {
+                $e = (Get-DeviceWatchMakerAppCatalog).RME
+                $apps = if ($ctx.InstalledReader) { @(& $ctx.InstalledReader @($e.Names) @($e.Publishers)) } elseif (Get-Command Get-DeviceWatchInstalledMakerApps -ErrorAction SilentlyContinue) { @(Get-DeviceWatchInstalledMakerApps -ExactNames @($e.Names) -ExactPublishers @($e.Publishers)) } else { @() }
+                $v = @($apps | ForEach-Object { [string]$_.Version } | Select-Object -Unique); if ($v.Count -eq 1) { $pkg = $v[0] }
+            } catch {}
+            Update-DeviceWatchRmeDrivers -Items $items -ProgressState $ctx.ProgressState -PackageVersion $pkg }),
+        (New-DWPipelineProvider 'intel-wifi' @('Intel') 'Hardware' { param($items, $ctx) $true } { param($items, $ctx)
+            $a = @{ Items = $items; ProgressState = $ctx.ProgressState; Cache = $ctx.Cache; WindowsBuild = $ctx.WindowsBuild; Architecture = $ctx.Architecture }; if ($ctx.Fetcher) { $a.Fetcher = $ctx.Fetcher }
+            Update-DeviceWatchIntelWifiDrivers @a })
+    )
+}
+function Invoke-DeviceWatchHardwareProviders {
+    [CmdletBinding()]
+    param([AllowEmptyCollection()][object[]]$Items = @(), $Context, [object[]]$Providers = @(Get-DeviceWatchHardwareProviders))
+    $notices = New-Object 'System.Collections.Generic.List[string]'
+    $null = Use-DWPlatform $Context {
+        foreach ($p in $Providers) {
+            if (Test-DWPPStop $Context) { break }
+            if (-not (& $p.TestMatch $Items $Context)) { continue }
+            $r = @(& $p.Invoke $Items $Context) | Where-Object { $null -ne $_ -and $_.PSObject.Properties['Notices'] } | Select-Object -Last 1
+            foreach ($n in @(Get-DWPPValue $r 'Notices' @())) { if ($n) { $notices.Add([string]$n) } }
+        }
+    }
+    @($notices.ToArray())
+}
+# ---------------- Physical stage: one answer per physical device ----------------
+function Get-DWCardNames($card) { @($card.Name) + @($card.Components | ForEach-Object { $_.Name }) }
+function Test-DWCardAnswered($card, [hashtable]$makers) {
+    if ($makers.ContainsKey($card.Id) -and [string]$makers[$card.Id].Result -in @('UpdateAvailable', 'UpToDate')) { return $true }
+    return (@($card.Components | Where-Object { [string](Get-DWPPValue $_ 'Evidence' '') -in @('Confirmed', 'Current') }).Count -gt 0)
+}
+function Get-DWDiscoveryTarget($card) {
+    # Which component to look up, in which scope, with which installed version. Never Bluetooth or software
+    # devices: their names can be chosen by the user (G23).
+    if ($card.Internal -or [string](Get-DWPPValue $card 'ConnectionState' '') -eq 'Disconnected') { return $null }
+    foreach ($c in @($card.Components)) {
+        $enum = [string](Get-DWPPValue $c 'Enumerator' ''); $cat = [string](Get-DWPPValue $c 'Category' '')
+        if ($enum -match '^(BTH|SWD|ROOT)' -or $cat -match '(?i)bluetooth') { return $null }
+    }
+    foreach ($c in @($card.Components | Where-Object { [string](Get-DWPPValue $_ 'Evidence' '') -notin @('Confirmed', 'Current') })) {
+        $maker = @(Get-DeviceWatchDiscoveryMaker ([string](Get-DWPPValue $c 'Provider' '')))
+        if (-not $maker.Count) { continue }
+        $scope = if ([string](Get-DWPPValue $c 'Kind' '') -eq 'firmware') { 'Firmware' } else { 'Driver' }
+        # G28: the label sent to a search provider must come from the maker (device descriptor, EDID or the
+        # driver's own INF description), never from a name the user could have set.
+        $src = [string](Get-DWPPValue $c 'NameSource' '')
+        $cname = [string](Get-DWPPValue $c 'Name' '')
+        $trusted = ($src -in @('DeviceReported', 'MonitorEdid', 'InfDescription')) -and (Test-DWSearchSafeLabel $cname)
+        $model = if ($trusted) { $cname } else { @(@($cname, $card.Name) | Where-Object { Test-DWSearchSafeLabel ([string]$_) } | Select-Object -First 1) }
+        if (-not $model) { return $null }
+        $installed = [string](Get-DWPPValue $c 'MakerVersion' ''); if (-not $installed) { $installed = [string](Get-DWPPValue $c 'InstalledVersion' '') }
+        return [pscustomobject]@{ Maker = $maker[0]; Model = [string]@($model)[0]; Scope = $scope; Installed = $installed; RowId = [string](Get-DWPPValue $c 'Id' ''); LabelTrusted = [bool]$trusted }
+    }
+    return $null
+}
+function Get-DeviceWatchPhysicalProviders {
+    @(
+        (New-DWPipelineProvider 'maker-profiles' @('PreSonus', 'Elgato', 'Jabra', 'M-Audio', 'teVirtualMIDI') 'Physical' {
+            param($card, $ctx) $p = Get-DWMakerProfile (Get-DWCardNames $card); [bool]($p -and $p -ne 'RME')   # RME: the 0.5.2 hardware provider keeps its verified evidence
+        } {
+            param($card, $ctx, $rows, $makers)
+            $names = Get-DWCardNames $card
+            $ctx.ProgressState.Phase = 'Checking publisher for ' + $card.Name + '...'
+            $a = @{ Names = $names; Cache = $ctx.Cache; ProgressState = $ctx.ProgressState; Refresh = $ctx.Refresh; Architecture = $ctx.Architecture; WindowsBuild = $ctx.WindowsBuild }
+            if ($ctx.InstalledReader) { $a.InstalledReader = $ctx.InstalledReader }; if ($ctx.Fetcher) { $a.Fetcher = $ctx.Fetcher }
+            $f = Get-DeviceWatchMakerFinding @a
+            if ($null -eq $f) { return }
+            $rec = @{ Finding = $f; Names = $names; Installed = [string]$f.Installed; SearchProvider = $ctx.SearchProvider; RegistryPath = $ctx.RegistryPath; DeadlineUtc = [datetime]::UtcNow.AddSeconds(20); WindowsBuild = $ctx.WindowsBuild; Architecture = $ctx.Architecture; TrustedLabel = (Get-DWMakerProfileLabel $names) }
+            if ($ctx.PageFetcher) { $rec.Fetcher = $ctx.PageFetcher }
+            $f = Invoke-DeviceWatchSourceRecovery @rec
+            [void](Save-DeviceWatchUsedSource $f $names -RegistryPath $ctx.RegistryPath)
+            $makers[$card.Id] = $f
+        }),
+        (New-DWPipelineProvider 'asus-board-drivers' @('ASUS') 'Physical' { param($card, $ctx) $false } { param($card, $ctx, $rows, $makers) }),   # runs once per scan, see below
+        (New-DWPipelineProvider 'official-page-discovery' @('*') 'Physical' {
+            param($card, $ctx) $null -ne (Get-DWDiscoveryTarget $card)
+        } {
+            param($card, $ctx, $rows, $makers)
+            if (Test-DWCardAnswered $card $makers) { return }
+            $t = Get-DWDiscoveryTarget $card; if ($null -eq $t) { return }
+            $row = @($rows | Where-Object { [string](Get-DWPPValue $_ 'Id' '') -eq $t.RowId } | Select-Object -First 1)
+            if (-not $row.Count) { return }; $row = $row[0]
+            $note = { param($o, $n, $v) $o | Add-Member NoteProperty $n $v -Force }
+            $ctx.ProgressState.Phase = 'Looking for ' + $card.Name + ' on ' + $t.Maker + '''s site...'
+            $saved = Get-DeviceWatchRememberedSource -Product $t.Maker -Names @($t.Model) -Scope $t.Scope -RegistryPath $ctx.RegistryPath
+            if ($null -eq $saved -and $null -eq $ctx.SearchProvider) {
+                & $note $row 'MatchDetails' ((([string](Get-DWPPValue $row 'MatchDetails' '')) + ' Unable to verify: no official ' + $t.Maker + ' page is known for this model yet and web search is not configured.').Trim()); return
+            }
+            $a = @{ Maker = $t.Maker; Model = $t.Model; Scope = $t.Scope; Installed = $t.Installed; SearchProvider = $ctx.SearchProvider; RegistryPath = $ctx.RegistryPath; DeadlineUtc = [datetime]::UtcNow.AddSeconds(25); WindowsBuild = $ctx.WindowsBuild; Architecture = $ctx.Architecture; LabelTrusted = $t.LabelTrusted }
+            if ($ctx.PageFetcher) { $a.Fetcher = $ctx.PageFetcher }
+            $r = Find-DeviceWatchOfficialRelease @a
+            # The verdict lands on the component row itself, so the card's answer follows the normal rules.
+            if ($r.Result -in @('UpdateAvailable', 'UpToDate') -and -not [string](Get-DWPPValue $row 'WindowsUpdateTitle' '')) {
+                & $note $row 'Status' $(if ($r.Result -eq 'UpdateAvailable') { 'Available' } else { 'Current' })
+                & $note $row 'Evidence' $r.Evidence
+                & $note $row 'AvailableVersion' $r.Published
+                & $note $row 'StatusLabel' $(if ($r.Result -eq 'UpdateAvailable') { 'Newer ' + $t.Maker + ' ' + $t.Scope.ToLowerInvariant() + ': ' + $r.Published } else { 'Latest ' + $t.Maker + ' ' + $t.Scope.ToLowerInvariant() + ' installed' })
+            } elseif ($r.Evidence -eq 'Possible' -and [string](Get-DWPPValue $row 'Evidence' '') -in @('Unchecked', 'Unavailable', '')) { & $note $row 'Evidence' 'Possible' }
+            & $note $row 'MatchDetails' $(if ($r.Result -in @('UpdateAvailable', 'UpToDate')) { [string]$r.Reason } else { ((([string](Get-DWPPValue $row 'MatchDetails' '')) + ' ' + [string]$r.Reason).Trim()) })
+            if ($r.Found -and $r.SourceUrl) { & $note $row 'SourceName' ($t.Maker + ' official page'); & $note $row 'SourceUrl' $r.SourceUrl; & $note $row 'ActionTarget' $r.SourceUrl; & $note $row 'ActionLabel' 'Open the official page'; & $note $row 'OfficialMaker' $t.Maker; & $note $row 'SourceRecord' $r.Record }
+            & $note $row 'ManufacturerCheckedAt' ([datetime]::UtcNow.ToString('o'))
+        })
+    )
+}
+function Invoke-DeviceWatchPhysicalProviders {
+    # Runs the physical-stage providers over the cards built from the component rows. Returns the per-card
+    # findings (the app passes them to Get-DeviceWatchPhysicalCards). Rows are updated in place by the
+    # ASUS board-driver provider. Bounded by its own deadline; baseline results are never lost.
+    [CmdletBinding()]
+    param([AllowEmptyCollection()][object[]]$Rows = @(), [AllowEmptyCollection()][object[]]$Cards = @(), $Context, [object[]]$Providers = @(Get-DeviceWatchPhysicalProviders), [switch]$SkipBoard)
+    $makers = @{}; $ps = $Context.ProgressState
+    $null = Use-DWPlatform $Context {
+    $ps.DeadlineUtc = [datetime]::UtcNow.AddSeconds($Context.PhysicalBudgetSeconds); $ps.DeadlineExceeded = $false
+    $boardCardId = $null
+    if (-not $SkipBoard -and $Context.BoardMaker -and -not (Test-DWPPStop $Context)) {
+        $ps.Phase = 'Checking the motherboard maker''s driver list...'
+        $ba = @{ BoardMaker = $Context.BoardMaker; BoardProduct = $Context.BoardProduct; WindowsBuild = $Context.WindowsBuild; Architecture = $Context.Architecture; ProgressState = $ps }
+        if ($Context.Fetcher) { $ba.Fetcher = $Context.Fetcher }
+        $board = Get-DeviceWatchAsusBoardPackages @ba
+        $cmp = Compare-DeviceWatchAsusBoardDrivers -Board $board -Rows $Rows -BoardProduct $Context.BoardProduct -WindowsBuild $Context.WindowsBuild
+        if ($board.Complete) { [void](Save-DeviceWatchUsedSource ([pscustomobject]@{ Product = 'ASUS board'; Scope = 'Driver'; SourceUrl = $board.Url; Reason = 'listed' }) @($Context.BoardProduct) -RegistryPath $Context.RegistryPath) }
+        Set-DeviceWatchAsusBoardFindings -Rows $Rows -Comparison $cmp -PageUrl $board.Url
+        $boardCard = @($Cards | Where-Object { $_.Name -eq 'System BIOS / UEFI' } | Select-Object -First 1)
+        if ($boardCard.Count -eq 1 -and $board.Url) {
+            $f = @($cmp.Findings); $upd = @($f | Where-Object Result -eq 'UpdateAvailable').Count; $cur = @($f | Where-Object Result -eq 'UpToDate').Count
+            $summary = if ($cmp.Mapped) { 'ASUS lists ' + @($board.Packages).Count + ' driver packages for this board; ' + $f.Count + ' installed device(s) matched by hardware ID: ' + $upd + ' with a newer ASUS driver, ' + $cur + ' current.' + $(if ($cmp.Unmapped) { ' ' + $cmp.Unmapped + ' package(s) are newer than the local package map and were not compared.' } else { '' }) } else { $board.Reason }
+            $boardCardId = $boardCard[0].Id
+            $makers[$boardCardId] = [pscustomobject]@{ Product = 'ASUS board'; Scope = 'Driver packages'; Installed = 'Per device'; Published = 'Per device'; Result = 'CantCheck'; Evidence = 'Unavailable'; Reason = $summary; SourceUrl = $board.Url; SourceDate = ''; UpdateMethod = 'Open the board''s driver page.' }
+        }
+    }
+    # Cards rebuilt after the board step so its row updates count as answers.
+    $current = @(ConvertTo-DeviceWatchPhysicalView -Rows $Rows -ShowInternal)   # Physical module: no dependency on the UI layer
+    $byId = @{}; foreach ($c in $Cards) { $byId[$c.Id] = $c }
+    $discovered = 0
+    foreach ($card in $current) {
+        if (Test-DWPPStop $Context) { $ps.DeadlineExceeded = $true; break }
+        if ($card.Id -eq $boardCardId -or [string](Get-DWPPValue $card 'ConnectionState' '') -eq 'Disconnected') { continue }
+        foreach ($p in $Providers) {
+            if ($p.Id -eq 'official-page-discovery' -and $discovered -ge $Context.DiscoveryCards) { continue }
+            if (-not (& $p.TestMatch $card $Context)) { continue }
+            if ($p.Id -eq 'official-page-discovery') { if (Test-DWCardAnswered $card $makers) { continue }; $discovered++ }
+            $null = & $p.Invoke $card $Context $Rows $makers   # providers report through $makers and the rows only
+            if ($makers.ContainsKey($card.Id) -and $p.Id -ne 'official-page-discovery' -and [string]$makers[$card.Id].Result -in @('UpdateAvailable', 'UpToDate')) { break }
+        }
+    }
+    }
+    return , $makers
+}
+Export-ModuleMember -Function New-DWPipelineProvider, New-DeviceWatchCheckContext, Get-DeviceWatchHardwareProviders, Invoke-DeviceWatchHardwareProviders, Get-DeviceWatchPhysicalProviders, Invoke-DeviceWatchPhysicalProviders, Get-DWDiscoveryTarget

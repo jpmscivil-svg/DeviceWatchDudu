@@ -1,0 +1,50 @@
+# CLAUDE-AUTHORED: trusted acceptance replay. Manual only, owner only, aggregate output only.
+# The private inventory lives in the repository secret DW_ACCEPTANCE_INVENTORY (the JSON written by
+# tools/Export-AcceptanceInventory.ps1 after the owner has reviewed it; the compressed "DWGZ1:" form fits the 48 KB
+# secret limit). Public-repository logs are public: only opaque indexes and enum codes are printed, never versions. It is written to the runner's temp
+# folder, never echoed, never uploaded as an artifact, and deleted at the end of the job.
+name: Claude acceptance replay
+on:
+  workflow_dispatch:
+  # A manual workflow can only be dispatched once it is on main, and nothing reaches main before acceptance. Until
+  # then a run is requested by changing this one file on the reviewed branch (the actor check below still applies).
+  push:
+    branches: ['dev/gpt-0.6', 'dev/gpt-0.6-rc']
+    paths: ['tests/claude/acceptance-run-request.txt']
+permissions:
+  contents: read
+jobs:
+  replay:
+    # Round 9 review: private data is only processed by reviewed code on a protected line of history.
+    if: github.actor == github.repository_owner && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev/gpt-0.6' || github.ref == 'refs/heads/dev/gpt-0.6-rc')
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683   # v4.2.2, pinned
+        with:
+          persist-credentials: false
+      - name: Replay the private inventory (aggregate only)
+        shell: powershell
+        env:
+          DW_ACCEPTANCE_INVENTORY: ${{ secrets.DW_ACCEPTANCE_INVENTORY }}
+          DW_ACCEPTANCE_EXPECTED: ${{ secrets.DW_ACCEPTANCE_EXPECTED }}
+        run: |
+          if (-not $env:DW_ACCEPTANCE_INVENTORY) { throw 'Secret DW_ACCEPTANCE_INVENTORY is not set; nothing was replayed.' }
+          $path = Join-Path $env:RUNNER_TEMP ('acceptance-' + [guid]::NewGuid().ToString('N') + '.json')
+          try {
+            [IO.File]::WriteAllText($path, $env:DW_ACCEPTANCE_INVENTORY)
+            $env:DW_ACCEPTANCE_INVENTORY = $null
+            # Expected results from Claude's same-day manual check (index + result code only). Optional: without them
+            # the run reports "RELEASE ACCEPTANCE: NOT ESTABLISHED" and the job fails (exit 3).
+            $exp = ''
+            if ($env:DW_ACCEPTANCE_EXPECTED) { $exp = $path + '.expected.json'; [IO.File]::WriteAllText($exp, $env:DW_ACCEPTANCE_EXPECTED); $env:DW_ACCEPTANCE_EXPECTED = $null }
+            # Only lines the replay itself writes with the REPLAY prefix are shown; anything else is dropped.
+            # An empty argument is dropped by Windows PowerShell when calling a program, so -ExpectedPath is only added when set.
+            $a = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', '.\tests\claude\Invoke-ClaudeAcceptanceReplay.ps1', '-InventoryPath', $path, '-RepoRoot', '.'); if ($exp) { $a += @('-ExpectedPath', $exp) }
+            $lines = @(powershell.exe @a 2>&1 | ForEach-Object { [string]$_ })
+            $code = $LASTEXITCODE
+            $lines | Where-Object { $_ -match '^REPLAY ' } | ForEach-Object { $_ }
+            'REPLAY (suppressed ' + @($lines | Where-Object { $_ -notmatch '^REPLAY ' }).Count + ' other output lines)'
+            if ($code -eq 3) { throw 'Pipeline integrity passed, but RELEASE ACCEPTANCE IS NOT ESTABLISHED: add the expected results from the same-day manual check (secret DW_ACCEPTANCE_EXPECTED).' }
+            if ($code -ne 0) { throw "Replay failed (exit $code)" }
+          } finally { Remove-Item -LiteralPath $path, ($path + '.expected.json') -Force -ErrorAction SilentlyContinue }

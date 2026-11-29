@@ -1,0 +1,17 @@
+# CLAUDE-AUTHORED: probe RME downloads page and driver package metadata (read-only, nothing installed).
+name: Claude RME probe
+on:
+  workflow_dispatch:
+  push:
+    branches: ['claude/**']
+    paths: ['tests/claude/Probe-ClaudeRme.ps1', '.github/workflows/claude-rme-probe.yml']
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4   # TODO: pin to a full commit SHA
+      - shell: powershell
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\claude\Probe-ClaudeRme.ps1

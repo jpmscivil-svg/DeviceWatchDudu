@@ -176,3 +176,8 @@ foreach ($mode in @('Failure','Prerelease','Draft','BadTag')) {
     Assert-True (($rejected.Report | ConvertTo-Json -Depth 8) -notmatch 'TEST-ONLY-SERIAL|private\.exe|STALE-NOTES') 'Failures do not disclose details or retain stale notes.'
 }
 Write-Host ("PASS: {0} checks; synthetic data only, no live scan or update requests." -f $script:checks)
+
+# Independent adversarial QA must pass; an assertion throws and fails the Windows CI step.
+$independentQA = Join-Path $PSScriptRoot 'Test-GptIndependent.ps1'
+if (-not (Test-Path -LiteralPath $independentQA -PathType Leaf)) { throw 'Independent GPT QA suite is missing.' }
+& $independentQA

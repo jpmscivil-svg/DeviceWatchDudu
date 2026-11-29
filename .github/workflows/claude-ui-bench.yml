@@ -1,0 +1,35 @@
+# CLAUDE-AUTHORED: UI responsiveness benchmark (synthetic rows, no scan, no network).
+name: Claude UI benchmark
+on:
+  workflow_dispatch:
+  push:
+    branches: ['claude/**', 'dev/**']
+permissions:
+  contents: read
+jobs:
+  bench:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4   # TODO: pin to a full commit SHA
+      - name: UI benchmark (fail-closed only on script error)
+        shell: powershell
+        run: |
+          powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File .\tests\claude\Measure-ClaudeView.ps1 -RepoRoot . -Label $env:GITHUB_SHA.Substring(0,7) -OutFile claude-view.json
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $results=@((Get-Content claude-view.json -Raw | ConvertFrom-Json).Results)
+          $results | ForEach-Object { 'CLAUDE-VIEW-ROW ' + ($_ | ConvertTo-Json -Compress) }
+          $at1000=@($results | Where-Object Rows -eq 1000)
+          if ($at1000.Count -ne 1 -or $null -eq $at1000[0].IgnoreToggleMs -or $at1000[0].Status -ne 'OK' -or [double]$at1000[0].IgnoreToggleMs -ge 100) { throw 'Missing, failed or >=100ms Ignore benchmark at 1000 rows' }
+      - name: Physical-device view benchmark (fail-closed at 1000 rows)
+        if: ${{ !cancelled() }}
+        shell: powershell
+        timeout-minutes: 10
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'physical-view.json'
+          powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File .\Start-DeviceWatch-Physical.ps1 -Demo -BenchmarkRows '200,1000,2000' -BenchmarkOut $out | Out-Null
+          if ($LASTEXITCODE) { throw "Physical benchmark failed (exit $LASTEXITCODE)" }
+          $results = @((Get-Content $out -Raw | ConvertFrom-Json) | ForEach-Object { $_ })   # PS 5.1 emits a JSON array as one object
+          $results | ForEach-Object { 'CLAUDE-PHYSICAL-VIEW-ROW ' + ($_ | ConvertTo-Json -Compress) }
+          $at1000 = @($results | Where-Object Rows -eq 1000)
+          if ($at1000.Count -ne 1 -or $at1000[0].Status -ne 'OK' -or [double]$at1000[0].IgnoreToggleMedianMs -ge 100 -or [int]$at1000[0].IgnoredCount -ne 10) { throw 'Physical view: missing, failed or >=100 ms Ignore at 1000 rows' }

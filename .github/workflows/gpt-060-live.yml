@@ -1,0 +1,26 @@
+name: DeviceWatch 0.6 publisher evidence
+on:
+  workflow_dispatch:
+  push:
+    branches: ['dev/gpt-0.6', 'dev/gpt-0.6-rc']
+permissions:
+  contents: read
+jobs:
+  public-source-probes:
+    runs-on: windows-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check generic commit identity and public source
+        shell: powershell
+        run: .\tools\Test-PublicSource.ps1 -CheckCommit
+      - name: Live publisher checks (fail closed)
+        shell: powershell
+        run: .\tests\Test-GptMakerLive.ps1
+      - name: Tavily own-key live search (skips unless the owner has set the key and terms secrets)
+        if: ${{ !cancelled() }}
+        shell: powershell
+        env:
+          DW_TAVILY_TEST_KEY: ${{ secrets.DW_TAVILY_TEST_KEY }}
+          DW_TAVILY_TERMS_APPROVED: ${{ secrets.DW_TAVILY_TERMS_APPROVED }}
+        run: .\tests\Test-GptSearchLive.ps1

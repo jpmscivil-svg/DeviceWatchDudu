@@ -1,0 +1,184 @@
+# CLAUDE-AUTHORED: probe Microsoft Update Catalog page structure (generic hardware IDs only).
+name: Claude catalog live check
+on:
+  workflow_dispatch:
+  push:
+    branches: ['claude/**', 'dev/**']
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4   # TODO: pin to a full commit SHA
+      - name: Live catalog lookup through DeviceWatch code (fail-closed)
+        shell: powershell
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\claude\Test-ClaudeCatalogLive.ps1 -RepoRoot .
+      - name: Acceptance replay on a SYNTHETIC inventory (proves the replay path; aggregate only)
+        if: ${{ !cancelled() }}
+        shell: powershell
+        timeout-minutes: 30
+        run: |
+          $inv = [ordered]@{ schemaVersion = 2; ReviewRequired = $true; Board = $null; Platform = [ordered]@{ WindowsBuild = 26100; Architecture = 'AMD64' }
+            Apps = @([ordered]@{ Name = 'Stream Deck'; Publisher = 'Elgato'; Version = '7.5.1.22901' })
+            Devices = @(
+            [ordered]@{ Maker = 'NVIDIA'; Model = 'NVIDIA GeForce RTX 4070'; Scope = 'Driver'; Class = 'Graphics'; ProductIds = @('PCI\VEN_10DE&DEV_2786'); RawVersion = '32.0.15.6094'; MakerVersion = '560.94'; Group = 1; PhysicalName = ''; PnpClass = 'Display'; Enumerator = 'PCI'; Method = ''; HasProblem = $false },
+            [ordered]@{ Maker = 'Elgato'; Model = 'Stream Deck XL'; Scope = 'Driver'; Class = 'Human interface'; ProductIds = @('USB\VID_0FD9&PID_006C'); RawVersion = 'Not established'; MakerVersion = ''; Group = 2; PhysicalName = 'Stream Deck XL'; PnpClass = 'HIDClass'; Enumerator = 'USB'; Method = ''; HasProblem = $false },
+            [ordered]@{ Maker = 'Synthetic'; Model = 'Synthetic unknown widget'; Scope = 'Driver'; Class = 'Other devices'; ProductIds = @('USB\VID_FFFF&PID_FFFF'); RawVersion = '1.0.0.1'; MakerVersion = ''; Group = 3; PhysicalName = ''; PnpClass = 'USB'; Enumerator = 'USB'; Method = ''; HasProblem = $false });
+            Withheld = @([ordered]@{ Reason = 'BluetoothNameWithheld'; Scope = 'Driver'; Class = 'Bluetooth'; ConnectionState = 'Connected'; ProductIds = @(); Group = 4; Enumerator = 'BTHENUM' });
+            Accounting = [ordered]@{ InputRows = 4; DeviceRecords = 3; WithheldRecords = 1; Balanced = $true } }
+          # The secret form (gzip + base64, "DWGZ1:") is what the owner pastes; GitHub secrets are capped at 48 KB.
+          $json = $inv | ConvertTo-Json -Depth 6
+          $ms = New-Object IO.MemoryStream; $gz = New-Object IO.Compression.GZipStream ($ms, [IO.Compression.CompressionMode]::Compress)
+          $b = [Text.Encoding]::UTF8.GetBytes($json); $gz.Write($b, 0, $b.Length); $gz.Dispose()
+          $path = Join-Path $env:RUNNER_TEMP 'synthetic-acceptance.txt'; [IO.File]::WriteAllText($path, 'DWGZ1:' + [Convert]::ToBase64String($ms.ToArray()))
+          $res = Join-Path $env:RUNNER_TEMP 'synthetic-results.json'
+          $run = { param($e) $a = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', '.\tests\claude\Invoke-ClaudeAcceptanceReplay.ps1', '-InventoryPath', $path, '-RepoRoot', '.', '-BudgetSeconds', '300', '-ResultsOut', $res); if ($e) { $a += @('-ExpectedPath', $e) }
+            $o = @(powershell.exe @a); [pscustomobject]@{ Code = $LASTEXITCODE; Out = $o } }
+          $r0 = & $run ''; $r0.Out | Where-Object { $_ -match '^REPLAY (pipeline|devices|components|record|app|PASS|FAIL|RELEASE)' }
+          if ($r0.Code -ne 3) { throw "Synthetic replay without expected results should exit 3 (got $($r0.Code))" }
+          # Independent expectations for this synthetic PC: the old NVIDIA driver is an update, the other two cannot be
+          # verified, and the old Stream Deck app (7.5.1) is an update. The offered versions come from the private results file.
+          $got = [IO.File]::ReadAllText($res) | ConvertFrom-Json
+          $want = @('UPD', 'UNV', 'UNV'); for ($i = 0; $i -lt 3; $i++) { if ($got.Records[$i].Result -ne $want[$i]) { throw ('record ' + $i + ' is ' + $got.Records[$i].Result + ', expected ' + $want[$i]) } }
+          if (@($got.Apps).Count -ne 1 -or $got.Apps[0].Result -ne 'UPD' -or -not $got.Apps[0].Version -or -not $got.Records[0].Version) { throw 'Stream Deck app must be an update with a version, and the NVIDIA record must carry its offered version' }
+          $mk = { param([scriptblock]$edit) $d = [IO.File]::ReadAllText($res) | ConvertFrom-Json; $doc = [pscustomobject]@{ Records = @($d.Records | ForEach-Object { [pscustomobject]@{ Index = $_.Index; Result = $_.Result; Scope = $_.Scope; Version = $_.Version } }); Apps = @($d.Apps | ForEach-Object { [pscustomobject]@{ Index = $_.Index; Result = $_.Result; Version = $_.Version } }) }
+            & $edit $doc; $f = Join-Path $env:RUNNER_TEMP ('exp-' + [guid]::NewGuid().ToString('N') + '.json'); [IO.File]::WriteAllText($f, ($doc | ConvertTo-Json -Depth 5)); $f }
+          $ok = & $run (& $mk { param($x) })
+          $ok.Out | Where-Object { $_ -match '^REPLAY (expected|mismatch|FAIL|RELEASE)' }
+          if ($ok.Code -ne 0 -or -not ($ok.Out -match 'RELEASE ACCEPTANCE: ESTABLISHED')) { throw "Synthetic replay with matching expected results failed (exit $($ok.Code))" }
+          # Round 9 review negatives: a right result code with the wrong version, scope or app result must FAIL.
+          $fail = [ordered]@{
+            'record version' = @({ param($x) $x.Records[0].Version = '1.2.3' }, 'mismatch record 0 version')
+            'record scope'   = @({ param($x) $x.Records[0].Scope = 'Firmware' }, 'mismatch record 0 scope')
+            'app version'    = @({ param($x) $x.Apps[0].Version = '1.0.0' }, 'mismatch app 0 version')
+            'app result'     = @({ param($x) $x.Apps[0].Result = 'CUR' }, 'mismatch app 0 result') }
+          foreach ($k in $fail.Keys) { $o = & $run (& $mk $fail[$k][0]); 'R9 ' + $k + ': exit ' + $o.Code + ' ' + (@($o.Out | Where-Object { $_ -match 'mismatch|RELEASE' }) -join ' | ')
+            if ($o.Code -ne 1 -or -not ($o.Out -match 'RELEASE ACCEPTANCE: FAILED') -or -not ($o.Out -match [regex]::Escape($fail[$k][1]))) { throw ('R9: ' + $k + ' was not caught') } }
+          # Round 12 (GPT Option B): an external-source exception is reported separately and covers only a record where
+          # DeviceWatch made no claim; without the marker the same result is a miss; a claim is never excused.
+          $x1 = & $run (& $mk { param($x) $x.Records[1].Result = 'CUR'; $x.Records[1] | Add-Member External 'synthetic source refuses automated clients' })
+          'R12 exception: exit ' + $x1.Code + ' ' + (@($x1.Out | Where-Object { $_ -match 'exception|externalExceptions|RELEASE' }) -join ' | ')
+          if ($x1.Code -ne 0 -or -not ($x1.Out -match 'ESTABLISHED WITH 1 EXTERNAL-SOURCE EXCEPTION') -or -not ($x1.Out -match 'exception record 1 ') -or -not ($x1.Out -match 'misses=0 falseClaims=0 externalExceptions=1')) { throw 'R12: an external-source exception was not reported separately' }
+          $x2 = & $run (& $mk { param($x) $x.Records[1].Result = 'CUR' })
+          if ($x2.Code -ne 1 -or -not ($x2.Out -match 'misses=1 ')) { throw 'R12: without the exception marker the same result must be a miss' }
+          $x3 = & $run (& $mk { param($x) $x.Records[0].Result = 'UNV'; $x.Records[0].PSObject.Properties.Remove('Version'); $x.Records[0] | Add-Member External 'synthetic' })
+          if ($x3.Code -ne 1 -or -not ($x3.Out -match 'falseClaims=1')) { throw 'R12: an exception marker must never excuse a claim' }
+          $wo = @(powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\claude\Invoke-ClaudeAcceptanceReplay.ps1 -InventoryPath $path -RepoRoot . -WindowsUpdateFromThisPc); $wc = $LASTEXITCODE
+          if ($wc -ne 2 -or -not ($wo -match 'for the owner''s PC, not CI')) { throw 'R12: the on-PC Windows Update replay must refuse to run on CI' }
+          'R12 external exceptions and on-PC Windows Update guard PASS'
+          $reject = [ordered]@{
+            'no app list'          = @({ param($x) $x.PSObject.Properties.Remove('Apps') }, 'no Apps list')
+            'update without version' = @({ param($x) $x.Records[0].Version = '' }, 'lacks the version')
+            'record without scope' = @({ param($x) $x.Records[1].PSObject.Properties.Remove('Scope') }, 'lacks its Scope') }
+          foreach ($k in $reject.Keys) { $o = & $run (& $mk $reject[$k][0]); 'R9 ' + $k + ': exit ' + $o.Code + ' ' + (@($o.Out | Where-Object { $_ -match 'RELEASE' }) -join '')
+            if ($o.Code -ne 1 -or -not ($o.Out -match 'RELEASE ACCEPTANCE: NOT ESTABLISHED') -or -not ($o.Out -match [regex]::Escape($reject[$k][1]))) { throw ('R9: ' + $k + ' was not rejected') } }
+          if (@($r0.Out + $ok.Out | Where-Object { $_ -match '\d+\.\d+\.\d+' }).Count) { throw 'A replay output line carries a version number' }
+          'Round 9 replay checks PASS'
+          exit 0
+      - name: Acceptance replay grouping and A5 negatives (SYNTHETIC; G24, G27)
+        if: ${{ !cancelled() }}
+        shell: powershell
+        timeout-minutes: 15
+        run: |
+          # Group 1: two components of one device. Groups 2 and 3: two identical devices. Group 4: one visible and one withheld component.
+          $d = { param($m, $g) [ordered]@{ Maker = 'Synthetic'; Model = $m; Scope = 'Driver'; Class = 'Other devices'; ProductIds = @(); RawVersion = '1.0.0.1'; MakerVersion = ''; Group = $g; PhysicalName = ''; PnpClass = 'USB'; Enumerator = 'USB'; Method = ''; HasProblem = $false; CompatibleIds = @(); NameSource = 'Unknown' } }
+          $inv = [ordered]@{ schemaVersion = 2; ReviewRequired = $true; Board = $null; Platform = [ordered]@{ WindowsBuild = 19045; Architecture = 'ARM64' }; Apps = @()
+            Devices = @((& $d 'Synthetic dock A' 1), (& $d 'Synthetic dock A audio' 1), (& $d 'Synthetic pad' 2), (& $d 'Synthetic pad' 3), (& $d 'Synthetic hub' 4))
+            Withheld = @([ordered]@{ Reason = 'LabelNeedsReview'; Scope = 'Driver'; Class = 'Other devices'; ConnectionState = ''; ProductIds = @(); Group = 4; Enumerator = 'USB' })
+            Accounting = [ordered]@{ InputRows = 6; DeviceRecords = 5; WithheldRecords = 1; Balanced = $true } }
+          $path = Join-Path $env:RUNNER_TEMP 'synthetic-groups.json'; [IO.File]::WriteAllText($path, ($inv | ConvertTo-Json -Depth 6))
+          $sc = { param($j) $j.Replace('"Result":"UNV"}', '"Result":"UNV","Scope":"Driver"}').Replace('"Result":"OK"}', '"Result":"OK","Scope":"Driver"}') }
+          $all = Join-Path $env:RUNNER_TEMP 'exp-all.json'; [IO.File]::WriteAllText($all, (& $sc '{"Records":[{"Index":0,"Result":"UNV"},{"Index":1,"Result":"UNV"},{"Index":2,"Result":"UNV"},{"Index":3,"Result":"UNV"},{"Index":4,"Result":"UNV"}]}'))
+          $out = @(powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\claude\Invoke-ClaudeAcceptanceReplay.ps1 -InventoryPath $path -RepoRoot . -ExpectedPath $all -BudgetSeconds 300)
+          $code = $LASTEXITCODE; $out | Where-Object { $_ -match '^REPLAY (devices|records|RELEASE|PASS|FAIL|expected)' }
+          if ($code -ne 0) { throw "grouping replay failed (exit $code)" }
+          if (-not ($out -match 'totalDevices=4$')) { throw 'G24: expected 4 physical devices (5 visible components in 4 groups, withheld part of group 4)' }
+          $bad = @{
+            'empty' = '{"Records":[]}'; 'incomplete' = '{"Records":[{"Index":0,"Result":"UNV"}]}'
+            'duplicate' = '{"Records":[{"Index":0,"Result":"UNV"},{"Index":0,"Result":"UNV"},{"Index":2,"Result":"UNV"},{"Index":3,"Result":"UNV"},{"Index":4,"Result":"UNV"}]}'
+            'out-of-range' = '{"Records":[{"Index":0,"Result":"UNV"},{"Index":1,"Result":"UNV"},{"Index":2,"Result":"UNV"},{"Index":3,"Result":"UNV"},{"Index":9,"Result":"UNV"}]}'
+            'bad-code' = '{"Records":[{"Index":0,"Result":"OK"},{"Index":1,"Result":"UNV"},{"Index":2,"Result":"UNV"},{"Index":3,"Result":"UNV"},{"Index":4,"Result":"UNV"}]}' }
+          foreach ($k in $bad.Keys) {
+            $f = Join-Path $env:RUNNER_TEMP ('exp-' + $k + '.json'); [IO.File]::WriteAllText($f, (& $sc $bad[$k]))
+            $o = @(powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\claude\Invoke-ClaudeAcceptanceReplay.ps1 -InventoryPath $path -RepoRoot . -ExpectedPath $f -BudgetSeconds 300)
+            $c = $LASTEXITCODE; 'G27 ' + $k + ': exit ' + $c + ' ' + (@($o | Where-Object { $_ -match 'RELEASE ACCEPTANCE' }) -join '')
+            if ($c -ne 1 -or -not ($o -match 'RELEASE ACCEPTANCE: NOT ESTABLISHED')) { throw ('G27: ' + $k + ' expected results were not rejected') }
+          }
+          $o = @(powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\claude\Invoke-ClaudeAcceptanceReplay.ps1 -InventoryPath $path -RepoRoot . -BudgetSeconds 300)
+          if ($LASTEXITCODE -ne 3 -or -not ($o -match 'RELEASE ACCEPTANCE: NOT ESTABLISHED')) { throw 'G27: a run without expected results must not count as acceptance (exit 3)' }
+          'G24/G27 replay checks PASS'
+          exit 0   # the last replay intentionally exited 3; do not let it become the step's exit code
+      - name: Real-PC shapes on a SYNTHETIC inventory (RME placeholder INF, Stream Deck app; live sources)
+        if: ${{ !cancelled() }}
+        shell: powershell
+        timeout-minutes: 15
+        run: |
+          $inv = [ordered]@{ schemaVersion = 2; ReviewRequired = $true; Board = $null; Platform = [ordered]@{ WindowsBuild = 26100; Architecture = 'AMD64' }
+            Apps = @([ordered]@{ Name = 'RME MADIface USB'; Publisher = 'RME Intelligent Audio Solutions'; Version = '0.9.800.0' }, [ordered]@{ Name = 'Elgato Stream Deck'; Publisher = 'Corsair Memory, Inc.'; Version = '7.5.0.20000' })
+            Devices = @(
+              [ordered]@{ Maker = 'RME'; Model = 'RME UFX+ USB 3.0'; Scope = 'Driver'; Class = 'Audio'; ProductIds = @('USB\VID_2A39&PID_3FC1'); RawVersion = '1.0.0.0'; MakerVersion = ''; Group = 1; PhysicalName = ''; PnpClass = 'MEDIA'; Enumerator = 'USB'; Method = 'Windows PnP and signed-driver inventory'; HasProblem = $false; CompatibleIds = @(); NameSource = 'Unknown' },
+              [ordered]@{ Maker = 'Microsoft'; Model = 'Stream Deck'; Scope = 'Driver'; Class = 'Keyboards, mice and input'; ProductIds = @('USB\VID_0FD9&PID_0080'); RawVersion = '10.0.26100.1'; MakerVersion = ''; Group = 2; PhysicalName = 'Stream Deck'; PnpClass = 'HIDClass'; Enumerator = 'USB'; Method = 'Windows PnP and signed-driver inventory'; HasProblem = $false; CompatibleIds = @(); NameSource = 'DeviceReported' })
+            Withheld = @(); Accounting = [ordered]@{ InputRows = 2; DeviceRecords = 2; WithheldRecords = 0; Balanced = $true } }
+          $path = Join-Path $env:RUNNER_TEMP 'synthetic-realpc.json'; [IO.File]::WriteAllText($path, ($inv | ConvertTo-Json -Depth 6))
+          $res = Join-Path $env:RUNNER_TEMP 'synthetic-realpc-results.json'
+          $o = @(powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\claude\Invoke-ClaudeAcceptanceReplay.ps1 -InventoryPath $path -RepoRoot . -BudgetSeconds 300 -ResultsOut $res -SyntheticReasons)
+          $o | Where-Object { $_ -match '^(REPLAY (record|app|FAIL)|SYNTHETIC)' }
+          $r = [IO.File]::ReadAllText($res) | ConvertFrom-Json
+          if ($r.Apps[0].Result -ne 'UPD') { throw 'RME driver package 0.9.800.0 with placeholder INF must be an update' }
+          if ($r.Apps[1].Result -notin @('UPD', 'CUR')) { throw 'A device-named Stream Deck must get its Stream Deck app checked' }
+          'Real-PC shapes PASS'
+          exit 0
+      - name: Owner exporter end to end on this runner (output never printed; replay aggregate only)
+        if: ${{ !cancelled() }}
+        shell: powershell
+        timeout-minutes: 25
+        run: |
+          # Runs exactly what the owner will run, through the same .cmd, then feeds the compressed secret form to the replay.
+          $dir = Join-Path $env:LOCALAPPDATA 'DeviceWatch\private-acceptance'
+          $before = @(if (Test-Path $dir) { Get-ChildItem $dir -File | ForEach-Object FullName })
+          $env:DW_CI_DIAGNOSTICS = '1'   # this runner's own devices only: stage error messages may be shown
+          $p = Start-Process cmd.exe -ArgumentList '/c', 'Run-DeviceWatch-Export.cmd', 'nopause' -Wait -PassThru -NoNewWindow -RedirectStandardOutput (Join-Path $env:RUNNER_TEMP 'export-out.txt')
+          Get-Content (Join-Path $env:RUNNER_TEMP 'export-out.txt') | Where-Object { $_ -match '^(Stage error|Devices:)' }
+          if ($p.ExitCode -ne 0) { throw "Exporter failed (exit $($p.ExitCode))" }
+          $new = @(Get-ChildItem $dir -File | Where-Object { $_.FullName -notin $before })
+          $json = @($new | Where-Object Name -like '*.json'); $sec = @($new | Where-Object Name -like '*.secret.txt')
+          if ($json.Count -ne 1 -or $sec.Count -ne 1) { throw 'Exporter must write exactly one readable and one compressed file' }
+          $d = [IO.File]::ReadAllText($json[0].FullName) | ConvertFrom-Json
+          if (@($d.Diagnostics.StageErrors).Count) { throw 'An inventory stage failed on this runner (see the Stage error lines)' }
+          if ($d.schemaVersion -ne 2 -or -not $d.Platform.WindowsBuild -or -not $d.Platform.Architecture -or -not $d.Accounting.Balanced) { throw 'Exporter output is not a balanced schema-2 inventory with a platform' }
+          $t = [IO.File]::ReadAllText($sec[0].FullName)
+          if (-not $t.StartsWith('DWGZ1:') -or $t.Length -gt 48000) { throw ('Compressed form missing or over the 48 KB secret limit (' + $t.Length + ' chars)') }
+          'EXPORT nameSources=' + (($d.Diagnostics.NameSources.PSObject.Properties | ForEach-Object { $_.Name + ':' + $_.Value }) -join ',') + ' stageErrors=' + @($d.Diagnostics.StageErrors).Count + ' groups=' + @($d.Devices | ForEach-Object Group | Select-Object -Unique).Count
+          if ($d.Diagnostics.Exporter -ne 'ids-2') { throw 'Export does not say which exporter wrote it' }
+          'EXPORT swcShapes=' + @($d.Diagnostics.SoftwareComponentIdShapes.PSObject.Properties).Count + ' ' + (($d.Diagnostics.SoftwareComponentIdShapes.PSObject.Properties | ForEach-Object { $_.Name + ':' + $_.Value }) -join ' ')
+          'EXPORT devices=' + @($d.Devices).Count + ' withheld=' + @($d.Withheld).Count + ' apps=' + @($d.Apps).Count + ' secretChars=' + $t.Length
+          $res = Join-Path $env:RUNNER_TEMP 'own-results.json'
+          $o = @(powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\claude\Invoke-ClaudeAcceptanceReplay.ps1 -InventoryPath $sec[0].FullName -RepoRoot . -BudgetSeconds 600 -ResultsOut $res)
+          $c = $LASTEXITCODE; $o | Where-Object { $_ -match '^REPLAY (pipeline|records|components|devices|FAIL|PASS|RELEASE)' }
+          if ($c -ne 3) { Remove-Item -LiteralPath $json[0].FullName, $sec[0].FullName -Force; throw "Replay of the runner's own export should pass A1-A4 and stop at NOT ESTABLISHED (exit 3); got $c" }
+          # On-PC acceptance launcher: finds the newest export and an expected*.secret.txt, runs the replay and
+          # writes an aggregate-only result file. Here the expected results are this runner's own first replay.
+          $r = [IO.File]::ReadAllText($res) | ConvertFrom-Json
+          $exp = [ordered]@{ Records = @($r.Records | ForEach-Object { $x = [ordered]@{ Index = $_.Index; Result = $_.Result; Scope = $_.Scope }; if ($_.Result -eq 'UPD') { $x.Version = $_.Version }; $x }); Apps = @($r.Apps | ForEach-Object { $x = [ordered]@{ Index = $_.Index; Result = $_.Result }; if ($_.Result -eq 'UPD') { $x.Version = $_.Version }; $x }) }
+          $expFile = Join-Path $dir 'expected-ci.secret.txt'; [IO.File]::WriteAllText($expFile, ($exp | ConvertTo-Json -Depth 5))
+          $p2 = Start-Process cmd.exe -ArgumentList '/c', 'Run-DeviceWatch-Acceptance.cmd', 'nopause' -Wait -PassThru -NoNewWindow -RedirectStandardOutput (Join-Path $env:RUNNER_TEMP 'accept-out.txt')
+          $rf = Join-Path $dir 'acceptance-result.txt'
+          $rl = @(if (Test-Path $rf) { Get-Content $rf })
+          $rl | Where-Object { $_ -match '^REPLAY (expected|RELEASE|FAIL|exit)' }
+          $df = Join-Path $dir 'acceptance-details.txt'; $pl = @(if (Test-Path $df) { Get-Content $df | Where-Object { $_ -match '^PROBE ' } }); $pl
+          if (-not @($pl | Where-Object { $_ -match '^PROBE catalog .* rows=' }).Count) { throw 'The on-PC catalog probe did not report the catalog page' }
+          Remove-Item -LiteralPath $df -Force -ErrorAction SilentlyContinue
+          $leak = @($rl | Where-Object { $_ -notmatch '^REPLAY ' })
+          Remove-Item -LiteralPath $json[0].FullName, $sec[0].FullName, $expFile, $rf, $res -Force -ErrorAction SilentlyContinue
+          if ($p2.ExitCode -notin @(0, 1) -or -not @($rl | Where-Object { $_ -match '^REPLAY expected checked=' }).Count -or $leak.Count) { throw ('On-PC acceptance launcher did not judge the export against the expected file (exit ' + $p2.ExitCode + '): ' + ((Get-Content (Join-Path $env:RUNNER_TEMP 'accept-out.txt') | Select-Object -Last 5) -join ' / ')) }
+          'ACCEPT launcher PASS (exit ' + $p2.ExitCode + '; 1 only if a live source answered differently between the two runs)'
+          'EXPORT end to end PASS'
+          exit 0
+      - name: Phase 1 live gate (ASUS map freshness, app releases, discovery; fail-closed)
+        if: ${{ !cancelled() }}
+        shell: powershell
+        run: |
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\claude\Test-ClaudePhase1Live.ps1 -RepoRoot .
+          if ($LASTEXITCODE -ne 0) { throw "Phase 1 live gate failed (exit $LASTEXITCODE)" }
