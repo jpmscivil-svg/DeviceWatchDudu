@@ -51,3 +51,19 @@ $j = Get-Body 'jabra-release-notes' 'https://www.jabra.com/support/release-notes
 $jt = [Net.WebUtility]::HtmlDecode(($j -replace '(?is)<script.*?</script>|<style.*?</style>', ' ' -replace '<[^>]+>', ' ')) -replace '\s+', ' '
 foreach ($m in [regex]::Matches($jt, '.{0,80}\b\d\.\d{1,2}\.\d{5}\b.{0,40}') | Select-Object -First 6) { Write-Host ('JABRA ctx: ' + $m.Value) }
 Write-Host ('JABRA "Release version" labels=' + ([regex]::Matches($jt, '(?i)Release version').Count))
+# Emit trimmed recorded fixtures (public vendor fields only) so they can be committed as test data.
+function Write-Fixture { param([string]$Name, [string]$Json)
+    $b = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Json))
+    for ($i = 0; $i -lt $b.Length; $i += 3000) { Write-Host ('FIXTURE ' + $Name + ' ' + $b.Substring($i, [Math]::Min(3000, $b.Length - $i))) }
+}
+$osRaw = Get-Content -Raw -Encoding UTF8 (Join-Path $out 'asus-getpdos.txt'); Write-Fixture 'asus-getpdos' $osRaw
+foreach ($id in @('52', '45')) {
+    $d = Get-Content -Raw -Encoding UTF8 (Join-Path $out ('asus-getpddrivers-' + $id + '.txt')) | ConvertFrom-Json
+    $groups = @(foreach ($g in @($d.Result.Obj)) {
+        $files = @(foreach ($f in @($g.Files)) { if ($f) { [ordered]@{ Id = $f.Id; Version = $f.Version; Title = $f.Title; Description = $f.Description; ReleaseDate = $f.ReleaseDate; IsRelease = $f.IsRelease } } })
+        [ordered]@{ Name = $g.Name; Count = $g.Count; Files = $(if ($null -eq $g.Files) { $null } else { $files }) }
+    })
+    Write-Fixture ('asus-getpddrivers-' + $id) (@{ Result = @{ Count = $d.Result.Count; Obj = $groups }; Status = $d.Status; Message = $d.Message } | ConvertTo-Json -Depth 6 -Compress)
+}
+Write-Fixture 'elgato-api' (Get-Content -Raw -Encoding UTF8 (Join-Path $out 'elgato-api.txt') | ConvertFrom-Json | ForEach-Object { @{ articles = @($_.articles | ForEach-Object { [ordered]@{ id = $_.id; title = $_.title; html_url = $_.html_url; draft = $_.draft; created_at = $_.created_at } }) } } | ConvertTo-Json -Depth 4 -Compress)
+Write-Fixture 'jabra-text' ($jt.Substring([Math]::Max(0, $jt.IndexOf('Latest release note') - 200), [Math]::Min(6000, $jt.Length - [Math]::Max(0, $jt.IndexOf('Latest release note') - 200))))
