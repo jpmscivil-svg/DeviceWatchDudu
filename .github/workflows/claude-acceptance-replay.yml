@@ -9,14 +9,14 @@ on:
   # A manual workflow can only be dispatched once it is on main, and nothing reaches main before acceptance. Until
   # then a run is requested by changing this one file on the reviewed branch (the actor check below still applies).
   push:
-    branches: ['dev/gpt-0.6', 'dev/gpt-0.6-rc']
+    branches: ['dev/gpt-0.6', 'dev/gpt-0.6-rc', 'dev/gpt-0.7']
     paths: ['tests/claude/acceptance-run-request.txt']
 permissions:
   contents: read
 jobs:
   replay:
     # Round 9 review: private data is only processed by reviewed code on a protected line of history.
-    if: github.actor == github.repository_owner && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev/gpt-0.6' || github.ref == 'refs/heads/dev/gpt-0.6-rc')
+    if: github.actor == github.repository_owner && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev/gpt-0.6' || github.ref == 'refs/heads/dev/gpt-0.6-rc' || github.ref == 'refs/heads/dev/gpt-0.7')
     runs-on: windows-latest
     timeout-minutes: 30
     steps:

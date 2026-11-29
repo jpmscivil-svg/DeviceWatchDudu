@@ -4,7 +4,7 @@ name: Claude independent source check
 on:
   workflow_dispatch:
   push:
-    branches: ['dev/gpt-0.6', 'dev/gpt-0.6-rc']
+    branches: ['dev/gpt-0.6', 'dev/gpt-0.6-rc', 'dev/gpt-0.7']
     paths: ['tools/claude/independent_check.py', '.github/workflows/claude-independent-check.yml']
 permissions:
   contents: read

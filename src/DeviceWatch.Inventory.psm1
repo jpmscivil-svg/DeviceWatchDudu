@@ -172,6 +172,8 @@ function Get-DeviceWatchInventory {
             Category=$(if ($isFirmware -and $name -match '^System Firmware$') { 'System firmware (BIOS/UEFI)' } else { Get-DWCategory $class $kind })
         })
         if ($PreserveComponents -and $class -eq 'DiskDrive' -and $instanceId) { $newItem.PhysicalKey=Get-DWPublicId 'disk' '' '' $instanceId $IdentityKey }
+        # 0.7.1: the driver's own date, so a stale Apps & Features package entry can be told apart from the installed driver.
+        $newItem | Add-Member -NotePropertyName DriverDate -NotePropertyValue $(if ($isFirmware) {''} else {ConvertTo-DWDate (Get-DWValue $driver 'DriverDate')})
         $newItem | Add-Member -NotePropertyName TmpInstanceId -NotePropertyValue $instanceId
         $items.Add($newItem)
     }

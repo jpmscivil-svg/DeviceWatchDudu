@@ -272,4 +272,45 @@ function Get-DeviceWatchDemoResult {
     }
 }
 
-Export-ModuleMember -Function Get-DeviceWatchScan, Get-DeviceWatchPreferencesPath, Read-DeviceWatchPreferences, Write-DeviceWatchPreferences, Get-DeviceWatchDemoResult, Test-DeviceWatchItemCheckable, Invoke-DeviceWatchItemCheck
+# 0.7.1: "Check online" re-reads what is installed before comparing. Rows are matched to a fresh local inventory by
+# their stable Id, or by physical device plus hardware IDs when a new driver changed the name or provider. A changed
+# version or provider invalidates the earlier findings for that component (including a Windows Update offer from the
+# previous full scan); unchanged components keep them.
+function Merge-DeviceWatchInstalledState {
+    [CmdletBinding()]
+    param([object[]]$Rows = @(), [object[]]$Fresh = @(), [string]$Now = ([datetime]::UtcNow.ToString('o')))
+    $v = { param($o, $n) if ($null -ne $o) { $p = $o.PSObject.Properties[$n]; if ($p -and $null -ne $p.Value) { return $p.Value } }; return $null }
+    $hwKey = { param($r) ([string](& $v $r 'PhysicalKey')) + '|' + ((@(& $v $r 'PrivateHardwareIds') | ForEach-Object { ([string]$_).ToUpperInvariant() } | Sort-Object) -join ';') }
+    $byId = @{}; $byHw = @{}
+    foreach ($f in @($Fresh)) { if ($null -eq $f) { continue }; $byId[[string](& $v $f 'Id')] = $f; $k = & $hwKey $f; if (-not $byHw.ContainsKey($k)) { $byHw[$k] = $f } else { $byHw[$k] = $null } }
+    $changed = 0; $missing = 0
+    $out = @(foreach ($r in @($Rows)) {
+        if ($null -eq $r -or [string](& $v $r 'Kind') -eq 'utility') { $r; continue }
+        $f = $byId[[string](& $v $r 'Id')]
+        if ($null -eq $f -and @(& $v $r 'PrivateHardwareIds').Count) { $f = $byHw[(& $hwKey $r)] }
+        if ($null -eq $f) { $missing++; $r; continue }
+        $copy = $r.PSObject.Copy()
+        $oldV = [string](& $v $r 'InstalledVersion'); $newV = [string](& $v $f 'InstalledVersion')
+        $oldP = [string](& $v $r 'Provider'); $newP = [string](& $v $f 'Provider')
+        if ($oldV -ne $newV -or $oldP -ne $newP) {
+            $changed++
+            foreach ($n in @('InstalledVersion', 'Provider', 'Name', 'Description', 'PrivateHardwareIds', 'PrivateCompatibleIds', 'DriverDate', 'HasProblem')) { $val = & $v $f $n; if ($null -ne $val) { $copy | Add-Member -NotePropertyName $n -NotePropertyValue $val -Force } }
+            foreach ($n in @('CatalogResult', 'CatalogUnavailable', 'ManufacturerResult', 'WindowsUpdateProof', 'WindowsUpdateProofAt', 'WindowsUpdatePolicy', 'DownloadUrl')) { if ($copy.PSObject.Properties[$n]) { $copy.PSObject.Properties.Remove($n) } }
+            $was = if ($oldP -ne $newP) { $oldV + ' (' + $oldP + ')' } else { $oldV }; $now2 = if ($oldP -ne $newP) { $newV + ' (' + $newP + ')' } else { $newV }
+            $set = @{ Status = 'Review'; Evidence = 'Unchecked'; AvailableVersion = 'Not verified'; StatusLabel = 'Installed version changed'; WindowsUpdateTitle = ''; SourceName = 'Local Windows inventory'; SourceUrl = $null; ActionTarget = $null; ActionLabel = 'Check publisher'; ReleaseNotes = ''; CheckedAt = $Now
+                MatchDetails = ('Installed version re-read from Windows: was ' + $was + ', now ' + $now2 + '. Earlier findings for this component, including any Windows Update offer from the previous full scan, no longer apply; run a full scan to refresh Windows Update.') }
+            foreach ($n in $set.Keys) { $copy | Add-Member -NotePropertyName $n -NotePropertyValue $set[$n] -Force }
+        }
+        $copy | Add-Member -NotePropertyName LocalCheckedAt -NotePropertyValue $Now -Force
+        $copy
+    })
+    [pscustomobject]@{ Rows = $out; Changed = $changed; Missing = $missing }
+}
+function Update-DeviceWatchInstalledState {
+    [CmdletBinding()]
+    param([object[]]$Rows = @(), [hashtable]$ProgressState = @{})
+    $identity = Get-DWLocalIdentityKey
+    $inv = Get-DeviceWatchInventory -ProgressState $ProgressState -IdentityKey $identity.Key -PreserveComponents
+    Merge-DeviceWatchInstalledState -Rows $Rows -Fresh @($inv.Items)
+}
+Export-ModuleMember -Function Merge-DeviceWatchInstalledState, Update-DeviceWatchInstalledState, Get-DeviceWatchScan, Get-DeviceWatchPreferencesPath, Read-DeviceWatchPreferences, Write-DeviceWatchPreferences, Get-DeviceWatchDemoResult, Test-DeviceWatchItemCheckable, Invoke-DeviceWatchItemCheck

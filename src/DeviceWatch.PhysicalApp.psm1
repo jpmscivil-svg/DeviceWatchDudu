@@ -12,11 +12,14 @@ function Get-DWPV($Object,[string]$Name,$Default=$null) {
 }
 function Get-DWPhysicalLabels($Card) {
  # The card summary never exposes a Windows placeholder version as a maker version.
- $label=switch ($Card.Result) {UpdateAvailable {'Update available'};UpToDate {'Up to date'};Unsupported {'Not supported by maker'};default {"Can't check"}}
- $group=switch ($Card.Result) {UpdateAvailable {'Updates available'};UpToDate {'Up to date'};default {"Can't check / not supported"}}
+ # 0.7.1: distinct groups. "Possible update" = unable to verify, but a source lists a newer release whose fit for this
+ # exact device is not confirmed. "Unable to verify" (no conclusive source) is never shown as "not supported".
+ $possible=($Card.Result -eq 'CantCheck' -and @(@($Card.Findings) | Where-Object { $null -ne $_ -and [string](Get-DWPV $_ 'Evidence' '') -eq 'Possible' }).Count -gt 0)
+ $label=switch ($Card.Result) {UpdateAvailable {'Update available'};UpToDate {'Up to date'};Unsupported {'Not supported by the maker'};default {if ($possible) {'Possible update'} else {'Unable to verify'}}}
+ $group=switch ($Card.Result) {UpdateAvailable {'Updates available'};UpToDate {'Up to date'};Unsupported {'Not supported'};default {if ($possible) {'Possible updates'} else {'Unable to verify'}}}
  if ($Card.ConnectionState -eq 'Disconnected') {$label='Not connected';$group='Not connected'}
- elseif ($Card.Internal) {$group='Windows internal devices';if ($Card.Result -eq 'UpdateAvailable') {$group='Updates available'}}
- $order=switch ($group) {'Updates available' {0};'Up to date' {1};"Can't check / not supported" {2};'Not connected' {3};default {4}}
+ elseif ($Card.Internal) {$group='Windows internal components';if ($Card.Result -eq 'UpdateAvailable') {$group='Updates available'}}
+ $order=switch ($group) {'Updates available' {0};'Up to date' {1};'Possible updates' {2};'Unable to verify' {3};'Not supported' {4};'Not connected' {5};default {6}}
  # Direct note properties: Add-Member costs about a millisecond per call, which matters at 1,000 cards.
  foreach ($pair in @(@('ResultLabel',$label),@('GroupLabel',$group),@('GroupOrder',$order),@('SearchText',((@($Card.Name,$Card.Reason)+@($Card.Components | ForEach-Object { $_.Name })) -join ' ')))) {
   $p=$Card.PSObject.Properties[$pair[0]];if ($p) {$p.Value=$pair[1]} else {$Card.PSObject.Properties.Add([Management.Automation.PSNoteProperty]::new($pair[0],$pair[1]))}
@@ -75,12 +78,20 @@ function Get-DeviceWatchPhysicalScan {
 }
 function Invoke-DeviceWatchPhysicalCardCheck {
  [CmdletBinding()]
- param($Card,[string]$BoardMaker='',[string]$BoardProduct='',[hashtable]$ProgressState=@{})
+ param($Card,[string]$BoardMaker='',[string]$BoardProduct='',[hashtable]$ProgressState=@{},[switch]$SkipLocalRefresh)
  if (-not $ProgressState.ContainsKey('CancelRequested')) {$ProgressState.CancelRequested=$false}
  $ProgressState.DeadlineUtc=[datetime]::UtcNow.AddSeconds(120);$ProgressState.DeadlineExceeded=$false
  $rows=@($Card.Components | ForEach-Object {$_.PSObject.Copy()});$notices=@();$names=@($Card.Name)+@($rows | ForEach-Object {$_.Name})
  $profile=Get-DWMakerProfile $names
  if ($Card.ConnectionState -eq 'Disconnected') {return [pscustomobject]@{Checked=$false;Rows=$rows;Maker=$null;Notices=@('Device is not connected.')}}
+ # 0.7.1: re-read what is installed (drivers and firmware) before comparing, so an update installed since the last
+ # scan is seen. Companion apps are re-read by the maker checks below.
+ if (-not $SkipLocalRefresh) {
+  try {$ProgressState.Phase='Reading what is installed on this device...';$fresh=Update-DeviceWatchInstalledState -Rows $rows -ProgressState $ProgressState;$rows=@($fresh.Rows)
+   if ($fresh.Changed) {$notices+=@([string]$fresh.Changed+' component(s) changed since the last scan; their installed versions were re-read.')} else {$notices+=@('Installed versions re-read from Windows; unchanged since the last scan.')}
+   if ($fresh.Missing) {$notices+=@([string]$fresh.Missing+' component(s) were not found now (disconnected or removed); their previous details are kept.')}
+  } catch {$notices+=@('Installed versions could not be re-read; the previous scan''s versions were used.')}
+ }
  if (-not $profile -or $profile -eq 'RME') {
   # Per-component checks with the 0.5.2 item check (Windows Update evidence kept from the full scan).
   $end=[datetime]::UtcNow.AddSeconds(120)

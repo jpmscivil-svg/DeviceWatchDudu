@@ -2,7 +2,7 @@ name: DeviceWatch 0.6 publisher evidence
 on:
   workflow_dispatch:
   push:
-    branches: ['dev/gpt-0.6', 'dev/gpt-0.6-rc']
+    branches: ['dev/gpt-0.6', 'dev/gpt-0.6-rc', 'dev/gpt-0.7']
 permissions:
   contents: read
 jobs:

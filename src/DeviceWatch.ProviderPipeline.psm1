@@ -7,8 +7,33 @@ Set-StrictMode -Version 2.0
 Import-Module (Join-Path $PSScriptRoot 'DeviceWatch.Providers.psm1')
 Import-Module (Join-Path $PSScriptRoot 'DeviceWatch.Physical.psm1')
 Import-Module (Join-Path $PSScriptRoot 'DeviceWatch.Makers.psm1')
+# 0.7.1: the installed-apps reader lives in MakerEvidence. Makers imports it but does not re-export it, so the live
+# app (which passes no reader) could not see it and silently read no package version. Import it here directly.
+Import-Module (Join-Path $PSScriptRoot 'DeviceWatch.MakerEvidence.psm1')
 Import-Module (Join-Path $PSScriptRoot 'DeviceWatch.SourceMemory.psm1')
 function Get-DWPPValue($o, [string]$n, $d = $null) { if ($null -ne $o) { $p = $o.PSObject.Properties[$n]; if ($p -and $null -ne $p.Value) { return $p.Value } }; return $d }
+# 0.7.1: Apps & Features keeps old driver-package entries after an upgrade. A "Windows Driver Package - <name>
+# (<date> <version>)" entry whose date is not the installed driver's date shows the list is stale, and then nothing
+# from it is used; otherwise the package version is used only when exactly one version remains. '' = not established.
+function Select-DWInstalledPackageVersion {
+    param([object[]]$Apps = @(), [string[]]$DriverDates = @())
+    $keep = @(foreach ($a in @($Apps)) {
+        if ($null -eq $a) { continue }
+        $text = ([string](Get-DWPPValue $a 'Name' '')) + ' ' + ([string](Get-DWPPValue $a 'Version' ''))
+        $m = [regex]::Match($text, '(\d{1,2})/(\d{1,2})/(\d{4})\s+(\d+(?:\.\d+){1,3})')
+        if ($m.Success -and @($DriverDates).Count) {
+            # Driver packages write the date as MM/dd/yyyy; DriverDate is yyyy-MM-dd.
+            $iso = $m.Groups[3].Value + '-' + $m.Groups[1].Value.PadLeft(2, '0') + '-' + $m.Groups[2].Value.PadLeft(2, '0')
+            # A dated package entry that is not the installed driver means the list is out of date: then no entry,
+            # dated or not, can be trusted to say what is installed.
+            if ($iso -notin @($DriverDates)) { return '' }
+        }
+        $a
+    })
+    $v = @($keep | ForEach-Object { $t = [string](Get-DWPPValue $_ 'Version' ''); $mm = [regex]::Match($t, '\d+(?:\.\d+){1,3}$'); if ($mm.Success) { $mm.Value } } | Select-Object -Unique)
+    if ($v.Count -eq 1) { return $v[0] }
+    return ''
+}
 function New-DWPipelineProvider {
     param([string]$Id, [string[]]$Makers, [ValidateSet('Hardware', 'Physical')][string]$Stage, [scriptblock]$TestMatch, [scriptblock]$Invoke)
     if (-not $Id -or -not $Makers.Count -or -not $TestMatch -or -not $Invoke) { throw 'Incomplete provider contract.' }
@@ -53,7 +78,8 @@ function Get-DeviceWatchHardwareProviders {
             try {
                 $e = (Get-DeviceWatchMakerAppCatalog).RME
                 $apps = if ($ctx.InstalledReader) { @(& $ctx.InstalledReader @($e.Names) @($e.Publishers)) } elseif (Get-Command Get-DeviceWatchInstalledMakerApps -ErrorAction SilentlyContinue) { @(Get-DeviceWatchInstalledMakerApps -ExactNames @($e.Names) -ExactPublishers @($e.Publishers)) } else { @() }
-                $v = @($apps | ForEach-Object { [string]$_.Version } | Select-Object -Unique); if ($v.Count -eq 1) { $pkg = $v[0] }
+                $dates = @($items | Where-Object { [string](Get-DWPPValue $_ 'Provider' '') -match '(?i)^RME' } | ForEach-Object { [string](Get-DWPPValue $_ 'DriverDate' '') } | Where-Object { $_ } | Select-Object -Unique)
+                $pkg = Select-DWInstalledPackageVersion -Apps $apps -DriverDates $dates
             } catch {}
             Update-DeviceWatchRmeDrivers -Items $items -ProgressState $ctx.ProgressState -PackageVersion $pkg }),
         (New-DWPipelineProvider 'intel-wifi' @('Intel') 'Hardware' { param($items, $ctx) $true } { param($items, $ctx)
@@ -198,4 +224,4 @@ function Invoke-DeviceWatchPhysicalProviders {
     }
     return , $makers
 }
-Export-ModuleMember -Function New-DWPipelineProvider, New-DeviceWatchCheckContext, Get-DeviceWatchHardwareProviders, Invoke-DeviceWatchHardwareProviders, Get-DeviceWatchPhysicalProviders, Invoke-DeviceWatchPhysicalProviders, Get-DWDiscoveryTarget
+Export-ModuleMember -Function Select-DWInstalledPackageVersion, New-DWPipelineProvider, New-DeviceWatchCheckContext, Get-DeviceWatchHardwareProviders, Invoke-DeviceWatchHardwareProviders, Get-DeviceWatchPhysicalProviders, Invoke-DeviceWatchPhysicalProviders, Get-DWDiscoveryTarget

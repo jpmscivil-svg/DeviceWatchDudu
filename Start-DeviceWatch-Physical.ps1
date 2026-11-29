@@ -37,11 +37,14 @@ function Decorate($card) {
  $s=[string]$card.Reason;if ($s.Length -gt 180) {$s=$s.Substring(0,177)+'...'};SetNote $card 'ShortReason' $s
 }
 function UpdateCounters {
- $active=0;$updates=0;$current=0;$unknown=0;$offline=0
+ $active=0;$updates=0;$current=0;$possible=0;$unknown=0;$unsupported=0;$offline=0
  $ign=$script:state.Ignored
- foreach ($card in $script:state.Cards) {if ($ign.ContainsKey([string]$card.PreferenceKey)) {continue};if ($card.ConnectionState -eq 'Disconnected') {$offline++;continue};if ($card.Counted) {$active++;if ($card.Result -eq 'UpToDate') {$current++} elseif ($card.Result -ne 'UpdateAvailable') {$unknown++}};if ($card.Result -eq 'UpdateAvailable') {$updates++}}
+ foreach ($card in $script:state.Cards) {if ($ign.ContainsKey([string]$card.PreferenceKey)) {continue};if ($card.ConnectionState -eq 'Disconnected') {$offline++;continue};if ($card.Counted) {$active++;if ($card.Result -eq 'UpToDate') {$current++} elseif ($card.Result -eq 'Unsupported') {$unsupported++} elseif ($card.Result -ne 'UpdateAvailable') {if ($card.GroupLabel -eq 'Possible updates') {$possible++} else {$unknown++}}};if ($card.Result -eq 'UpdateAvailable') {$updates++}}
  $c.Headline.Text=if ($null -eq $script:state.Result) {'Check your PC for updates'} else {"$updates updates available"}
- $c.Summary.Text="$active physical devices · $current up to date · $unknown need checking · $offline disconnected"
+ $parts=@("$active physical devices","$current up to date","$possible possible updates","$unknown unable to verify");if ($unsupported) {$parts+="$unsupported not supported"};$parts+="$offline disconnected"
+ # 0.7.1: while a search is active the list is filtered, so say how many of the devices are shown.
+ if ($c.Search.Text.Trim() -and $null -ne $script:state.Visible) {$parts=@('Showing '+$script:state.Visible.Count+' of '+@($script:state.Cards | Where-Object { -not $ign.ContainsKey([string]$_.PreferenceKey) }).Count+' devices matching "'+$c.Search.Text.Trim()+'"')+$parts}
+ $c.Summary.Text=($parts -join ' · ')"
 }
 function SetBusy([bool]$busy) {$script:state.Busy=$busy;$c.Scan.IsEnabled=-not $busy;$c.Cancel.IsEnabled=$busy;$c.Online.IsEnabled=-not $busy;$c.Progress.Visibility=if ($busy) {'Visible'} else {'Collapsed'};$c.Check.IsEnabled=(-not $busy -and $null -ne $c.Devices.SelectedItem -and -not ($Demo -or $SmokeTest));$c.Ignore.IsEnabled=(-not $busy -and $null -ne $c.Devices.SelectedItem)}
 function AllowedLink([string]$url) {return ((Test-DeviceWatchMakerLink $url) -or (Test-DeviceWatchActionTarget $url) -or $url -ceq 'ms-settings:bluetooth')}
@@ -52,8 +55,11 @@ function MakeEvidence($f) {
  $checked=[string](Value $r 'CheckedAt');if ($checked) {$checked='Evidence time (source-specific; may be local or previous scan): '+$checked}
  [pscustomobject]@{Title=([string](Value $r 'Name' 'Component')+' · '+$f.Scope+' · '+$f.Evidence);Version=('Installed: '+$installed+' | Listed: '+$published);Reason=($f.Reason+' '+[string](Value $r 'ReleaseNotes'));Checked=$checked;Url=[string](Value $r 'ActionTarget');DownloadUrl=[string](Value $r 'DownloadUrl');Sha=[string](Value $r 'DownloadSha256');Signer=[string](Value $r 'DownloadSigner');OfficialMaker=[string](Value $r 'OfficialMaker' '');Record=(Value $r 'SourceRecord' $null);Result=$f.Result;Source=$src}
 }
+# 0.7.1: the selected evidence line may be a component with no source of its own (a Windows built-in driver); the
+# button then opens the device's own official source (first allowed one in the card's evidence), if it has one.
+function SourceEvidence {$e=$c.Evidence.SelectedItem;if (AllowedEvidence $e) {return $e};foreach ($x in @($c.Evidence.Items)) {if (AllowedEvidence $x) {return $x}};return $null}
 function RefreshEvidenceButtons {
- $e=$c.Evidence.SelectedItem;$c.Open.IsEnabled=(AllowedEvidence $e)
+ $e=$c.Evidence.SelectedItem;$src=SourceEvidence;$c.Open.IsEnabled=($null -ne $src);$c.Open.ToolTip=if ($null -ne $src) {[string]$src.Url} else {'No official source is known for this device.'}
  $vis=if ($null -ne $e -and $null -ne (Value $e 'Record' $null) -and -not ($Demo -or $SmokeTest)) {'Visible'} else {'Collapsed'};$c.Remember.Visibility=$vis;$c.Forget.Visibility=$vis
  # Download remains unavailable in the candidate pending the actual Windows end-to-end gate.
  $c.Download.Visibility='Collapsed'
@@ -80,7 +86,7 @@ function RebuildView {
 function SetResult($r) {
  $script:state.Result=$r;$script:state.Rows=@($r.Items);$script:state.Makers=Value $r 'MakerFindings' @{};$script:state.Cards=@(Get-DeviceWatchPhysicalCards -Rows $script:state.Rows -MakerFindings $script:state.Makers -ShowInternal);foreach ($card in $script:state.Cards) {Decorate $card};RebuildView
 }
-function OpenEvidence { $e=$c.Evidence.SelectedItem;if (AllowedEvidence $e) {Start-Process -FilePath ([string]$e.Url)} }
+function OpenEvidence { $e=SourceEvidence;if ($null -ne $e -and (AllowedEvidence $e)) {Start-Process -FilePath ([string]$e.Url)} }
 function RememberEvidence([switch]$Forget) { $e=$c.Evidence.SelectedItem;$p=Value $e 'Record' $null;if ($null -eq $p) {return}
  # Optional correction only: pages are remembered automatically once verified.
  try {Confirm-DeviceWatchSource -Record $p -Forget:$Forget;$e.Record=$null;$c.Status.Text=$(if ($Forget) {'Forgot this page. DeviceWatch will look for the right one on the next check.'} else {'Marked as the right official page for this device.'})} catch {$c.Status.Text='The remembered page could not be changed.'};RefreshEvidenceButtons }
@@ -119,6 +125,15 @@ if ($Demo -or $SmokeTest) {
  SetResult $demoResult
 }
 if ($SmokeTest) {if ($script:state.Cards.Count -ne 6 -or $c.Headline.Text -ne '3 updates available') {throw 'Physical UI smoke count failed.'};if (-not $script:state.Groups.ContainsKey('Up to date')) {throw 'Physical UI smoke: missing Up to date group.'};if (@($script:state.Cards | Where-Object Result -eq 'UpToDate').Count -ne 1) {throw 'Physical UI smoke: expected one current device.'};if ($script:state.Groups['Up to date'].IsExpanded) {throw 'Current devices must start collapsed.'};$card=@($script:state.Cards | Where-Object Result -eq 'UpdateAvailable')[0];ToggleIgnore $card;if ($c.Headline.Text -ne '2 updates available') {throw 'Ignore count failed.'};$window.Close();Write-Output 'PASS: physical UI, update counts, collapsed groups and incremental Ignore';return}
+if ($SmokeTest) {
+ # 0.7.1: a search shows "Showing X of Y"; Open official source is enabled whenever any evidence line of the selected
+ # card has an allowed official source, even when the selected line (a Windows built-in component) has none.
+ $c.Search.Text='zz-no-such-device';RebuildView;if ($c.Summary.Text -notmatch '^Showing 0 of 6 devices') {throw ('Physical UI smoke: search total not shown: '+$c.Summary.Text)};$c.Search.Text='';RebuildView
+ if ($c.Summary.Text -match '^Showing') {throw 'Physical UI smoke: search total shown without a search.'}
+ foreach ($card in @($script:state.Visible)) {$c.Devices.SelectedItem=$card;Detail;$any=@(@($c.Evidence.Items) | Where-Object {AllowedEvidence $_}).Count -gt 0;if ($any -ne [bool]$c.Open.IsEnabled) {throw ('Physical UI smoke: Open official source enabled='+$c.Open.IsEnabled+' but allowed sources='+$any+' for '+$card.Name)}}
+ if (@($script:state.Cards | Where-Object {$_.GroupLabel -match "Can't check"}).Count) {throw 'Physical UI smoke: old combined group label still used.'}
+ Write-Output 'PHYSICAL 0.7.1 SMOKE PASS'
+}
 $benchSizes=@($BenchmarkRows -split '[,; ]+' | Where-Object {$_} | ForEach-Object {[int]$_})   # a string: -File cannot pass an array
 if ($benchSizes.Count) {
  if (-not $Demo) {throw 'The benchmark runs only with -Demo (synthetic rows, no preference writes).'}
