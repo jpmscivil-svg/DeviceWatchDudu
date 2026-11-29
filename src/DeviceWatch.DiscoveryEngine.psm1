@@ -153,7 +153,8 @@ function Invoke-DeviceWatchDiscovery {
     if (-not ($hit -and $hit.Published)) { $first = $hit; $c = @(Get-DWSupportPageCandidates $Maker $Model $Scope | ForEach-Object { $_.Url }); if ($c.Count) { $h = & $try 'built-in knowledge' $c 'GenericPage'; if ($h) { $hit = $h; $out.Step = 'built-in knowledge' } } }
     # 4. Official product lookup (the maker's own site search, when described by built-in knowledge).
     if (-not ($hit -and $hit.Published)) {
-        foreach ($lk in @((Get-DWBuiltinKnowledge).ProductLookups | Where-Object { $null -ne $_ -and $_.Maker -eq $Maker.Id })) {
+        $bk = Get-DWBuiltinKnowledge; $lookups = if ($bk.ContainsKey('ProductLookups')) { @($bk.ProductLookups) } else { @() }
+        foreach ($lk in @($lookups | Where-Object { $null -ne $_ -and $_.Maker -eq $Maker.Id })) {
             $lu = ([string]$lk.Url).Replace('{model}', [uri]::EscapeDataString($Model))
             $lp = $null; try { if (Test-DWKnowledgeOfficialUrl $Maker $lu) { $lp = & $fetch $lu } } catch {}
             if ($null -ne $lp) { $links = @([regex]::Matches([string]$lp.Content, [string]$lk.LinkPattern) | ForEach-Object { [Net.WebUtility]::HtmlDecode($_.Groups['url'].Value) } | Select-Object -Unique -First 3); $h = & $try 'official product lookup' $links 'GenericPage'; if ($h) { $hit = $h; $out.Step = 'official product lookup' } }

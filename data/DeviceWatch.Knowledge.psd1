@@ -41,6 +41,9 @@
         @{ Maker = 'dell'; Family = 'Dell monitors'; Scope = 'Firmware'; Url = 'https://www.dell.com/support/home/en-us/product-support/product/dell-{model-lower}-monitor/drivers'; Kind = 'ProductDrivers' }
         @{ Maker = 'dell'; Family = 'Dell monitors'; Scope = 'Driver';   Url = 'https://www.dell.com/support/home/en-us/product-support/product/dell-{model-lower}-monitor/drivers'; Kind = 'ProductDrivers' }
     )
+    # Official product lookups (step 4): the maker's own site search. Url has {model}; LinkPattern captures (?<url>...).
+    # None is listed until one is verified against the maker's live site.
+    ProductLookups = @()
     # Support indexes / sitemaps to search when no page is known (step 5). Defaults: https://www.<domain>/sitemap.xml.
     SupportIndexes = @(
         @{ Maker = 'rme'; Url = 'https://rme-audio.de/sitemap.xml' }
