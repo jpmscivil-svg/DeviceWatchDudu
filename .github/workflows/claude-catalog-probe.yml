@@ -9,7 +9,7 @@ permissions:
 jobs:
   probe:
     runs-on: windows-latest
-    timeout-minutes: 10
+    timeout-minutes: 45   # the step limits below add up to more than 10 minutes; bounded catalog pauses (30 s per replay) made 10 too short
     steps:
       - uses: actions/checkout@v4   # TODO: pin to a full commit SHA
       - name: Live catalog lookup through DeviceWatch code (fail-closed)
