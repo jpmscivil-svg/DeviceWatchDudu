@@ -1,2 +1,1 @@
-Changing this file on dev/gpt-0.6 requests one private acceptance replay (owner only, aggregate output).
-run 9
+Programme candidate regression replay requested 2026-11-29T22:47Z on dev/gpt-0.7.
