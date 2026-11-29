@@ -21,8 +21,12 @@ function Get-DWPhysicalLabels($Card) {
  if ($Card.ConnectionState -eq 'Disconnected') {$label='Not connected';$group='Not connected'}
  elseif ($Card.Internal) {$group='Windows internal components';if ($Card.Result -eq 'UpdateAvailable') {$group='Updates available'}}
  $order=switch ($group) {'Updates available' {0};'Up to date' {1};'Possible updates' {2};'Unable to verify' {3};'Not supported' {4};'Not connected' {5};default {6}}
+ # Workstream A: optional grouping by device type, from the lead component's Windows device class.
+ $lead=@(@($Card.Components) | Where-Object { $null -ne $_ -and -not (Test-DWInternalComponent $_) } | Select-Object -First 1);if (-not $lead.Count) {$lead=@(@($Card.Components) | Select-Object -First 1)}
+ $cls=if ($lead.Count) {[string](Get-DWPV $lead[0] 'PnpClass' '')} else {''};$kind=if ($lead.Count) {[string](Get-DWPV $lead[0] 'Kind' '')} else {''}
+ $type=if ($kind -eq 'utility') {'Software'} else {switch -Regex ($cls) {'^Monitor$' {'Monitors'};'^Display$' {'Graphics'};'^(Media|AudioEndpoint|MEDIA)$' {'Audio and media'};'^(Camera|Image)$' {'Cameras'};'^(Keyboard|Mouse|HIDClass)$' {'Keyboards, mice and controllers'};'^Net' {'Network'};'^(DiskDrive|SCSIAdapter|HDC|Storage|Volume)' {'Storage'};'^Bluetooth$' {'Bluetooth'};'^USB' {'USB devices'};'^(Firmware|System|Processor|Computer|SoftwareComponent|SoftwareDevice)$' {'System and firmware'};'^Printer' {'Printers'};default {'Other devices'}}}
  # Direct note properties: Add-Member costs about a millisecond per call, which matters at 1,000 cards.
- foreach ($pair in @(@('ResultLabel',$label),@('GroupLabel',$group),@('GroupOrder',$order),@('SearchText',((@($Card.Name,$Card.Reason)+@($Card.Components | ForEach-Object { $_.Name })) -join ' ')))) {
+ foreach ($pair in @(@('TypeLabel',$type),@('ResultLabel',$label),@('GroupLabel',$group),@('GroupOrder',$order),@('SearchText',((@($Card.Name,$Card.Reason)+@($Card.Components | ForEach-Object { $_.Name })) -join ' ')))) {
   $p=$Card.PSObject.Properties[$pair[0]];if ($p) {$p.Value=$pair[1]} else {$Card.PSObject.Properties.Add([Management.Automation.PSNoteProperty]::new($pair[0],$pair[1]))}
  }
  return $Card

@@ -14,8 +14,8 @@ Import-Module (Join-Path $PSScriptRoot 'src\DeviceWatch.SourceMemory.psm1')
 Import-Module (Join-Path $PSScriptRoot 'src\DeviceWatch.Knowledge.psm1')
 [xml]$xaml=[IO.File]::ReadAllText((Join-Path $PSScriptRoot 'ui\PhysicalWindow.xaml'))
 $xr=New-Object Xml.XmlNodeReader $xaml;try {$window=[Windows.Markup.XamlReader]::Load($xr)}finally {$xr.Close()}
-$c=@{};foreach ($name in 'Headline','Summary','Online','Scan','Cancel','Specs','Search','Internal','Ignored','Devices','DetailName','DetailResult','Check','Ignore','Evidence','Open','Download','Remember','Forget','Progress','Status') {$c[$name]=$window.FindName($name);if (-not $c[$name]) {throw ('Missing control: '+$name)}}
-$script:state=@{Rows=@();Makers=@{};Cards=@();Visible=$null;Groups=@{};Ignored=@{};Result=$null;Busy=$false;Async=$null;Worker=$null;Runspace=$null;Progress=$null;Mode='';Target=$null;Closing=$false}
+$c=@{};foreach ($name in 'Headline','Summary','Online','Scan','Cancel','Specs','Search','Internal','ByType','Ignored','Devices','DetailName','DetailResult','Check','Ignore','Evidence','Open','Download','Remember','Forget','Progress','Status') {$c[$name]=$window.FindName($name);if (-not $c[$name]) {throw ('Missing control: '+$name)}}
+$script:state=@{Rows=@();Makers=@{};Cards=@();Visible=$null;Groups=@{};TypeGroups=@{};Ignored=@{};Result=$null;Busy=$false;Async=$null;Worker=$null;Runspace=$null;Progress=$null;Mode='';Target=$null;Closing=$false}
 $script:prefPath=Join-Path $(if ($env:DEVICEWATCH_DATA_ROOT) { $env:DEVICEWATCH_DATA_ROOT } else { [Environment]::GetFolderPath('LocalApplicationData') }) 'DeviceWatch\physical-preferences.json'
 if (-not ($Demo -or $SmokeTest)) {foreach ($id in @((Read-DeviceWatchPreferences -Path $script:prefPath).IgnoredIds)) {$script:state.Ignored[$id]=$true}}
 function Value($o,[string]$n,$default='') {if ($null -ne $o) {$p=$o.PSObject.Properties[$n];if ($p -and $null -ne $p.Value) {return $p.Value}};return $default}
@@ -33,6 +33,8 @@ function Decorate($card) {
  SetNote $card 'PreferenceKey' (PreferenceId $card)
  $g=$card.GroupLabel;if (-not $script:state.Groups.ContainsKey($g)) {$key=New-Object DeviceWatch.PhysicalGroup;$key.Title=$g;$key.IsExpanded=($g -eq 'Updates available');$script:state.Groups[$g]=$key}
  SetNote $card 'GroupKey' $script:state.Groups[$g]
+ $t=[string](Value $card 'TypeLabel' 'Other devices');if (-not $script:state.TypeGroups.ContainsKey($t)) {$tk=New-Object DeviceWatch.PhysicalGroup;$tk.Title=$t;$tk.IsExpanded=$true;$script:state.TypeGroups[$t]=$tk}
+ SetNote $card 'TypeKey' $script:state.TypeGroups[$t]
  SetNote $card 'ResultColor' $(if ($card.Result -eq 'UpdateAvailable') {'#346B50'} elseif ($card.Result -eq 'UpToDate') {'#65766C'} else {'#8A6427'})
  SetNote $card 'UpdateVisibility' $(if ($card.Result -eq 'UpdateAvailable') {'Visible'} else {'Collapsed'})
  $s=[string]$card.Reason;if ($s.Length -gt 180) {$s=$s.Substring(0,177)+'...'};SetNote $card 'ShortReason' $s
@@ -78,8 +80,11 @@ function FindScroll { $q=New-Object 'System.Collections.Generic.Queue[System.Win
 function RebuildView {
  $id=[string](Value $c.Devices.SelectedItem 'Id');$scroll=FindScroll;$offset=if ($scroll) {$scroll.VerticalOffset}else{0}
  $visible=New-Object 'System.Collections.ObjectModel.ObservableCollection[object]'
- foreach ($card in @($script:state.Cards | Sort-Object GroupOrder,Name)) {if (IsVisible $card) {$visible.Add($card)}}
- $script:state.Visible=$visible;$view=[Windows.Data.ListCollectionView]::new($visible);$view.GroupDescriptions.Add([Windows.Data.PropertyGroupDescription]::new('GroupKey'));$c.Devices.ItemsSource=$view
+ # Workstream A: group by result (default) or by device type; within a type, results keep their order.
+ $byType=[bool]$c.ByType.IsChecked
+ $sorted=if ($byType) {@($script:state.Cards | Sort-Object TypeLabel,GroupOrder,Name)} else {@($script:state.Cards | Sort-Object GroupOrder,Name)}
+ foreach ($card in $sorted) {if (IsVisible $card) {$visible.Add($card)}}
+ $script:state.Visible=$visible;$view=[Windows.Data.ListCollectionView]::new($visible);$view.GroupDescriptions.Add([Windows.Data.PropertyGroupDescription]::new($(if ($byType) {'TypeKey'} else {'GroupKey'})));$c.Devices.ItemsSource=$view
  $match=@($visible | Where-Object Id -eq $id | Select-Object -First 1);if ($match.Count) {$c.Devices.SelectedItem=$match[0]} elseif ($visible.Count) {$c.Devices.SelectedIndex=0}
  if ($scroll -and $offset -gt 0) {$restore={$scroll.ScrollToVerticalOffset($offset)}.GetNewClosure();[void]$c.Devices.Dispatcher.BeginInvoke([Action]$restore,[Windows.Threading.DispatcherPriority]::Loaded)}
  UpdateCounters;Detail
@@ -111,7 +116,7 @@ $c.Devices.Add_SelectionChanged({Detail});$c.Evidence.Add_SelectionChanged({Refr
 $c.Devices.AddHandler([Windows.Controls.Primitives.ButtonBase]::ClickEvent,[Windows.RoutedEventHandler]{param($sender,$event) $b=$event.OriginalSource;if ($b -is [Windows.Controls.Button] -and $b.Tag -and $b.Content -eq 'Update') {$c.Devices.SelectedItem=$b.Tag;Detail;if (@($b.Tag.Actions).Count -eq 1) {OpenEvidence};$event.Handled=$true}})
 function ToggleIgnore($card) {if ($null -eq $card) {return};$id=[string]$card.PreferenceKey;if ($script:state.Ignored.ContainsKey($id)) {$script:state.Ignored.Remove($id)}else{$script:state.Ignored[$id]=$true};if ($script:state.Visible.Contains($card)) {$script:state.Visible.Remove($card) | Out-Null};UpdateCounters;Detail;if (-not ($Demo -or $SmokeTest)) {try {Write-DeviceWatchPreferences -Path $script:prefPath -IgnoredIds @($script:state.Ignored.Keys)}catch{$c.Status.Text='Ignore preference kept for this session; could not save.'}}}
 $c.Ignore.Add_Click({ToggleIgnore $c.Devices.SelectedItem})
-$c.Internal.Add_Checked({RebuildView});$c.Internal.Add_Unchecked({RebuildView});$c.Ignored.Add_Checked({RebuildView});$c.Ignored.Add_Unchecked({RebuildView})
+$c.ByType.Add_Checked({RebuildView});$c.ByType.Add_Unchecked({RebuildView});$c.Internal.Add_Checked({RebuildView});$c.Internal.Add_Unchecked({RebuildView});$c.Ignored.Add_Checked({RebuildView});$c.Ignored.Add_Unchecked({RebuildView})
 $searchTimer=New-Object Windows.Threading.DispatcherTimer;$searchTimer.Interval=[TimeSpan]::FromMilliseconds(200);$searchTimer.Add_Tick({$searchTimer.Stop();RebuildView});$c.Search.Add_TextChanged({$searchTimer.Stop();$searchTimer.Start()})
 $c.Specs.Add_Click({$items=@(Value $script:state.Result 'Specs' @());$message=if ($items.Count) {(@($items | ForEach-Object {$_.Label+': '+$_.Value}) -join "`n")} else {'Scan first to read PC specifications.'};[void][Windows.MessageBox]::Show($window,$message,'PC specifications')})
 $window.Add_Closing({param($sender,$event) if ($script:state.Busy) {$event.Cancel=$true;$script:state.Closing=$true;$script:state.Progress.CancelRequested=$true;$c.Status.Text='Cancelling before closing...'}})
@@ -133,6 +138,9 @@ if ($SmokeTest) {
  if ($c.Summary.Text -match '^Showing') {throw 'Physical UI smoke: search total shown without a search.'}
  foreach ($card in @($script:state.Visible)) {$c.Devices.SelectedItem=$card;Detail;$any=@(@($c.Evidence.Items) | Where-Object {AllowedEvidence $_}).Count -gt 0;if ($any -ne [bool]$c.Open.IsEnabled) {throw ('Physical UI smoke: Open official source enabled='+$c.Open.IsEnabled+' but allowed sources='+$any+' for '+$card.Name)}}
  if (@($script:state.Cards | Where-Object {$_.GroupLabel -match "Can't check"}).Count) {throw 'Physical UI smoke: old combined group label still used.'}
+ $c.ByType.IsChecked=$true;RebuildView
+ $gp=@($c.Devices.ItemsSource.GroupDescriptions)[0].PropertyName;if ($gp -ne 'TypeKey' -or $script:state.TypeGroups.Count -lt 1 -or $c.Devices.ItemsSource.Count -ne $script:state.Visible.Count) {throw ('Physical UI smoke: group by type failed ('+$gp+', '+$script:state.TypeGroups.Count+' types)')}
+ $c.ByType.IsChecked=$false;RebuildView;if (@($c.Devices.ItemsSource.GroupDescriptions)[0].PropertyName -ne 'GroupKey') {throw 'Physical UI smoke: result grouping not restored.'}
  Write-Output 'PHYSICAL 0.7.1 SMOKE PASS'
 }
 $benchSizes=@($BenchmarkRows -split '[,; ]+' | Where-Object {$_} | ForEach-Object {[int]$_})   # a string: -File cannot pass an array
