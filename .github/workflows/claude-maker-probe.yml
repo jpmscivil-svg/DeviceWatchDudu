@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
   push:
     branches: ['claude/**']
-    paths: ['tests/claude/Probe-ClaudeMakers.ps1', '.github/workflows/claude-maker-probe.yml']
+    paths: ['tests/claude/Probe-Claude*.ps1', '.github/workflows/claude-maker-probe.yml']
 permissions:
   contents: read
 jobs:
@@ -14,7 +14,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4   # TODO: pin to a full commit SHA
       - shell: powershell
-        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\claude\Probe-ClaudeMakers.ps1
+        run: |
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\claude\Probe-ClaudeAsusRequest.ps1
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\claude\Probe-ClaudeMakers.ps1
       - uses: actions/upload-artifact@v4   # TODO: pin to a full commit SHA
         if: always()
         with:
