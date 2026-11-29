@@ -19,3 +19,17 @@ jobs:
         run: |
           powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\claude\Test-ClaudeProgramme.ps1 -RepoRoot .
           if ($LASTEXITCODE -ne 0) { throw "Programme gate failed (exit $LASTEXITCODE)" }
+      - name: Live Dell monitor firmware probe (informational; reports external limitations, never fails the gate)
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        shell: powershell
+        run: |
+          $env:DEVICEWATCH_DATA_ROOT = Join-Path $env:RUNNER_TEMP 'dwlive'
+          Import-Module .\src\DeviceWatch.DiscoveryEngine.psm1
+          Import-Module .\src\DeviceWatch.Knowledge.psm1
+          $dell = Resolve-DWManufacturer -HardwareIds @('MONITOR\DELA1B2')
+          foreach ($m in @('U2723QE', 'P2723QE', 'S2722QC')) {
+            $r = Invoke-DeviceWatchDiscovery -Maker $dell -Model $m -Scope 'Firmware' -Installed '' -Context @{ WindowsBuild = 26100; Architecture = 'AMD64'; DeadlineUtc = [datetime]::UtcNow.AddSeconds(40) }
+            'LIVE-DELL ' + $m + ': ' + $r.Result + '/' + $r.Evidence + ' published=' + $r.Published + ' step=' + $r.Step + ' reason=' + $r.Reason
+            foreach ($s in @($r.Steps)) { 'LIVE-DELL   ' + $s.Step + ' ' + $s.Outcome + ' ' + $s.Url }
+          }

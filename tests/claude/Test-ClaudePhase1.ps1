@@ -244,7 +244,7 @@ $btCard = [pscustomobject]@{ Name = 'Samsung Galaxy Buds2'; Internal = $false; C
 Check 'C-P02' ($null -eq (Get-DWDiscoveryTarget $btCard)) 'Bluetooth devices are never looked up online by name'
 # ---- Item 1: provider architecture and the shared pipeline ----
 $hw = @(Get-DeviceWatchHardwareProviders); $ph = @(Get-DeviceWatchPhysicalProviders)
-Check 'C-A10' ((($hw | ForEach-Object Id) -join ',') -eq 'microsoft-catalog,samsung-ssd,asus-bios,nvidia,rme,intel-wifi' -and (($ph | ForEach-Object Id) -join ',') -eq 'maker-profiles,asus-board-drivers,official-page-discovery' -and @($hw + $ph | Where-Object { -not $_.TestMatch -or -not $_.Invoke -or -not $_.Makers.Count }).Count -eq 0) 'Every provider declares Id, makers, TestMatch and Invoke; app order preserved'
+Check 'C-A10' ((($hw | ForEach-Object Id) -join ',') -eq 'microsoft-catalog,samsung-ssd,asus-bios,nvidia,rme,intel-wifi' -and (($ph | ForEach-Object Id) -join ',') -eq 'maker-profiles,asus-board-drivers,dell-monitor-firmware,official-page-discovery' -and @($hw + $ph | Where-Object { -not $_.TestMatch -or -not $_.Invoke -or -not $_.Makers.Count }).Count -eq 0) 'Every provider declares Id, makers, TestMatch and Invoke; app order preserved (programme: Dell monitor firmware runs after the dedicated makers, before discovery)'
 $psr = @{ CancelRequested = $false }
 $ctx = New-DeviceWatchCheckContext -ProgressState $psr -WindowsBuild 26100 -Architecture AMD64 -InstalledReader (& $reader @('7.5.1.22901')) -Fetcher ({ param($u) $RecordedElgato }.GetNewClosure()) -RegistryPath (Join-Path ([IO.Path]::GetTempPath()) ('dw-pp-' + [guid]::NewGuid().ToString('N') + '.json')) -PreserveComponents
 $prow = @(
