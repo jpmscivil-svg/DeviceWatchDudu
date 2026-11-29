@@ -97,7 +97,7 @@ if (Section 'knowledge') {
     # A rule derived from a misread example ("4.2" instead of "4.2.1") fails its own examples and is never used.
     $bad = New-DWExtractionRule -MakerId 'northwind' -Scope 'Driver' -Url 'https://www.northwind-audio.example/support/nw-200' -Html $page200 -Anchor 'NW-200' -Version '4.2'
     $badR = Register-DWLearnedRule -Rule $bad -Positives $pos -Negatives $neg -Path $kp
-    $one = New-DWExtractionRule -MakerId 'northwind' -Scope 'Firmware' -Url 'https://www.northwind-audio.example/fw' -Html $page200 -Anchor 'NW-200' -Version '4.2.1'
+    $one = New-DWExtractionRule -MakerId 'northwind' -Scope 'Driver' -Url 'https://downloads.northwind-audio.example/fw' -Html $page200 -Anchor 'NW-200' -Version '4.2.1'
     $oneR = Register-DWLearnedRule -Rule $one -Positives @(@{ Html = $page200; Anchor = 'NW-200'; Expected = '4.2.1' }) -Path $kp
     $refuse = $false; try { Set-DeviceWatchKnowledgeRule -Id $oneR.Rule.Id -Status Active -Path $kp } catch { $refuse = $true }
     $active = @(Get-DWActiveRules -MakerId 'northwind' -HostName 'www.northwind-audio.example' -Scope 'Driver' -Path $kp)
@@ -258,6 +258,7 @@ if (Section 'replay') {
     $eBadC = Measure-DeviceWatchReplay -Replay $rp1 -Expected @($ClaudeDeskExpected | ForEach-Object { $h = $_.Clone(); if ($h.Name -eq 'Fabrikam Sensor Hub') { $h.Components = @(@{ Id = ''; Result = '' }) }; $h })
     $noVer = Measure-DeviceWatchReplay -Replay $rp1 -Expected @($ClaudeDeskExpected | ForEach-Object { $h = $_.Clone(); $h.Verifiable = $false; $h })
     Check 'C-G34a' (-not $e0.Pass -and @($e0.InvalidExpectations).Count -and -not $eDup.Pass -and @($eDup.InvalidExpectations | Where-Object { $_ -match 'duplicate' }).Count -and -not $eMiss.Pass -and @($eMiss.Unexpected).Count -eq 1 -and -not $eBadC.Pass -and $noVer.CoverageStatus -eq 'NotMeasured' -and $null -eq $noVer.Coverage) ('Empty, duplicate, incomplete and malformed expectations are rejected; with no verifiable checks coverage is "not measured", never 100% (' + $noVer.CoverageStatus + ')')
+    if (-not @($rp1.Cards).Count) { throw ('The desk replay produced no cards: ' + $rp1.Error) }
     $jab = @($rp1.Cards | Where-Object { $_.Id -eq (Get-ClaudeSynCardId 'Jabra Speak 410') })[0]
     $jf = @($jab.Findings | Where-Object { $_.ComponentId -eq 'maker:Jabra:MakerApp' })[0]
     $realV = $jf.Row.AvailableVersion; $jf.Row.AvailableVersion = '9.9.9'

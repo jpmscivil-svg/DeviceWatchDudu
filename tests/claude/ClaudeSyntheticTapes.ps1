@@ -36,7 +36,7 @@ function New-ClaudeDeskTape {
     New-DWTape -Note 'synthetic desk' -Entries @(
         (New-DWTapeEntry -Kind 'inventory' -Key 'physical' -Value $inv)
         (New-DWTapeEntry -Kind 'utilities' -Key 'installed' -Value $null)
-        (New-DWTapeEntry -Kind 'platform' -Key 'host' -Value ([pscustomobject]@{ Build = 26100; Arch = 'AMD64' }))
+        (New-DWTapeEntry -Kind 'platform' -Key 'host' -Value ([pscustomobject]@{ Build = 26100; Arch = 'AMD64' }) -Times 50)
         (New-DWTapeEntry -Kind 'windows-update' -Key 'search' -Value $wu)
         (New-DWTapeEntry -Kind 'installed-apps' -Key 'RME MADIface USB Driver|RME MADIface USB|RME MADIface Driver|RME MADIFace' -Value @([pscustomobject]@{ Name = 'RME MADIface USB'; Publisher = 'RME'; Version = '1.0.37'; Scope = 'MakerApp' }))
         (New-DWTapeEntry -Kind 'http' -Key 'https://www.rme-audio.de/downloads.html' -Value $ClaudeRmePage)

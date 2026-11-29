@@ -391,6 +391,13 @@ function Add-DWKnowledgeRejectedSource {
         $d.sources = @($d.sources | Where-Object { -not ((Get-DWRejectedKey $_.MakerId $_.Model $_.Scope) -eq $key -and $_.Url -eq $Url) })
     }) | Out-Null   # not a closure: it runs inside this module (it needs Get-DWRejectedKey) while $key and $Url are in scope
 }
+function Remove-DWKnowledgeRejectedSource {
+    # "Right page" lifts an earlier "Wrong page" for exactly this maker, model, scope and page.
+    param([Parameter(Mandatory = $true)][string]$MakerId, [Parameter(Mandatory = $true)][string]$Model, [Parameter(Mandatory = $true)][string]$Scope, [Parameter(Mandatory = $true)][string]$Url, [string]$Path = (Get-DWKnowledgePath))
+    $key = Get-DWRejectedKey $MakerId $Model $Scope
+    if (-not (Test-DWKnowledgeRejectedSource -MakerId $MakerId -Model $Model -Scope $Scope -Url $Url -Path $Path)) { return }
+    Update-DWLearnedKnowledge -Path $Path -Action 'right page' -Subject ($MakerId + ' ' + $Scope) -Mutate ({ param($d) $d.rejected = @($d.rejected | Where-Object { -not ($_.Key -eq $key -and $_.Url -eq $Url) }) }) | Out-Null
+}
 function Test-DWKnowledgeRejectedSource {
     param([string]$MakerId, [string]$Model, [string]$Scope, [string]$Url, [string]$Path = (Get-DWKnowledgePath))
     $key = Get-DWRejectedKey $MakerId $Model $Scope
@@ -441,4 +448,4 @@ function Remove-DeviceWatchKnowledge {
     }.GetNewClosure()) | Out-Null
     if ($All) { $gen = $Path + '.gen'; if ([IO.Directory]::Exists($gen)) { Get-ChildItem -LiteralPath $gen -Filter 'rev-*.json' | Remove-Item -Force -ErrorAction SilentlyContinue }; if ([IO.File]::Exists($Path + '.bak')) { [IO.File]::Delete($Path + '.bak') } }
 }
-Export-ModuleMember -Function Get-DWKnowledgeRejectedUrls, Add-DWKnowledgeRejectedSource, Test-DWKnowledgeRejectedSource, Get-DWAnchorRegex, Test-DWRuleActivation, Get-DWBuiltinKnowledge, Get-DWKnowledgePath, Read-DWLearnedKnowledge, Update-DWLearnedKnowledge, Undo-DeviceWatchKnowledge, ConvertTo-DWLearnedV2, ConvertTo-DWVersionPattern, New-DWExtractionRule, Invoke-DWExtractionRule, Test-DWExtractionRule, Register-DWLearnedRule, Get-DWActiveRules, Resolve-DWManufacturer, Test-DWKnowledgeOfficialUrl, Test-DWRejectedSource, Get-DWSupportPageCandidates, Get-DWSupportIndexUrls, Get-DWVersionConvention, Compare-DWVersionByConvention, Add-DWLearnedManufacturer, Test-DWDomainIdentity, Add-DWSourceOutcome, Get-DWSourceReliability, Get-DeviceWatchKnowledge, Set-DeviceWatchKnowledgeRule, Remove-DeviceWatchKnowledge, ConvertTo-DWPlainText
+Export-ModuleMember -Function Remove-DWKnowledgeRejectedSource, Get-DWKnowledgeRejectedUrls, Add-DWKnowledgeRejectedSource, Test-DWKnowledgeRejectedSource, Get-DWAnchorRegex, Test-DWRuleActivation, Get-DWBuiltinKnowledge, Get-DWKnowledgePath, Read-DWLearnedKnowledge, Update-DWLearnedKnowledge, Undo-DeviceWatchKnowledge, ConvertTo-DWLearnedV2, ConvertTo-DWVersionPattern, New-DWExtractionRule, Invoke-DWExtractionRule, Test-DWExtractionRule, Register-DWLearnedRule, Get-DWActiveRules, Resolve-DWManufacturer, Test-DWKnowledgeOfficialUrl, Test-DWRejectedSource, Get-DWSupportPageCandidates, Get-DWSupportIndexUrls, Get-DWVersionConvention, Compare-DWVersionByConvention, Add-DWLearnedManufacturer, Test-DWDomainIdentity, Add-DWSourceOutcome, Get-DWSourceReliability, Get-DeviceWatchKnowledge, Set-DeviceWatchKnowledgeRule, Remove-DeviceWatchKnowledge, ConvertTo-DWPlainText

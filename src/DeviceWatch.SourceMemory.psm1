@@ -176,9 +176,11 @@ function Confirm-DeviceWatchSource {
     if ($engine -eq 'knowledge') {
         $mid = [string]$Record.MakerId
         if ($Forget) { Add-DWKnowledgeRejectedSource -MakerId $mid -Model ([string]$Record.Model) -Scope ([string]$Record.Scope) -Url ([string]$Record.Url) -Path $kp; return }
+        Remove-DWKnowledgeRejectedSource -MakerId $mid -Model ([string]$Record.Model) -Scope ([string]$Record.Scope) -Url ([string]$Record.Url) -Path $kp
         Add-DWSourceOutcome -MakerId $mid -Model ([string]$Record.Model) -Scope ([string]$Record.Scope) -Url ([string]$Record.Url) -Success $true -Path $kp; return
     }
     if ($Forget) { try { Add-DWKnowledgeRejectedSource -MakerId ([string]$Record.Maker) -Model ([string]$Record.Model) -Scope ([string]$Record.Scope) -Url ([string]$Record.Url) -Path $kp } catch {} }
+    else { try { Remove-DWKnowledgeRejectedSource -MakerId ([string]$Record.Maker) -Model ([string]$Record.Model) -Scope ([string]$Record.Scope) -Url ([string]$Record.Url) -Path $kp } catch {} }
     $key = Get-DWSourceKey $Record.Maker $Record.Model $Record.Scope
     $ex = [pscustomobject]@{ Maker = [string]$Record.Maker; Model = [string]$Record.Model; Scope = [string]$Record.Scope; Url = [string]$Record.Url }
     if ($Forget) {
