@@ -59,6 +59,8 @@ function Get-DeviceWatchSearchProvider {
     # Windows user) and an explicit record that they accepted Tavily's terms.
     [CmdletBinding()]
     param([string]$SettingsPath = (Get-DWSearchSettingsPath))
+    # Replay: web search answers come only from the recording (result addresses), never from a live service.
+    if (Test-DWTapeReplay) { if (Test-DWTapeHasKind 'search') { return (New-DWSearchProvider 'Tavily-replay' { param($q) $r = Invoke-DWTapePoint -Kind 'search' -Key $q -Live { param($a) throw 'not replayed' }; foreach ($hit in @($r.results) | Select-Object -First 5) { [pscustomobject]@{ Url = [string]$hit.url; Title = '' } } }) }; return $null }
     try {
         if (-not [IO.File]::Exists($SettingsPath)) { return $null }
         $s = [IO.File]::ReadAllText($SettingsPath) | ConvertFrom-Json
@@ -69,18 +71,21 @@ function Get-DeviceWatchSearchProvider {
     } catch { return $null }
 }
 function Invoke-DWPublicFetch {
-    param([string]$Url, [string]$Maker, [datetime]$DeadlineUtc = [datetime]::UtcNow.AddSeconds(20), [int]$MaxBytes = $script:MaxPageBytes)
+    # -Allow (optional): the caller's own official-domain check for every hop, used for makers known only to the
+    # knowledge engine. Without it, the 0.6 registry domains apply.
+    param([string]$Url, [string]$Maker, [datetime]$DeadlineUtc = [datetime]::UtcNow.AddSeconds(20), [int]$MaxBytes = $script:MaxPageBytes, [scriptblock]$Allow = $null)
     # Workstream B: a fetched official page (final address + text) is one recorded input. Domain checks still run first.
-    if (-not (Test-DWOfficialSource $Maker $Url)) { return $null }
-    Invoke-DWTapePoint -Kind 'http-page' -Key $Url -Argument @{ Url = $Url; Maker = $Maker; DeadlineUtc = $DeadlineUtc; MaxBytes = $MaxBytes } -Live { param($a) Invoke-DWPublicFetchLive @a }
+    if ($Allow) { if (-not (& $Allow $Url)) { return $null } } elseif (-not (Test-DWOfficialSource $Maker $Url)) { return $null }
+    $a = @{ Url = $Url; Maker = $Maker; DeadlineUtc = $DeadlineUtc; MaxBytes = $MaxBytes }; if ($Allow) { $a.Allow = $Allow }
+    Invoke-DWTapePoint -Kind 'http-page' -Key $Url -Argument $a -Live { param($a) Invoke-DWPublicFetchLive @a }
 }
 function Invoke-DWPublicFetchLive {
     # G22: each redirect hop is checked against the maker's official domains BEFORE it is requested (at most 3);
     # the body is streamed with a hard byte limit and an overall deadline; the final address is returned.
-    param([string]$Url, [string]$Maker, [datetime]$DeadlineUtc = [datetime]::UtcNow.AddSeconds(20), [int]$MaxBytes = $script:MaxPageBytes)
+    param([string]$Url, [string]$Maker, [datetime]$DeadlineUtc = [datetime]::UtcNow.AddSeconds(20), [int]$MaxBytes = $script:MaxPageBytes, [scriptblock]$Allow = $null)
     $u = $Url
     for ($hop = 0; $hop -le 3; $hop++) {
-        if (-not (Test-DWOfficialSource $Maker $u)) { return $null }
+        if ($Allow) { if (-not (& $Allow $u)) { return $null } } elseif (-not (Test-DWOfficialSource $Maker $u)) { return $null }
         $left = [int]($DeadlineUtc - [datetime]::UtcNow).TotalMilliseconds; if ($left -le 0) { return $null }
         $q = [Net.HttpWebRequest]::Create($u); $q.AllowAutoRedirect = $false; $q.Timeout = [Math]::Min(15000, $left); $q.ReadWriteTimeout = [Math]::Min(15000, $left); $q.UserAgent = 'DeviceWatch'
         $q.AutomaticDecompression = [Net.DecompressionMethods]::GZip -bor [Net.DecompressionMethods]::Deflate

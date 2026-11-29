@@ -7,6 +7,7 @@ Import-Module (Join-Path $PSScriptRoot 'DeviceWatch.Providers.psm1')
 Import-Module (Join-Path $PSScriptRoot 'DeviceWatch.SourceMemory.psm1')
 Import-Module (Join-Path $PSScriptRoot 'DeviceWatch.SourceRegistry.psm1')
 Import-Module (Join-Path $PSScriptRoot 'DeviceWatch.ProviderPipeline.psm1')
+Import-Module (Join-Path $PSScriptRoot 'DeviceWatch.Evidence.psm1')   # Workstream F: final claim gate
 function Get-DWPV($Object,[string]$Name,$Default=$null) {
  if ($null -ne $Object) { $p=$Object.PSObject.Properties[$Name];if ($p -and $null -ne $p.Value) {return $p.Value} };return $Default
 }
@@ -54,6 +55,8 @@ function Add-DWPhysicalMakerFinding {
 function Get-DeviceWatchPhysicalCards {
  [CmdletBinding()]
  param([object[]]$Rows=@(),[hashtable]$MakerFindings=@{},[switch]$ShowInternal)   # @{}: an @() default cannot bind to [hashtable] (found by the replay)
+ # Workstream F: no row or finding may carry a claim its evidence kind cannot support (generic, learned, search, AI).
+ [void](Invoke-DWClaimGate -Rows $Rows -Findings $MakerFindings)
  foreach ($card in @(ConvertTo-DeviceWatchPhysicalView -Rows $Rows -ShowInternal:$ShowInternal)) {
   if ($MakerFindings.ContainsKey($card.Id)) {$card=Add-DWPhysicalMakerFinding $card $MakerFindings[$card.Id]}
   Get-DWPhysicalLabels $card

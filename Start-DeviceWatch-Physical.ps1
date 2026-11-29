@@ -11,6 +11,7 @@ Import-Module (Join-Path $PSScriptRoot 'src\DeviceWatch.Providers.psm1')
 Import-Module (Join-Path $PSScriptRoot 'src\DeviceWatch.Makers.psm1')
 Import-Module (Join-Path $PSScriptRoot 'src\DeviceWatch.SourceRegistry.psm1')
 Import-Module (Join-Path $PSScriptRoot 'src\DeviceWatch.SourceMemory.psm1')
+Import-Module (Join-Path $PSScriptRoot 'src\DeviceWatch.Knowledge.psm1')
 [xml]$xaml=[IO.File]::ReadAllText((Join-Path $PSScriptRoot 'ui\PhysicalWindow.xaml'))
 $xr=New-Object Xml.XmlNodeReader $xaml;try {$window=[Windows.Markup.XamlReader]::Load($xr)}finally {$xr.Close()}
 $c=@{};foreach ($name in 'Headline','Summary','Online','Scan','Cancel','Specs','Search','Internal','Ignored','Devices','DetailName','DetailResult','Check','Ignore','Evidence','Open','Download','Remember','Forget','Progress','Status') {$c[$name]=$window.FindName($name);if (-not $c[$name]) {throw ('Missing control: '+$name)}}
@@ -48,12 +49,12 @@ function UpdateCounters {
 }
 function SetBusy([bool]$busy) {$script:state.Busy=$busy;$c.Scan.IsEnabled=-not $busy;$c.Cancel.IsEnabled=$busy;$c.Online.IsEnabled=-not $busy;$c.Progress.Visibility=if ($busy) {'Visible'} else {'Collapsed'};$c.Check.IsEnabled=(-not $busy -and $null -ne $c.Devices.SelectedItem -and -not ($Demo -or $SmokeTest));$c.Ignore.IsEnabled=(-not $busy -and $null -ne $c.Devices.SelectedItem)}
 function AllowedLink([string]$url) {return ((Test-DeviceWatchMakerLink $url) -or (Test-DeviceWatchActionTarget $url) -or $url -ceq 'ms-settings:bluetooth')}
-function AllowedEvidence($e) {if ($null -eq $e) {return $false};$u=[string]$e.Url;if (AllowedLink $u) {return $true};$m=[string](Value $e 'OfficialMaker' '');return ($m -and (Test-DWOfficialSource $m $u))}
+function AllowedEvidence($e) {if ($null -eq $e) {return $false};$u=[string]$e.Url;if (AllowedLink $u) {return $true};$m=[string](Value $e 'OfficialMaker' '');if ($m -and (Test-DWOfficialSource $m $u)) {return $true};$d=@(Value $e 'OfficialDomains' @());return ($d.Count -gt 0 -and (Test-DWKnowledgeOfficialUrl ([pscustomobject]@{Domains=$d}) $u))}
 function MakeEvidence($f) {
  $r=$f.Row;$src=[string](Value $r 'SourceName');$installed=[string](Value $r 'InstalledVersion');$published=[string](Value $r 'AvailableVersion')
  if ($installed -match '^10\.0\.\d+' -and [string](Value $r 'Provider') -match '^Microsoft') {$installed='Windows built-in driver (not firmware)'}
  $checked=[string](Value $r 'CheckedAt');if ($checked) {$checked='Evidence time (source-specific; may be local or previous scan): '+$checked}
- [pscustomobject]@{Title=([string](Value $r 'Name' 'Component')+' · '+$f.Scope+' · '+$f.Evidence);Version=('Installed: '+$installed+' | Listed: '+$published);Reason=($f.Reason+' '+[string](Value $r 'ReleaseNotes'));Checked=$checked;Url=[string](Value $r 'ActionTarget');DownloadUrl=[string](Value $r 'DownloadUrl');Sha=[string](Value $r 'DownloadSha256');Signer=[string](Value $r 'DownloadSigner');OfficialMaker=[string](Value $r 'OfficialMaker' '');Record=(Value $r 'SourceRecord' $null);Result=$f.Result;Source=$src}
+ [pscustomobject]@{Title=([string](Value $r 'Name' 'Component')+' · '+$f.Scope+' · '+$f.Evidence);Version=('Installed: '+$installed+' | Listed: '+$published);Reason=($f.Reason+' '+[string](Value $r 'ReleaseNotes'));Checked=$checked;Url=[string](Value $r 'ActionTarget');DownloadUrl=[string](Value $r 'DownloadUrl');Sha=[string](Value $r 'DownloadSha256');Signer=[string](Value $r 'DownloadSigner');OfficialMaker=[string](Value $r 'OfficialMaker' '');OfficialDomains=@(Value $r 'OfficialDomains' @());Record=(Value $r 'SourceRecord' $null);Result=$f.Result;Source=$src}
 }
 # 0.7.1: the selected evidence line may be a component with no source of its own (a Windows built-in driver); the
 # button then opens the device's own official source (first allowed one in the card's evidence), if it has one.

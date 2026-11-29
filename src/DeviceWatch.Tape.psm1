@@ -17,6 +17,12 @@ function Get-DWTapeState { [AppDomain]::CurrentDomain.GetData($script:TapeSlot) 
 function Set-DWTapeState($State) { [AppDomain]::CurrentDomain.SetData($script:TapeSlot, $State) }
 function Get-DWTapeMode { $s = Get-DWTapeState; if ($null -eq $s) { 'Off' } else { [string]$s.Mode } }
 function Test-DWTapeReplay { (Get-DWTapeMode) -eq 'Replay' }
+function Test-DWTapeHasKind([string]$Kind) {
+    # In a replay: does the recording hold any answer of this kind (for example web search or AI proposals)?
+    $s = Get-DWTapeState; if ($null -eq $s -or $s.Mode -ne 'Replay') { return $false }
+    foreach ($k in @($s.Queues.Keys)) { if (([string]$k).StartsWith($Kind + '|')) { return $true } }
+    return $false
+}
 function New-DWTapeSalt { $b = New-Object byte[] 32; $r = [Security.Cryptography.RandomNumberGenerator]::Create(); try { $r.GetBytes($b) } finally { $r.Dispose() }; , $b }
 function Get-DWTapeToken {
     # Stable within one recording (so identical devices stay identical and grouping still works), unlinkable across
@@ -220,4 +226,4 @@ function New-DWTape {
     param([object[]]$Entries = @(), [string]$Note = 'synthetic')
     [pscustomobject]@{ schema = $script:TapeSchema; createdAt = [datetime]::UtcNow.ToString('o'); note = $Note; entries = @($Entries) }
 }
-Export-ModuleMember -Function Invoke-DWTapePoint, Start-DWTapeRecording, Start-DWTapeReplay, Stop-DWTape, Read-DWTape, Get-DWTapeMode, Test-DWTapeReplay, Protect-DWTapeValue, Protect-DWTapeText, Protect-DWTapeKey, Test-DWTapePrivacy, New-DWTapeEntry, New-DWTape, New-DWTapeSalt
+Export-ModuleMember -Function Test-DWTapeHasKind, Invoke-DWTapePoint, Start-DWTapeRecording, Start-DWTapeReplay, Stop-DWTape, Read-DWTape, Get-DWTapeMode, Test-DWTapeReplay, Protect-DWTapeValue, Protect-DWTapeText, Protect-DWTapeKey, Test-DWTapePrivacy, New-DWTapeEntry, New-DWTape, New-DWTapeSalt
