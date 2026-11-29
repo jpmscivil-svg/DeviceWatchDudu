@@ -11,6 +11,8 @@ function New-ClaudeSynRow([string]$Name, [string]$Provider, [string]$Version, [s
     foreach ($k in $Extra.Keys) { $h[$k] = $Extra[$k] }
     [pscustomobject]$h
 }
+# Synthetic RME downloads page in the published layout (same fixture as tests\Test-GptMakers.ps1).
+$ClaudeRmePage = '<ul><li data-os="windows" data-driver="driver"><div class="sub-row-title"><div>MADIface USB driver</div><div>2026-11-25</div></div><a href="https://www.rme-audio.de/downloads/driver_madiface_win_1037.zip">Download</a> Driver for Windows 10 / 11, Intel x64 and Arm, version <strong>1.0.37</strong><div><b>Supported products</b><br>Fireface UFX II, Fireface UFX+, MADIface USB</div></li><li data-os="windows" data-driver="driver"><div class="sub-row-title"><div>Older MADIface USB driver</div><div>2024-12-18</div></div><a href="https://www.rme-audio.de/downloads/driver_madiface_win_09845.zip">Download</a> version <strong>0.9845</strong><div><b>Supported products</b><br>Fireface UFX+, MADIface USB</div></li></ul>'
 $ClaudeDellPage = '<html><body><h1>Dell UltraSharp 27 4K USB-C Hub Monitor - U2723QE</h1><table><tr><td>Dell U2723QE Monitor Firmware Update</td><td>Firmware</td><td>M3T105</td><td>Windows 11, Windows 10</td></tr><tr><td>Dell U2723QE Monitor Driver</td><td>Driver</td><td>Version 1.0.0.0</td><td>Windows 11, Windows 10 64-bit</td></tr></table></body></html>'
 function New-ClaudeDeskTape {
     $rows = @(
@@ -20,6 +22,7 @@ function New-ClaudeDeskTape {
         (New-ClaudeSynRow 'Fabrikam Sensor Hub' 'Fabrikam' '1.4.0.2' @('USB\VID_ABCD&PID_9999&REV_0001'))
         (New-ClaudeSynRow 'DELL U2723QE' 'Microsoft' '10.0.26100.1' @('MONITOR\DELA1B2') @{ NameSource = 'MonitorEdid'; Category = 'Monitors'; PnpClass = 'Monitor'; Enumerator = 'DISPLAY' })
         (New-ClaudeSynRow 'Northwind Travel Headset' 'Northwind' '3.0.0.0' @('BTHENUM\{0000110b-0000-1000-8000-00805f9b34fb}_VID&0001_PID&0002') @{ ConnectionState = 'Disconnected'; Category = 'Bluetooth'; PnpClass = 'Bluetooth'; Enumerator = 'BTHENUM' })
+        (New-ClaudeSynRow 'Fireface UFX+' 'RME' '1.0.0.0' @('USB\VID_2A39&PID_FFFF&REV_0100') @{ Category = 'Sound, video and game controllers'; PnpClass = 'MEDIA'; DriverDate = '2026-11-25' })
         (New-ClaudeSynRow 'PCI Express Root Port' 'Microsoft' '10.0.26100.1' @('PCI\VEN_8086&DEV_7A38') @{ PnpClass = 'System'; Enumerator = 'PCI'; Category = 'System devices' })
     )
     $inv = [pscustomobject]@{ Items = $rows; Notices = @(); SystemModel = 'Example PC'; BoardModel = ''; BoardMaker = ''; BoardProduct = ''; Specs = @() }
@@ -31,7 +34,8 @@ function New-ClaudeDeskTape {
         (New-DWTapeEntry -Kind 'utilities' -Key 'installed' -Value $null)
         (New-DWTapeEntry -Kind 'platform' -Key 'host' -Value ([pscustomobject]@{ Build = 26100; Arch = 'AMD64' }))
         (New-DWTapeEntry -Kind 'windows-update' -Key 'search' -Value $wu)
-        (New-DWTapeEntry -Kind 'installed-apps' -Key 'RME MADIface USB Driver|RME MADIface USB|RME MADIface Driver|RME MADIFace' -Value $null)
+        (New-DWTapeEntry -Kind 'installed-apps' -Key 'RME MADIface USB Driver|RME MADIface USB|RME MADIface Driver|RME MADIFace' -Value @([pscustomobject]@{ Name = 'RME MADIface USB'; Publisher = 'RME'; Version = '1.0.37'; Scope = 'MakerApp' }))
+        (New-DWTapeEntry -Kind 'http' -Key 'https://www.rme-audio.de/downloads.html' -Value $ClaudeRmePage)
         (New-DWTapeEntry -Kind 'installed-apps' -Key 'Jabra Direct' -Value @([pscustomobject]@{ Name = 'Jabra Direct'; Publisher = 'GN Audio A/S'; Version = '8.4.30601'; Scope = 'MakerApp' }))
         (New-DWTapeEntry -Kind 'installed-apps' -Key 'Stream Deck|Elgato Stream Deck' -Value @([pscustomobject]@{ Name = 'Stream Deck'; Publisher = 'Elgato'; Version = '7.6.1.22093'; Scope = 'MakerApp' }))
         (New-DWTapeEntry -Kind 'http' -Key 'https://www.jabra.com/support/release-notes/release-note-jabra-direct' -Value $RecordedJabra)
@@ -47,5 +51,6 @@ $ClaudeDeskExpected = @(
     @{ Name = 'Fabrikam Sensor Hub'; Result = 'Unverified' }                                              # unknown maker, no offer
     @{ Name = 'DELL U2723QE'; Result = 'Possible' }                                                       # firmware M3T105 published; installed firmware unreadable
     @{ Name = 'Northwind Travel Headset'; Result = 'NotConnected' }
+    @{ Name = 'Fireface UFX+'; Result = 'UpToDate'; Verifiable = $true }                                 # RME driver package 1.0.37 installed = newest listed
     @{ Name = 'PCI Express Root Port'; Result = 'Internal' }
 )

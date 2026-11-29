@@ -238,8 +238,8 @@ if (Section 'replay') {
     Check 'C-PR02' ($codes1 -eq $codes2 -and @($rp2.Tape.Unrecorded | Where-Object { $_ -notmatch '^http\|https://www\.catalog\.update\.microsoft\.com' }).Count -eq @($rp1.Tape.Unrecorded | Where-Object { $_ -notmatch '^http\|https://www\.catalog\.update\.microsoft\.com' }).Count) 'Judge many times: the same recording gives identical results and reasons on every replay'
     # K12 / K3: injected faults (malformed maker page, Windows Update timeout, refused Dell site) never produce a claim
     # and never leave a device without a reason.
-    $adv = @($ClaudeDeskExpected | ForEach-Object { $h = $_.Clone(); if ($h.Name -in @('Jabra Speak 410', 'Contoso Studio Webcam', 'DELL U2723QE')) { $h.External = $true; $h.Result = 'Unverified' }; $h })
-    $rp3 = Invoke-DeviceWatchTapeReplay -Tape $tapeD -Faults @{ 'http|https://www.jabra.com/support/release-notes/release-note-jabra-direct' = 'Malformed'; 'windows-update|search' = 'Timeout'; 'http-page|*' = 'Error' }
+    $adv = @($ClaudeDeskExpected | ForEach-Object { $h = $_.Clone(); if ($h.Name -in @('Jabra Speak 410', 'Contoso Studio Webcam', 'DELL U2723QE', 'Fireface UFX+')) { $h.External = $true; $h.Result = 'Unverified' }; $h })
+    $rp3 = Invoke-DeviceWatchTapeReplay -Tape $tapeD -Faults @{ 'http|https://www.jabra.com/support/release-notes/release-note-jabra-direct' = 'Malformed'; 'windows-update|search' = 'Timeout'; 'http-page|*' = 'Error'; 'http|https://www.rme-audio.de/downloads.html' = 'Malformed' }
     $m3 = Measure-DeviceWatchReplay -Replay $rp3 -Expected $adv
     $claims3 = @($rp3.Cards | Where-Object { $_.Result -in @('UpdateAvailable', 'UpToDate') })
     Write-Output ('REPLAY faults: ' + (@($rp3.Cards | Sort-Object Name | ForEach-Object { $_.Name + '=' + (Get-DWReplayCode $_) }) -join '; ') + $(if ($rp3.Error) { ' | error: ' + $rp3.Error } else { '' }))
