@@ -44,7 +44,7 @@ function UpdateCounters {
  $parts=@("$active physical devices","$current up to date","$possible possible updates","$unknown unable to verify");if ($unsupported) {$parts+="$unsupported not supported"};$parts+="$offline disconnected"
  # 0.7.1: while a search is active the list is filtered, so say how many of the devices are shown.
  if ($c.Search.Text.Trim() -and $null -ne $script:state.Visible) {$parts=@('Showing '+$script:state.Visible.Count+' of '+@($script:state.Cards | Where-Object { -not $ign.ContainsKey([string]$_.PreferenceKey) }).Count+' devices matching "'+$c.Search.Text.Trim()+'"')+$parts}
- $c.Summary.Text=($parts -join ' · ')"
+ $c.Summary.Text=($parts -join ' · ')
 }
 function SetBusy([bool]$busy) {$script:state.Busy=$busy;$c.Scan.IsEnabled=-not $busy;$c.Cancel.IsEnabled=$busy;$c.Online.IsEnabled=-not $busy;$c.Progress.Visibility=if ($busy) {'Visible'} else {'Collapsed'};$c.Check.IsEnabled=(-not $busy -and $null -ne $c.Devices.SelectedItem -and -not ($Demo -or $SmokeTest));$c.Ignore.IsEnabled=(-not $busy -and $null -ne $c.Devices.SelectedItem)}
 function AllowedLink([string]$url) {return ((Test-DeviceWatchMakerLink $url) -or (Test-DeviceWatchActionTarget $url) -or $url -ceq 'ms-settings:bluetooth')}
