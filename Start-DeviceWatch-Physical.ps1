@@ -12,6 +12,7 @@ Import-Module (Join-Path $PSScriptRoot 'src\DeviceWatch.Makers.psm1')
 Import-Module (Join-Path $PSScriptRoot 'src\DeviceWatch.SourceRegistry.psm1')
 Import-Module (Join-Path $PSScriptRoot 'src\DeviceWatch.SourceMemory.psm1')
 Import-Module (Join-Path $PSScriptRoot 'src\DeviceWatch.Knowledge.psm1')
+Import-Module (Join-Path $PSScriptRoot 'src\DeviceWatch.Evidence.psm1')
 [xml]$xaml=[IO.File]::ReadAllText((Join-Path $PSScriptRoot 'ui\PhysicalWindow.xaml'))
 $xr=New-Object Xml.XmlNodeReader $xaml;try {$window=[Windows.Markup.XamlReader]::Load($xr)}finally {$xr.Close()}
 $c=@{};foreach ($name in 'Headline','Summary','Online','Scan','Cancel','Specs','Search','Internal','ByType','Ignored','Devices','DetailName','DetailResult','Check','Ignore','Evidence','Open','Download','Remember','Forget','Progress','Status') {$c[$name]=$window.FindName($name);if (-not $c[$name]) {throw ('Missing control: '+$name)}}
@@ -90,7 +91,7 @@ function RebuildView {
  UpdateCounters;Detail
 }
 function SetResult($r) {
- $script:state.Result=$r;$script:state.Rows=@($r.Items);$script:state.Makers=Value $r 'MakerFindings' @{};$script:state.Cards=@(Get-DeviceWatchPhysicalCards -Rows $script:state.Rows -MakerFindings $script:state.Makers -ShowInternal);foreach ($card in $script:state.Cards) {Decorate $card};RebuildView
+ $script:state.Result=$r;$script:state.Rows=@($r.Items);$script:state.Makers=Value $r 'MakerFindings' @{};$script:state.Cards=@(Get-DeviceWatchPhysicalCards -Rows $script:state.Rows -MakerFindings $script:state.Makers -ShowInternal -EnforceProvenance);foreach ($card in $script:state.Cards) {Decorate $card};RebuildView
 }
 function OpenEvidence { $e=SourceEvidence;if ($null -ne $e -and (AllowedEvidence $e)) {Start-Process -FilePath ([string]$e.Url)} }
 function RememberEvidence([switch]$Forget) { $e=$c.Evidence.SelectedItem;$p=Value $e 'Record' $null;if ($null -eq $p) {return}
@@ -106,7 +107,7 @@ $timer=New-Object Windows.Threading.DispatcherTimer;$timer.Interval=[TimeSpan]::
 $timer.Add_Tick({if (-not $script:state.Busy) {return};$c.Status.Text=[string]$script:state.Progress.Phase;$c.Progress.Value=[Math]::Max(0,[Math]::Min(100,[double]$script:state.Progress.Percent));if (-not $script:state.Async.IsCompleted) {return};$timer.Stop()
  try {$res=@($script:state.Worker.EndInvoke($script:state.Async));if (-not $res.Count) {throw 'No result'};$r=$res[-1]
   if ($script:state.Mode -eq 'scan') {if (-not $r.Cancelled -or $null -eq $script:state.Result) {SetResult $r};$c.Status.Text=if ($r.Cancelled) {'Scan cancelled; results may be incomplete.'} else {'Scan complete. Open a device to see the sources checked.'}}
-  elseif ($r.Checked) {$old=$script:state.Target;$ids=@($old.Components | ForEach-Object {$_.Id});$script:state.Rows=@($script:state.Rows | Where-Object {$_.Id -notin $ids})+@($r.Rows);if ($r.Maker) {$script:state.Makers[$old.Id]=$r.Maker};$new=@(Get-DeviceWatchPhysicalCards -Rows @($r.Rows) -MakerFindings $script:state.Makers -ShowInternal);if ($new.Count -eq 1 -and $new[0].Id -eq $old.Id) {$card=$new[0];Decorate $card;$script:state.Cards=@($script:state.Cards | ForEach-Object {if ($_.Id -eq $old.Id) {$card}else{$_}});RebuildView}else{throw 'Physical identity changed; rescan needed.'};$c.Status.Text=(@($r.Notices) -join ' ')}else{$c.Status.Text=(@($r.Notices) -join ' ')}
+  elseif ($r.Checked) {$old=$script:state.Target;$ids=@($old.Components | ForEach-Object {$_.Id});$script:state.Rows=@($script:state.Rows | Where-Object {$_.Id -notin $ids})+@($r.Rows);if ($r.Maker) {$script:state.Makers[$old.Id]=$r.Maker};$new=@(Get-DeviceWatchPhysicalCards -Rows @($r.Rows) -MakerFindings $script:state.Makers -ShowInternal -EnforceProvenance);if ($new.Count -eq 1 -and $new[0].Id -eq $old.Id) {$card=$new[0];Decorate $card;$script:state.Cards=@($script:state.Cards | ForEach-Object {if ($_.Id -eq $old.Id) {$card}else{$_}});RebuildView}else{throw 'Physical identity changed; rescan needed.'};$c.Status.Text=(@($r.Notices) -join ' ')}else{$c.Status.Text=(@($r.Notices) -join ' ')}
  }catch{$c.Status.Text='Check could not complete. Previous displayed results have been retained.'}finally{$script:state.Worker.Dispose();$script:state.Runspace.Dispose();$script:state.Worker=$null;$script:state.Runspace=$null;$script:state.Async=$null;SetBusy $false;Detail;if ($script:state.Closing) {$window.Close()}}
 })
 $c.Scan.Add_Click({if ($Demo -or $SmokeTest) {return};StartWorker 'scan' {param($path,$online,$inproc,$progress) Import-Module $path -Force;Get-DeviceWatchPhysicalScan -Online:$online -ProgressState $progress -InProcessWindowsUpdate:$inproc} @($modulePath,[bool]$c.Online.IsChecked,[bool]$InProcessWindowsUpdate)})
@@ -128,6 +129,7 @@ if ($Demo -or $SmokeTest) {
  if ($current.Count -ne 1) {throw 'Physical demo expected exactly one synthetic no-offer row.'}
  $current[0].Status='Current';$current[0].Evidence='Current';$current[0].AvailableVersion=$current[0].InstalledVersion
  $current[0].StatusLabel='Synthetic current release';$current[0].MatchDetails='Demo only: synthetic installed and listed releases agree.'
+ Set-DWProvenance $current[0] 'demo'   # G35: synthetic demo claims carry the demo provenance
  SetResult $demoResult
 }
 if ($SmokeTest) {if ($script:state.Cards.Count -ne 6 -or $c.Headline.Text -ne '3 updates available') {throw 'Physical UI smoke count failed.'};if (-not $script:state.Groups.ContainsKey('Up to date')) {throw 'Physical UI smoke: missing Up to date group.'};if (@($script:state.Cards | Where-Object Result -eq 'UpToDate').Count -ne 1) {throw 'Physical UI smoke: expected one current device.'};if ($script:state.Groups['Up to date'].IsExpanded) {throw 'Current devices must start collapsed.'};$card=@($script:state.Cards | Where-Object Result -eq 'UpdateAvailable')[0];ToggleIgnore $card;if ($c.Headline.Text -ne '2 updates available') {throw 'Ignore count failed.'};$window.Close();Write-Output 'PASS: physical UI, update counts, collapsed groups and incremental Ignore';return}
@@ -151,6 +153,7 @@ if ($benchSizes.Count) {
  $template=@((Get-DeviceWatchDemoResult).Items)
  foreach ($size in $benchSizes) {
   $rows=@(for ($i=0;$i -lt $size;$i++) {$t=$template[$i % $template.Count].PSObject.Copy();$t.Id=('{0:x64}' -f $i).PadLeft(64,'0').Substring(0,64);$t.Name=('Synthetic device {0:D5}' -f $i);$t.Provider=('Vendor {0}' -f ($i % 41));$t.Status=@('Available','Review','NoOffer','Current')[$i % 4];if ($t.Status -eq 'Current') {$t.Evidence='Current';$t.AvailableVersion=$t.InstalledVersion};$t})
+  foreach ($br in $rows) {if ($br.Status -in @('Available','Current')) {Set-DWProvenance $br 'demo'}}
   $script:state.Groups=@{};$script:state.Ignored=@{}
   $sw=[Diagnostics.Stopwatch]::StartNew();SetResult ([pscustomobject]@{Items=$rows;MakerFindings=@{};Specs=@()});$window.Dispatcher.Invoke([Action]{},[Windows.Threading.DispatcherPriority]::Background);$sw.Stop();$display=$sw.Elapsed.TotalMilliseconds
   if ($script:state.Cards.Count -ne $size) {throw ('Benchmark: expected '+$size+' cards, got '+$script:state.Cards.Count)}

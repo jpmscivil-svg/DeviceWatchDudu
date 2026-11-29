@@ -18,53 +18,66 @@ $hash = -join ($sha.ComputeHash((New-Object Text.UTF8Encoding $false).GetBytes($
 Check 'C-P000' ($hash -eq '9d599db1b91ebee561555b57704d4f7e846afd032c16e7c82742bca8edbae30a') ('Acceptance criteria are frozen (sha256 ' + $hash.Substring(0, 12) + ')')
 
 if (Section 'tape') {
-    # ---- B: sanitiser ----
+    # ---- G32: explicit projections per input type ----
     $st = @{ Salt = (New-DWTapeSalt) }
     $who = if ($env:USERNAME) { $env:USERNAME } else { 'exampleuser' }
-    $row = [pscustomobject]@{ Name = "Sam's headphones"; InstanceId = 'USB\VID_1234&PID_5678\5&2A3B4C5D&0&1'; PrivateHardwareIds = @('USB\VID_1234&PID_5678&REV_0100'); SerialNumber = 'SN-00042-XYZ'
-        ContainerId = '{4f1c2b3a-1111-2222-3333-444455556666}'; PhysicalKey = ('ab' * 32); Other = ('ab' * 32); Path = ('C:\Users\' + $who + '\AppData\Local\x.log'); Note = ('owner ' + $who + ' at C:\Users\' + $who); Mac = 'BTHENUM\{0000110b-0000-1000-8000-00805f9b34fb}_VID&0001_PID&0002\7&1A2B3C4D&0&C8D9D2AABBCC_C00000000'; Version = '10.0.26100.1' }
-    $p = Protect-DWTapeValue $st $row
-    $flat = $p | ConvertTo-Json -Depth 5 -Compress
-    Check 'C-PB01' ($flat -notmatch [regex]::Escape($who) -and $flat -notmatch 'Sam' -and $flat -notmatch '5&2A3B4C5D' -and $flat -notmatch 'SN-00042' -and $flat -notmatch '4f1c2b3a' -and $flat -notmatch 'C8D9D2AABBCC' -and $p.PrivateHardwareIds[0] -eq 'USB\VID_1234&PID_5678&REV_0100' -and @($p.PrivateHardwareIds).Count -eq 1 -and $p.InstanceId -match '^tok-' -and $p.PhysicalKey -cmatch '^[0-9a-f]{64}$' -and $p.PhysicalKey -ne $row.PhysicalKey -and $p.PhysicalKey -eq $p.Other -and $p.Version -eq '10.0.26100.1' -and $p.Name -eq "<owner>'s headphones") ('Recording sanitiser removes instance paths, serials, container IDs, MAC addresses, user names, paths and owner names; keeps model IDs, versions and grouping (' + $flat.Length + ' chars)')
-    $k = Protect-DWTapeKey 'https://api.example.test/v1/x?model=AB12&api_key=secret123&token=t0k'
-    Check 'C-PB02' ($k -eq 'https://api.example.test/v1/x?model=AB12&api_key=<removed>&token=<removed>') ('Credentials never reach a recording key (' + $k + ')')
-
-    # ---- B: record, then replay without running anything live ----
+    $inv = [pscustomobject]@{
+        Items = @(
+            [pscustomobject]@{ Id = 'drv-1'; Name = 'Widget Audio Interface'; Kind = 'driver'; Provider = 'Widget'; InstalledVersion = '1.2'; PrivateHardwareIds = @('USB\VID_1234&PID_5678&REV_0100', 'USB\VID_1234&PID_5678\5&2A3B4C5D&0&1', 'BTHENUM\Dev_C8D9D2AABBCC'); Description = 'Serial number: XK55ABQ7 on port 3'; MatchDetails = 'Paired with C8:D9:D2:AA:BB:CC'; PhysicalKey = ('ab' * 32); SourceUrl = 'https://maker.example.test/dl?token=abc123&model=W1'; SerialNumber = 'NOTHEX-77-QZ'; Owner = ('Sam ' + $who); InstallLocation = ('C:\Users\' + $who + '\Apps'); Secrets = @{ ("Sam's PC") = 'private' } }
+            [pscustomobject]@{ Id = 'bt-1'; Name = 'Living Room Speaker'; Kind = 'driver'; Provider = 'Microsoft'; Enumerator = 'BTHENUM'; Category = 'Bluetooth'; InstalledVersion = '10.0.1'; PrivateHardwareIds = @('BTHENUM\{0000110b-0000-1000-8000-00805f9b34fb}_VID&0001_PID&0002') }
+            [pscustomobject]@{ Id = 'mon-1'; Name = 'DELL U2723QE'; NameSource = 'MonitorEdid'; Kind = 'driver'; Provider = 'Microsoft'; InstalledVersion = '10.0.26100.1'; PrivateHardwareIds = @('MONITOR\DELA1B2') }
+        )
+        Specs = @([pscustomobject]@{ Label = 'Processor'; Value = 'Example 8-core' }, [pscustomobject]@{ Label = 'Computer name'; Value = $who })
+        SystemModel = 'Example PC'; ("Sam's laptop") = 'private key'; Notices = @('ok')
+    }
+    $p = ConvertTo-DWTapeProjection $st 'inventory' $inv
+    $flat = $p | ConvertTo-Json -Depth 6 -Compress
+    $r0 = $p.Items[0]; $r1 = $p.Items[1]; $r2 = $p.Items[2]
+    Check 'C-G32a' ($flat -notmatch [regex]::Escape($who) -and $flat -notmatch "Sam" -and $flat -notmatch 'Secrets|Owner|SerialNumber|InstallLocation|NOTHEX|XK55ABQ7|C8D9D2AABBCC|C8:D9:D2|5&2A3B4C5D|abc123|Living Room|Computer name' -and $null -eq $r0.PSObject.Properties['Secrets'] -and $r0.PrivateHardwareIds[0] -eq 'USB\VID_1234&PID_5678&REV_0100' -and $r0.PrivateHardwareIds[1] -match '^HWID-' -and $r0.PrivateHardwareIds[2] -match '^HWID-' -and $r1.Name -match '^Device [0-9a-f]{6}$' -and $r2.Name -eq 'DELL U2723QE' -and $r0.Name -eq 'Widget Audio Interface' -and $r0.PhysicalKey -cmatch '^[0-9a-f]{64}$' -and $r0.PhysicalKey -ne $inv.Items[0].PhysicalKey -and @($p.Specs).Count -eq 1 -and $null -eq $p.PSObject.Properties["Sam's laptop"]) ('G32 explicit projection: unlisted fields and private dictionary keys dropped; Bluetooth name, labelled non-hex serial, MAC address, per-unit IDs and URL credentials removed; maker-reported names and model IDs kept (' + $flat.Length + ' chars)')
+    $k1 = Protect-DWTapeKey 'https://user:p4ss@api.example.test/v1/x?model=AB12&api_key=secret123&token=t0k&sessionid=99'
+    Check 'C-G32b' ($k1 -eq 'https://api.example.test/v1/x?model=AB12&api_key=<removed>&token=<removed>&sessionid=<removed>') ('Credential-bearing URLs: user info and credential parameters never reach a recording (' + $k1 + ')')
     $tape = Join-Path $tmpRoot 'round.tape'
     Start-DWTapeRecording -Path $tape -Note 'gate'
-    $v1 = Invoke-DWTapePoint -Kind 'inventory' -Key 'all' -Live { param($a) [pscustomobject]@{ Items = @([pscustomobject]@{ Name = 'Widget'; InstalledVersion = '1.2'; PrivateHardwareIds = @('USB\VID_AAAA&PID_0001') }); SystemModel = 'Example PC' } }
-    $v2 = Invoke-DWTapePoint -Kind 'http' -Key 'https://maker.example.test/downloads' -Live { param($a) '<html>Widget driver 1.3</html>' }
-    $timedOut = $false; try { Invoke-DWTapePoint -Kind 'http' -Key 'https://slow.example.test/' -Live { param($a) throw (New-Object TimeoutException 'The operation has timed out.') } | Out-Null } catch { $timedOut = $true }
-    $v3 = Invoke-DWTapePoint -Kind 'installed-apps' -Key 'Widget App' -Live { param($a) @([pscustomobject]@{ Name = 'Widget App'; Version = '2.0' }, [pscustomobject]@{ Name = 'Widget App'; Version = '2.0' }) }
+    $pers = Invoke-DWTapePoint -Kind 'http' -Key 'https://maker.example.test/account' -Live { param($a) ('<p>Welcome back, ' + $who + '</p>') }
+    $unk = Invoke-DWTapePoint -Kind 'mystery' -Key 'x' -Live { param($a) 'value' }
+    $pub = Invoke-DWTapePoint -Kind 'http' -Key 'https://maker.example.test/downloads' -Live { param($a) '<html>Widget driver 1.3</html>' }
     $sum = Stop-DWTape
-    $script:liveRan = $false
-    Start-DWTapeReplay -Path $tape -ProgressState @{ CancelRequested = $false }
-    $r1 = Invoke-DWTapePoint -Kind 'inventory' -Key 'all' -Live { param($a) $script:liveRan = $true; 'live' }
-    $r2 = Invoke-DWTapePoint -Kind 'http' -Key 'https://maker.example.test/downloads' -Live { param($a) $script:liveRan = $true; 'live' }
-    $rt = ''; try { Invoke-DWTapePoint -Kind 'http' -Key 'https://slow.example.test/' -Live { param($a) $script:liveRan = $true } | Out-Null } catch { $rt = $_.Exception.GetType().Name }
-    $r3 = @(Invoke-DWTapePoint -Kind 'installed-apps' -Key 'Widget App' -Live { param($a) $script:liveRan = $true })
-    $ru = ''; try { Invoke-DWTapePoint -Kind 'http' -Key 'https://never.example.test/' -Live { param($a) $script:liveRan = $true } | Out-Null } catch { $ru = $_.Exception.Message }
+    $raw = [IO.File]::ReadAllText($tape); $doc = $raw | ConvertFrom-Json
+    Start-DWTapeReplay -Path $tape
+    $wh = ''; try { Invoke-DWTapePoint -Kind 'http' -Key 'https://maker.example.test/account' -Live { param($a) 'live' } | Out-Null } catch { $wh = $_.Exception.Message }
+    $ok = Invoke-DWTapePoint -Kind 'http' -Key 'https://maker.example.test/downloads' -Live { param($a) 'live' }
     $rs = Stop-DWTape
-    Check 'C-PB03' ($timedOut -and $sum.Entries -eq 4 -and -not $script:liveRan -and $r1.Items[0].Name -eq 'Widget' -and @($r1.Items[0].PrivateHardwareIds).Count -eq 1 -and $r2 -eq '<html>Widget driver 1.3</html>' -and $rt -eq 'TimeoutException' -and $r3.Count -eq 2 -and $r3[1].Version -eq '2.0' -and $ru -match 'Not in the recording' -and @($rs.Unrecorded).Count -eq 1) ('Record once, replay offline: values, array shapes and recorded timeouts come back; nothing live runs; unrecorded requests fail visibly (' + $rt + '; ' + @($rs.Unrecorded).Count + ' unrecorded)')
+    $inRepo = $false; try { Start-DWTapeRecording -Path (Join-Path $RepoRoot 'tests\claude\never.tape') } catch { $inRepo = $_.Exception.Message -match 'stay local' }
+    Check 'C-G32c' ($pers -match 'Welcome' -and $unk -eq 'value' -and $sum.Withheld -eq 2 -and $raw -notmatch [regex]::Escape($who) -and $doc.review -eq 'unreviewed' -and $wh -match 'withheld' -and $ok -eq '<html>Widget driver 1.3</html>' -and $inRepo -and -not (Test-Path (Join-Path $RepoRoot 'tests\claude\never.tape'))) ('Personalised responses and input types without a projection are withheld (live use unaffected); recordings are marked unreviewed and cannot be written inside a repository (' + $sum.Withheld + ' withheld)')
 
-    # ---- B: injected faults and deterministic cancellation ----
+    # ---- G33: exhausted recordings fail; unread answers are reported ----
+    $t33 = New-DWTape -Entries @((New-DWTapeEntry -Kind 'http' -Key 'https://a.example.test/' -Value 'first'), (New-DWTapeEntry -Kind 'http' -Key 'https://a.example.test/' -Value 'second'), (New-DWTapeEntry -Kind 'platform' -Key 'host' -Value ([pscustomobject]@{ Build = 26100; Arch = 'AMD64' }) -Times 2), (New-DWTapeEntry -Kind 'http' -Key 'https://never-read.example.test/' -Value 'x'))
+    Start-DWTapeReplay -Tape $t33
+    $a1 = Invoke-DWTapePoint -Kind 'http' -Key 'https://a.example.test/' -Live { param($a) }
+    $a2 = Invoke-DWTapePoint -Kind 'http' -Key 'https://a.example.test/' -Live { param($a) }
+    $a3 = ''; try { Invoke-DWTapePoint -Kind 'http' -Key 'https://a.example.test/' -Live { param($a) } | Out-Null } catch { $a3 = $_.Exception.GetType().Name + ': ' + $_.Exception.Message }
+    $p1 = Invoke-DWTapePoint -Kind 'platform' -Key 'host' -Live { param($a) }; $p2 = Invoke-DWTapePoint -Kind 'platform' -Key 'host' -Live { param($a) }
+    $p3 = ''; try { Invoke-DWTapePoint -Kind 'platform' -Key 'host' -Live { param($a) } | Out-Null } catch { $p3 = 'exhausted' }
+    $s33 = Stop-DWTape
+    Check 'C-G33' ($a1 -eq 'first' -and $a2 -eq 'second' -and $a3 -match '^InvalidDataException: The recording has no further answer' -and $p1.Build -eq 26100 -and $p2.Build -eq 26100 -and $p3 -eq 'exhausted' -and @($s33.Exhausted).Count -eq 2 -and @($s33.Unread) -contains 'http|https://never-read.example.test/ x1' -and @($s33.Unread).Count -eq 1) ('Repeated calls get recorded answers in order, each used exactly as often as recorded; an extra read fails explicitly; an answer never read is reported (' + (@($s33.Unread) -join ', ') + ')')
+
+    # ---- B: faults and cancellation stay deterministic ----
+    $tB = New-DWTape -Entries @((New-DWTapeEntry -Kind 'inventory' -Key 'all' -Value ([pscustomobject]@{ Items = @(); SystemModel = 'Example PC' })), (New-DWTapeEntry -Kind 'http' -Key 'https://maker.example.test/downloads' -Value '<html>Widget driver 1.3</html>'), (New-DWTapeEntry -Kind 'installed-apps' -Key 'Widget App' -Value @([pscustomobject]@{ Name = 'Widget App'; Version = '2.0' })))
     $ps = @{ CancelRequested = $false }
-    Start-DWTapeReplay -Path $tape -ProgressState $ps -CancelAfterReads 2 -Faults @{ 'http|https://maker.example.test/downloads' = 'Malformed'; 'installed-apps|*' = 'Empty' }
+    Start-DWTapeReplay -Tape $tB -ProgressState $ps -CancelAfterReads 2 -Faults @{ 'http|https://maker.example.test/downloads' = 'Malformed'; 'installed-apps|*' = 'Empty' }
     $f1 = Invoke-DWTapePoint -Kind 'inventory' -Key 'all' -Live { param($a) }
     $cancelAfterOne = [bool]$ps.CancelRequested
     $f2 = Invoke-DWTapePoint -Kind 'http' -Key 'https://maker.example.test/downloads' -Live { param($a) }
     $f3 = @(Invoke-DWTapePoint -Kind 'installed-apps' -Key 'Widget App' -Live { param($a) })
     $fs = Stop-DWTape
-    Check 'C-PB04' (-not $cancelAfterOne -and $ps.CancelRequested -and $f1.SystemModel -eq 'Example PC' -and $f2 -match '\{\{' -and $f2 -ne $r2 -and $f3.Count -eq 0 -and @($fs.Faults).Count -eq 2) ('Fault injection (malformed page, empty answer) and cancellation after a fixed number of reads are deterministic (' + (@($fs.Faults) -join ', ') + ')')
-
-    # ---- B: a recording that would leak is never written ----
+    Check 'C-PB04' (-not $cancelAfterOne -and $ps.CancelRequested -and $f1.SystemModel -eq 'Example PC' -and $f2 -match '\{\{' -and $f3.Count -eq 0 -and @($fs.Faults).Count -eq 2) ('Fault injection and cancellation after a fixed number of reads are deterministic (' + (@($fs.Faults) -join ', ') + ')')
     $leak = Join-Path $tmpRoot 'leak.tape'
     Start-DWTapeRecording -Path $leak
-    Invoke-DWTapePoint -Kind 'http' -Key 'https://maker.example.test/x' -Live { param($a) ('<p>C:\Users\' + $who + '\Desktop</p>') } | Out-Null
-    $refused = $false; try { Stop-DWTape | Out-Null } catch { $refused = $_.Exception.Message -match 'not written' }
-    Check 'C-PB05' ($refused -and -not (Test-Path $leak)) 'A recording that would contain a user name or profile path is refused, fail-closed'
+    Invoke-DWTapePoint -Kind 'installed-apps' -Key 'x' -Live { param($a) @([pscustomobject]@{ Name = ('C:\Users\' + $who + '\x'); Version = '1.0' }) } | Out-Null
+    $leakOk = $true; try { Stop-DWTape | Out-Null } catch { $leakOk = $false }
+    $leakText = if (Test-Path $leak) { [IO.File]::ReadAllText($leak) } else { '' }
+    Check 'C-PB05' ($leakText -and $leakText -notmatch [regex]::Escape($who)) 'Free text that a projection keeps is scrubbed again (user paths), and the final fail-closed privacy check still runs'
 }
-
 
 foreach ($m in @('Knowledge', 'Evidence', 'AI', 'DiscoveryEngine')) { Import-Module (Join-Path $RepoRoot ('src\DeviceWatch.' + $m + '.psm1')) -Force }
 $kp = Join-Path $tmpRoot 'k1\knowledge.json'
@@ -230,24 +243,146 @@ if (Section 'replay') {
     $m1 = Measure-DeviceWatchReplay -Replay $rp1 -Expected $ClaudeDeskExpected
     $codes = (@($rp1.Cards | Sort-Object Name | ForEach-Object { $_.Name + '=' + (Get-DWReplayCode $_) }) -join '; ')
     Write-Output ('REPLAY desk: ' + $codes + ' | limits: ' + (@($m1.ExternalLimitations) -join ', ') + ' | ' + $rp1.ElapsedMs + ' ms' + $(if ($rp1.Error) { ' | error: ' + $rp1.Error } else { '' }))
-    foreach ($x in @($m1.Mismatches + $m1.Unexpected + $m1.Unaccounted)) { Write-Output ('REPLAY detail: ' + $x) }
-    Check 'C-PR01' ($m1.Pass) ('Offline replay of a synthetic desk through the production scan: K1 false updates ' + @($m1.FalseUpdateClaims).Count + ', K2 false current ' + @($m1.FalseCurrentClaims).Count + ', K3 silent ' + @($m1.SilentErrors).Count + ', K4 unaccounted ' + @($m1.Unaccounted).Count + ', K6 missed ' + @($m1.MissedUpdates).Count + ', K7 coverage ' + $m1.Coverage)
+    foreach ($k in @($rp1.Tape.ReadsByKey.Keys | Sort-Object)) { Write-Output ('REPLAY reads ' + $k + ' = ' + $rp1.Tape.ReadsByKey[$k]) }
+    foreach ($x in @($m1.InvalidExpectations + $m1.Mismatches + $m1.Unexpected + $m1.UncoveredClaims + $m1.Unaccounted + $m1.ExhaustedReads + $m1.UnreadAnswers + $m1.FalseUpdateClaims + $m1.FalseCurrentClaims)) { Write-Output ('REPLAY detail: ' + $x) }
+    foreach ($c in @($rp1.Cards)) { foreach ($f in @($c.Findings)) { Write-Output ('REPLAY component ' + $c.Name + ' / ' + $f.ComponentId + ' = ' + $f.Result + '/' + $f.Evidence + ' ' + [string]$f.Row.AvailableVersion + ' prov=' + [string]$(if ($f.Row.PSObject.Properties['EvidenceProvider']) { $f.Row.EvidenceProvider } else { '' })) } }
+    Check 'C-PR01' ($m1.Pass -and $m1.CoverageStatus -eq 'Met') ('Offline replay of a synthetic desk through the production scan, provenance enforced: K1 ' + @($m1.FalseUpdateClaims).Count + ', K2 ' + @($m1.FalseCurrentClaims).Count + ', K3 ' + @($m1.SilentErrors).Count + ', K4 unaccounted ' + @($m1.Unaccounted).Count + ', K6 missed ' + @($m1.MissedUpdates).Count + ', K7 ' + $m1.CoverageStatus + ' ' + $m1.Determinate + '/' + $m1.Verifiable + ', exhausted ' + @($m1.ExhaustedReads).Count + ', unread ' + @($m1.UnreadAnswers).Count)
     $rp2 = Invoke-DeviceWatchTapeReplay -Tape $tapeD
-    $codes2 = (@($rp2.Cards | Sort-Object Name | ForEach-Object { $_.Name + '=' + (Get-DWReplayCode $_) + '|' + $_.Reason }) -join '; ')
-    $codes1 = (@($rp1.Cards | Sort-Object Name | ForEach-Object { $_.Name + '=' + (Get-DWReplayCode $_) + '|' + $_.Reason }) -join '; ')
-    Check 'C-PR02' ($codes1 -eq $codes2 -and @($rp2.Tape.Unrecorded | Where-Object { $_ -notmatch '^http\|https://www\.catalog\.update\.microsoft\.com' }).Count -eq @($rp1.Tape.Unrecorded | Where-Object { $_ -notmatch '^http\|https://www\.catalog\.update\.microsoft\.com' }).Count) 'Judge many times: the same recording gives identical results and reasons on every replay'
-    # K12 / K3: injected faults (malformed maker page, Windows Update timeout, refused Dell site) never produce a claim
-    # and never leave a device without a reason.
+    $codes2 = (@($rp2.Cards | Sort-Object Id | ForEach-Object { $_.Id + '=' + (Get-DWReplayCode $_) + '|' + $_.Reason }) -join '; ')
+    $codes1 = (@($rp1.Cards | Sort-Object Id | ForEach-Object { $_.Id + '=' + (Get-DWReplayCode $_) + '|' + $_.Reason }) -join '; ')
+    Check 'C-PR02' ($codes1 -eq $codes2 -and (@($rp1.Tape.Unrecorded) -join ',') -eq (@($rp2.Tape.Unrecorded) -join ',')) 'Judge many times: the same recording gives identical results and reasons on every replay'
+    # ---- G34: complete, well-formed expectations; component-level judgement ----
+    $e0 = Measure-DeviceWatchReplay -Replay $rp1 -Expected @()
+    $dupE = @($ClaudeDeskExpected) + @($ClaudeDeskExpected[0]); $eDup = Measure-DeviceWatchReplay -Replay $rp1 -Expected $dupE
+    $eMiss = Measure-DeviceWatchReplay -Replay $rp1 -Expected @($ClaudeDeskExpected | Select-Object -Skip 1)
+    $eBadC = Measure-DeviceWatchReplay -Replay $rp1 -Expected @($ClaudeDeskExpected | ForEach-Object { $h = $_.Clone(); if ($h.Name -eq 'Fabrikam Sensor Hub') { $h.Components = @(@{ Id = ''; Result = '' }) }; $h })
+    $noVer = Measure-DeviceWatchReplay -Replay $rp1 -Expected @($ClaudeDeskExpected | ForEach-Object { $h = $_.Clone(); $h.Verifiable = $false; $h })
+    Check 'C-G34a' (-not $e0.Pass -and @($e0.InvalidExpectations).Count -and -not $eDup.Pass -and @($eDup.InvalidExpectations | Where-Object { $_ -match 'duplicate' }).Count -and -not $eMiss.Pass -and @($eMiss.Unexpected).Count -eq 1 -and -not $eBadC.Pass -and $noVer.CoverageStatus -eq 'NotMeasured' -and $null -eq $noVer.Coverage) ('Empty, duplicate, incomplete and malformed expectations are rejected; with no verifiable checks coverage is "not measured", never 100% (' + $noVer.CoverageStatus + ')')
+    $jab = @($rp1.Cards | Where-Object { $_.Id -eq (Get-ClaudeSynCardId 'Jabra Speak 410') })[0]
+    $jf = @($jab.Findings | Where-Object { $_.ComponentId -eq 'maker:Jabra:MakerApp' })[0]
+    $realV = $jf.Row.AvailableVersion; $jf.Row.AvailableVersion = '9.9.9'
+    $wrongV = Measure-DeviceWatchReplay -Replay $rp1 -Expected $ClaudeDeskExpected
+    $jf.Row.AvailableVersion = $realV
+    $fab = @($rp1.Cards | Where-Object { $_.Id -eq (Get-ClaudeSynCardId 'Fabrikam Sensor Hub') })[0]
+    $ff = @($fab.Findings)[0]; $realR = $ff.Result; $ff.Result = 'UpdateAvailable'
+    $hidden = Measure-DeviceWatchReplay -Replay $rp1 -Expected $ClaudeDeskExpected
+    $ff.Result = $realR
+    Check 'C-G34b' ((Get-DWReplayCode $jab) -eq 'UpdateAvailable' -and -not $wrongV.Pass -and @($wrongV.FalseUpdateClaims | Where-Object { $_ -match 'wrong version 9\.9\.9' }).Count -eq 1 -and (Get-DWReplayCode $fab) -eq 'Unverified' -and -not $hidden.Pass -and @($hidden.UncoveredClaims).Count -eq 1) ('A wrong component version, or an unexpected component claim, inside an otherwise correct card is caught (' + (@($wrongV.FalseUpdateClaims) -join '; ') + ' | ' + (@($hidden.UncoveredClaims) -join '; ') + ')')
+    # K12 / K3: injected faults never produce a claim and never leave a device without a reason.
     $adv = @($ClaudeDeskExpected | ForEach-Object { $h = $_.Clone(); if ($h.Name -in @('Jabra Speak 410', 'Contoso Studio Webcam', 'DELL U2723QE', 'Fireface UFX+')) { $h.External = $true; $h.Result = 'Unverified' }; $h })
     $rp3 = Invoke-DeviceWatchTapeReplay -Tape $tapeD -Faults @{ 'http|https://www.jabra.com/support/release-notes/release-note-jabra-direct' = 'Malformed'; 'windows-update|search' = 'Timeout'; 'http-page|*' = 'Error'; 'http|https://www.rme-audio.de/downloads.html' = 'Malformed' }
-    $m3 = Measure-DeviceWatchReplay -Replay $rp3 -Expected $adv
+    $m3 = Measure-DeviceWatchReplay -Replay $rp3 -Expected $adv -AllowUnread
     $claims3 = @($rp3.Cards | Where-Object { $_.Result -in @('UpdateAvailable', 'UpToDate') })
     Write-Output ('REPLAY faults: ' + (@($rp3.Cards | Sort-Object Name | ForEach-Object { $_.Name + '=' + (Get-DWReplayCode $_) }) -join '; ') + $(if ($rp3.Error) { ' | error: ' + $rp3.Error } else { '' }))
     Check 'C-PR03' (-not $rp3.Error -and $claims3.Count -eq 0 -and @($m3.SilentErrors).Count -eq 0 -and @($m3.FalseUpdateClaims).Count -eq 0 -and @($m3.ExternalLimitations).Count -ge 2 -and @($rp3.Tape.Faults).Count -ge 2) ('Malformed, timed-out and refused sources produce no claim and no silent error; ' + @($m3.ExternalLimitations).Count + ' external limitations reported separately (' + (@($m3.ExternalLimitations) -join ', ') + ')')
-    # Deterministic cancellation part-way through the recording.
     $rp4 = Invoke-DeviceWatchTapeReplay -Tape $tapeD -CancelAfterReads 4
     $claims4 = @($rp4.Cards | Where-Object { $_.Result -eq 'UpToDate' })
     Check 'C-PR04' (-not $rp4.Error -and $rp4.Cancelled -and $rp4.Scan.Cancelled -and $claims4.Count -eq 0 -and @($rp4.Scan.Notices | Where-Object { $_ -match 'cancel' }).Count -ge 1) ('Cancellation after a fixed number of recorded reads is reproducible, reported, and never turns into an "up to date" claim (' + @($rp4.Cards).Count + ' cards)')
+}
+
+if (Section 'provenance') {
+    # ---- G35: missing, unknown or unregistered provenance never claims ----
+    Import-Module (Join-Path $RepoRoot 'src\DeviceWatch.Evidence.psm1') -Force
+    $mk = { param($id, $kind, $prov) $h = [ordered]@{ Id = $id; Status = 'Available'; Evidence = 'Confirmed'; MatchDetails = '' }; if ($kind) { $h.EvidenceKind = $kind }; if ($prov) { $h.EvidenceProvider = $prov }; [pscustomobject]$h }
+    $rows = @((& $mk 'none' '' ''), (& $mk 'unknown' 'Telepathy' ''), (& $mk 'unregistered' 'DedicatedProvider' 'made-up'), (& $mk 'mismatch' 'DedicatedProvider' 'windows-update'), (& $mk 'rme' 'DedicatedProvider' 'rme'), (& $mk 'wu' 'WindowsUpdate' 'windows-update'), (& $mk 'rule' 'ReviewedRule' 'reviewed-rule'))
+    $findings = @{ a = [pscustomobject]@{ Result = 'UpToDate'; Evidence = 'Current'; Reason = 'r' }; b = [pscustomobject]@{ Result = 'UpdateAvailable'; Evidence = 'Confirmed'; Reason = 'r'; EvidenceKind = 'DedicatedProvider'; EvidenceProvider = 'maker-profiles' } }
+    $low = Invoke-DWClaimGate -Rows $rows -Findings $findings -RequireProvenance
+    $kept = @($rows | Where-Object { $_.Evidence -eq 'Confirmed' } | ForEach-Object { $_.Id })
+    $soft = @((& $mk 'none2' '' ''), (& $mk 'unknown2' 'Telepathy' ''))
+    [void](Invoke-DWClaimGate -Rows $soft)
+    Check 'C-G35a' (($kept -join ',') -eq 'rme,wu' -and $findings.a.Result -eq 'CantCheck' -and $findings.b.Result -eq 'UpdateAvailable' -and $soft[0].Evidence -eq 'Confirmed' -and $soft[1].Evidence -eq 'Possible' -and $low -eq 6) ('Claims need validated provenance: missing, unknown, unregistered, mismatched and unreviewed-rule provenance are lowered; registered 0.6 providers and Windows Update keep theirs; an unknown kind is lowered even in unit views (kept: ' + ($kept -join ',') + ')')
+    Check 'C-G35b' ($m1.Pass -and @($rp1.Cards | Where-Object { $_.Result -in @('UpdateAvailable', 'UpToDate') }).Count -eq 3) 'The production scan stamps provenance on every 0.6 provider claim, so the approved outcomes survive enforcement (Jabra, Windows Update offer, RME current)'
+}
+
+if (Section 'boundaries') {
+    # ---- G36: product boundaries in learned extraction ----
+    $kb = Join-Path $tmpRoot 'k6\knowledge.json'
+    $rb = New-DWExtractionRule -MakerId 'northwind' -Scope 'Driver' -Url 'https://www.northwind-audio.example/support/nw-200' -Html $page200 -Anchor 'NW-200' -Version '4.2.1'
+    $rb.Window = 400
+    $read = { param($html) Invoke-DWExtractionRule -Rule $rb -Html $html -Anchor 'NW-200' }
+    $adj = & $read '<p>NW-2000 Driver Version 5.0.0 for Windows 11</p>'
+    $suf1 = & $read '<p>NW-200X Driver Version 4.9.0 for Windows 11</p>'
+    $suf2 = & $read '<p>NW-200 Pro Driver Version 4.8.0 for Windows 11</p>'
+    $suf3 = & $read '<p>NW-200-B Driver Version 4.7.0 for Windows 11</p>'
+    $next = & $read '<p>NW-200 (discontinued)</p><p>NW-300 Driver Version 4.3.0</p>'
+    $mixed = & $read '<p>NW-200 Firmware Version 1.2.3 then Driver Version 4.2.1</p>'
+    $fwOnly = & $read '<p>NW-200 Firmware Version 1.2.3</p>'
+    $plain = & $read '<p>NW-200 Driver Version 4.2.1 Windows 11</p>'
+    $dm = Add-DWLearnedManufacturer -Name 'Northwind Audio' -Domain 'northwind-audio.example' -Evidence 'synthetic' -Verified -Path $kb
+    $mb = Resolve-DWManufacturer -Names @('Northwind Audio') -Path $kb
+    $idPro = Read-DWCandidatePage -Maker $mb -Model 'NW-200' -Scope 'Driver' -Installed '4.1.0' -Page ([pscustomobject]@{ Url = 'https://www.northwind-audio.example/p'; Content = '<p>NW-200 Pro Driver Version 4.8.0 Windows 11 64-bit</p>' }) -Kind 'GenericPage' -Context ([pscustomobject]@{ KnowledgePath = $kb; WindowsBuild = 26100; Architecture = 'AMD64' })
+    Check 'C-G36' (-not $adj -and -not $suf1 -and -not $suf2 -and -not $suf3 -and -not $next -and $mixed -eq '4.2.1' -and -not $fwOnly -and $plain -eq '4.2.1' -and $null -eq $idPro) ('Learned readings respect product boundaries: adjacent models (NW-2000), suffixes (X, Pro, -B), the next model on the page and other release scopes are never read; discovery does not accept a variant page as the exact model (mixed-scope page read ' + $mixed + ')')
+    # ---- G37: genuinely distinct held-out examples; revalidation on load ----
+    $dupR = Register-DWLearnedRule -Rule (New-DWExtractionRule -MakerId 'northwind' -Scope 'Driver' -Url 'https://www.northwind-audio.example/support/nw-200' -Html $page200 -Anchor 'NW-200' -Version '4.2.1') -Positives @(@{ Html = $page200; Anchor = 'NW-200'; Expected = '4.2.1' }, @{ Html = $page200; Anchor = 'NW-200'; Expected = '4.2.1' }, @{ Html = ($page200 + ' '); Anchor = 'NW-200'; Expected = '4.2.1' }) -Negatives @(@{ Html = $page200; Anchor = 'NW-200' }) -Path $kb
+    $good = Register-DWLearnedRule -Rule (New-DWExtractionRule -MakerId 'northwind' -Scope 'Firmware' -Url 'https://www.northwind-audio.example/support/nw-200' -Html $page200 -Anchor 'NW-200' -Version '4.2.1') -Positives @(@{ Html = $page200; Anchor = 'NW-200'; Expected = '' }) -Path $kb
+    $okRule = New-DWExtractionRule -MakerId 'northwind' -Scope 'Driver' -Url 'https://www.northwind-audio.example/support/nw-200' -Html $page200 -Anchor 'NW-200' -Version '4.2.1'
+    $okR = Register-DWLearnedRule -Rule $okRule -Positives @(@{ Html = $page200; Anchor = 'NW-200'; Expected = '4.2.1' }, @{ Html = $page300; Anchor = 'NW-300'; Expected = '4.3.0' }) -Negatives @(@{ Html = $page300; Anchor = 'NW-200' }) -Path $kb
+    $activeBefore = @(Get-DWActiveRules -MakerId 'northwind' -HostName 'www.northwind-audio.example' -Scope 'Driver' -Path $kb).Count
+    # Tamper with the stored validation record of the active rule.
+    $j = [IO.File]::ReadAllText($kb) | ConvertFrom-Json
+    foreach ($r in @($j.rules)) { if ($r.Id -eq $okR.Rule.Id) { $r.Validation.HeldOutHashes = @(); $r.Validation.HeldOut = 0 } }
+    [IO.File]::WriteAllText($kb, ($j | ConvertTo-Json -Depth 8))
+    $reload = Read-DWLearnedKnowledge $kb
+    $activeAfter = @(Get-DWActiveRules -MakerId 'northwind' -HostName 'www.northwind-audio.example' -Scope 'Driver' -Path $kb).Count
+    $j2 = [IO.File]::ReadAllText($kb) | ConvertFrom-Json; foreach ($r in @($j2.rules)) { if ($r.Id -eq $okR.Rule.Id) { $r.Validation = $null; $r.Status = 'Active' } }; [IO.File]::WriteAllText($kb, ($j2 | ConvertTo-Json -Depth 8))
+    $activeNull = @(Get-DWActiveRules -MakerId 'northwind' -HostName 'www.northwind-audio.example' -Scope 'Driver' -Path $kb).Count
+    $reEnable = $false; try { Set-DeviceWatchKnowledgeRule -Id $okR.Rule.Id -Status Active -Path $kb } catch { $reEnable = $true }
+    Check 'C-G37' ($dupR.Rule.Status -ne 'Active' -and $dupR.Validation.HeldOut -eq 0 -and $dupR.Validation.Duplicates -ge 2 -and $dupR.Validation.Negatives -eq 0 -and $okR.Rule.Status -eq 'Active' -and $activeBefore -eq 1 -and $activeAfter -eq 0 -and $reload.Notice -match 'not used' -and $activeNull -eq 0 -and $reEnable) ('Duplicate training pages and a negative identical to the training example do not count; a rule whose stored validation record is missing or inconsistent is not used after loading and cannot be re-enabled (' + $dupR.Rule.Status + ', duplicates ' + $dupR.Validation.Duplicates + '; ' + $reload.Notice + ')')
+}
+
+if (Section 'wrongpage') {
+    # ---- G38: one rejected-source list; "Wrong page" is persistent per model and scope ----
+    Import-Module (Join-Path $RepoRoot 'src\DeviceWatch.SourceMemory.psm1'); Import-Module (Join-Path $RepoRoot 'src\DeviceWatch.SourceRegistry.psm1')
+    $kw = Join-Path $tmpRoot 'k7\knowledge.json'; $rw = Join-Path $tmpRoot 'k7\sources.json'
+    $nwId = Add-DWLearnedManufacturer -Name 'Northwind Audio' -Domain 'northwind-audio.example' -Evidence 'synthetic' -Verified -Path $kw
+    $mw = Resolve-DWManufacturer -Names @('Northwind Audio') -Path $kw
+    $wsite = @{ 'https://www.northwind-audio.example/sitemap.xml' = '<urlset><url><loc>https://www.northwind-audio.example/support/nw-200-drivers</loc></url><url><loc>https://www.northwind-audio.example/support/nw-300-drivers</loc></url></urlset>'; 'https://www.northwind-audio.example/support/nw-200-drivers' = $page200; 'https://www.northwind-audio.example/support/nw-300-drivers' = $page300 }
+    $script:wf = New-Object 'System.Collections.Generic.List[string]'
+    $wfetch = { param($u) $script:wf.Add($u); if ($wsite.ContainsKey($u)) { [pscustomobject]@{ Url = $u; Content = $wsite[$u] } } else { $null } }
+    $wctx = @{ KnowledgePath = $kw; Fetcher = $wfetch; WindowsBuild = 26100; Architecture = 'AMD64' }
+    $w1 = Invoke-DeviceWatchDiscovery -Maker $mw -Model 'NW-200' -Scope 'Driver' -Installed '4.1.0' -Context $wctx
+    Confirm-DeviceWatchSource -Record ([pscustomobject]@{ Engine = 'knowledge'; Maker = $mw.Name; MakerId = $mw.Id; Model = 'NW-200'; Scope = 'Driver'; Url = $w1.SourceUrl; Recipe = 'discovery' }) -Forget -RegistryPath $rw
+    $script:wf.Clear()
+    $w2 = Invoke-DeviceWatchDiscovery -Maker $mw -Model 'NW-200' -Scope 'Driver' -Installed '4.1.0' -Context $wctx
+    $refetched = @($script:wf | Where-Object { $_ -eq $w1.SourceUrl }).Count
+    $w3 = Invoke-DeviceWatchDiscovery -Maker $mw -Model 'NW-300' -Scope 'Driver' -Installed '4.1.0' -Context $wctx
+    $otherScope = Test-DeviceWatchRejectedSource -Maker $mw.Name -MakerId $mw.Id -Model 'NW-200' -Scope 'Firmware' -Url $w1.SourceUrl -RegistryPath $rw
+    # The 0.6 registry path writes the same list: an Elgato page rejected through the old record is rejected for the knowledge engine too.
+    $old = [pscustomobject]@{ Maker = 'Elgato'; Model = 'Stream Deck XL'; Scope = 'Driver'; Url = 'https://help.elgato.com/hc/en-us/articles/1'; Recipe = 'maker-StreamDeck'; VerifiedAt = [datetimeoffset]::UtcNow.ToString('o'); ConfirmedBy = 'auto'; Failures = 0 }
+    Confirm-DeviceWatchSource -Record $old -Forget -RegistryPath $rw
+    $bothStores = (Test-DeviceWatchRejectedSource -Maker 'Elgato' -MakerId 'elgato' -Model 'Stream Deck XL' -Scope 'Driver' -Url $old.Url -RegistryPath $rw) -and ((Read-DWSourceRegistry $rw).Exclusions.Count -ge 1) -and (Test-DWKnowledgeRejectedSource -MakerId 'elgato' -Model 'Stream Deck XL' -Scope 'Driver' -Url $old.Url -Path $kw)
+    Check 'C-G38' ($w1.Found -and $refetched -eq 0 -and -not ($w2.Found -and $w2.SourceUrl -eq $w1.SourceUrl) -and @($w2.Steps | Where-Object { $_.Outcome -eq 'marked wrong page by the user' }).Count -ge 1 -and $w3.Found -and -not $otherScope -and $bothStores) ('"Wrong page" persists in one list honoured by both the 0.6 registry and the knowledge engine: the page is not fetched again for that model and scope; other models and scopes are unaffected')
+}
+
+if (Section 'budget') {
+    # ---- G40: overall deadline, cancellation and request budgets for AI and search ----
+    $kq = Join-Path $tmpRoot 'k8\knowledge.json'
+    [void](Add-DWLearnedManufacturer -Name 'Northwind Audio' -Domain 'northwind-audio.example' -Evidence 'synthetic' -Verified -Path $kq)
+    $mq = Resolve-DWManufacturer -Names @('Northwind Audio') -Path $kq
+    $qsite = @{ 'https://www.northwind-audio.example/sitemap.xml' = '<urlset><url><loc>https://www.northwind-audio.example/dl/nw-500</loc></url></urlset>'; 'https://www.northwind-audio.example/dl/nw-500' = $pageOdd }
+    $script:qf = 0; $qfetch = { param($u) $script:qf++; if ($qsite.ContainsKey($u)) { [pscustomobject]@{ Url = $u; Content = $qsite[$u] } } else { $null } }
+    $script:ai = 0; $qai = New-DWAiProvider -Id 'count' -Local $true -Complete { param($S, $U) $script:ai++; '{"version":"17.4","versionContext":"NW-500 build 17.4 for Windows 11","channel":"stable"}' }
+    $script:sq = 0; $qsp = [pscustomobject]@{ Id = 'count'; Search = { param($q, $t) $script:sq++; @() } }
+    $late = Invoke-DeviceWatchDiscovery -Maker $mq -Model 'NW-500' -Scope 'Driver' -Installed '17.1' -LabelTrusted $true -Context @{ KnowledgePath = $kq; Fetcher = $qfetch; AiProvider = $qai; SearchProvider = $qsp; DeadlineUtc = [datetime]::UtcNow.AddSeconds(2); WindowsBuild = 26100; Architecture = 'AMD64' }
+    $aiLate = $script:ai; $sLate = $script:sq
+    $script:qf = 0
+    $cancel = Invoke-DeviceWatchDiscovery -Maker $mq -Model 'NW-500' -Scope 'Driver' -Installed '17.1' -LabelTrusted $true -Context @{ KnowledgePath = $kq; Fetcher = $qfetch; AiProvider = $qai; SearchProvider = $qsp; ProgressState = @{ CancelRequested = $true }; WindowsBuild = 26100; Architecture = 'AMD64' }
+    $fCancel = $script:qf
+    $shared = [hashtable]::Synchronized(@{ Search = 1; Ai = 0 }); $script:sq = 0; $script:ai = 0
+    foreach ($m in @('NW-501', 'NW-502', 'NW-503')) { [void](Invoke-DeviceWatchDiscovery -Maker $mq -Model $m -Scope 'Driver' -Installed '1.0' -LabelTrusted $true -Context @{ KnowledgePath = $kq; Fetcher = $qfetch; AiProvider = $qai; SearchProvider = $qsp; Budget = $shared; WindowsBuild = 26100; Architecture = 'AMD64' }) }
+    Check 'C-G40a' ($aiLate -eq 0 -and $sLate -eq 0 -and $late.Reason -match 'time budget|time-budget|too little' -and $fCancel -eq 0 -and $cancel.Reason -match 'cancelled' -and $script:sq -eq 1 -and $script:ai -eq 0) ('AI and search respect the overall deadline, cancellation and a shared per-scan request budget (searches with a budget of 1 for three devices: ' + $script:sq + '; ' + $late.Reason + ')')
+    # Bounded responses and timeouts over real local HTTP.
+    $port = Get-Random -Minimum 40001 -Maximum 50000
+    $srv = { param($port, $mode, $shared) $l = New-Object Net.HttpListener; $l.Prefixes.Add('http://127.0.0.1:' + $port + '/'); $l.Start(); try { $c = $l.GetContext(); $sr = New-Object IO.StreamReader ($c.Request.InputStream); [void]$sr.ReadToEnd(); if ($mode -eq 'slow') { Start-Sleep -Seconds 6 }; $o = if ($mode -eq 'big') { [Text.Encoding]::UTF8.GetBytes('{"response":"' + ('x' * 300000) + '"}') } else { [Text.Encoding]::UTF8.GetBytes('{"response":"{}"}') }; try { $c.Response.ContentLength64 = $o.Length; $c.Response.OutputStream.Write($o, 0, $o.Length); $c.Response.OutputStream.Close(); $c.Response.Close() } catch {} ; Start-Sleep -Milliseconds 500 } finally { $l.Stop(); $shared.Done = $true } }
+    $results = @{}
+    foreach ($mode in @('big', 'slow')) {
+        $sh = [hashtable]::Synchronized(@{ Done = $false }); $pw = [powershell]::Create(); [void]$pw.AddScript($srv).AddArgument($port).AddArgument($mode).AddArgument($sh); $h = $pw.BeginInvoke(); Start-Sleep -Milliseconds 800
+        $sw = [Diagnostics.Stopwatch]::StartNew(); $msg = ''
+        try { $ol = New-DWOllamaProvider -Endpoint ('http://127.0.0.1:' + $port) -Model 'example-model' -TimeoutSec 30; [void](Invoke-DWAiInvestigation -Provider $ol -Maker 'Northwind' -Model 'NW-500' -Task 'ReadRelease' -PageUrl 'https://www.northwind-audio.example/dl/nw-500' -PageHtml $pageOdd -TimeoutSec 2 -MaxBytes 65536) } catch { $msg = [string]$_.Exception.Message }
+        $results[$mode] = @{ Ms = [int]$sw.ElapsedMilliseconds; Msg = $msg }
+        $t0 = [datetime]::UtcNow; while (-not $sh.Done -and ([datetime]::UtcNow - $t0).TotalSeconds -lt 12) { Start-Sleep -Milliseconds 100 }; $pw.Dispose(); $port++
+    }
+    Check 'C-G40b' ($results.big.Msg -match 'larger than' -and $results.slow.Msg -match 'did not (finish )?answer|timed out' -and $results.slow.Ms -lt 5000) ('Replies are size-bounded and requests end at the remaining budget (oversized: ' + $results.big.Msg + '; slow: ' + $results.slow.Ms + ' ms, ' + $results.slow.Msg + ')')
 }
 
 Remove-Item -LiteralPath $tmpRoot -Recurse -Force -ErrorAction SilentlyContinue

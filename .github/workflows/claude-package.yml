@@ -52,6 +52,21 @@ jobs:
           $q = Start-Process -FilePath (Join-Path $lone 'DeviceWatch.exe') -ArgumentList '--self-test' -Wait -PassThru
           'PACKAGE-CHECK missing-files exit=' + $q.ExitCode + ' (2 = clear message instead of a crash)'
           if ($q.ExitCode -ne 2) { throw 'Missing application files were not reported.' }
+      - name: G39 - the build never deletes or overwrites a caller's folder
+        shell: powershell
+        run: |
+          $d = Join-Path $env:RUNNER_TEMP 'callers-folder'; New-Item -ItemType Directory $d -Force | Out-Null
+          Set-Content -LiteralPath (Join-Path $d 'keep-me.txt') -Value 'owner data'
+          .\tools\Build-DeviceWatchPackage.ps1 -OutDir $d -Version 0.9.0 -Label development -Commit $env:GITHUB_SHA | Out-Null
+          if (-not (Test-Path (Join-Path $d 'keep-me.txt'))) { throw 'An existing file in the output folder was deleted.' }
+          $before = @(Get-ChildItem -LiteralPath $d -Recurse | ForEach-Object { $_.FullName + '|' + $_.Length }) -join "`n"
+          $refused = $false; try { .\tools\Build-DeviceWatchPackage.ps1 -OutDir $d -Version 0.9.0 -Label development -Commit $env:GITHUB_SHA | Out-Null } catch { $refused = $_.Exception.Message -match 'Refusing to overwrite' }
+          $after = @(Get-ChildItem -LiteralPath $d -Recurse | ForEach-Object { $_.FullName + '|' + $_.Length }) -join "`n"
+          'PACKAGE-CHECK G39 second build refused=' + $refused + ' folder unchanged=' + ($before -eq $after) + ' left-over work folders=' + @(Get-ChildItem -LiteralPath $d -Directory -Filter '.build-*').Count
+          if (-not $refused -or $before -ne $after -or @(Get-ChildItem -LiteralPath $d -Directory -Filter '.build-*').Count) { throw 'A colliding build was not refused cleanly.' }
+          $rootRefused = $false; try { .\tools\Build-DeviceWatchPackage.ps1 -OutDir ([IO.Path]::GetPathRoot($env:RUNNER_TEMP)) | Out-Null } catch { $rootRefused = $_.Exception.Message -match 'dedicated output folder' }
+          'PACKAGE-CHECK G39 drive root refused=' + $rootRefused
+          if (-not $rootRefused) { throw 'A drive root was accepted as the output folder.' }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02   # v4.6.2, pinned
         with:
           name: devicewatch-portable

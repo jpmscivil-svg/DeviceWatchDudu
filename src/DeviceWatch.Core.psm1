@@ -6,6 +6,7 @@ Import-Module (Join-Path $PSScriptRoot 'DeviceWatch.Providers.psm1')
 Import-Module (Join-Path $PSScriptRoot 'DeviceWatch.Physical.psm1')
 Import-Module (Join-Path $PSScriptRoot 'DeviceWatch.Makers.psm1')
 Import-Module (Join-Path $PSScriptRoot 'DeviceWatch.ProviderPipeline.psm1')
+Import-Module (Join-Path $PSScriptRoot 'DeviceWatch.Evidence.psm1')   # G35: provenance stamps
 
 # Random local key; never part of an inventory or public source.
 function Get-DWLocalIdentityKey {
@@ -107,6 +108,7 @@ function Get-DeviceWatchScan {
             Save-DWBaseState $utilities
             $utilityScan = Update-DeviceWatchUtilities -Items $utilities -ProgressState $ProgressState
             $utilities = @($utilityScan.Items)
+            foreach ($u in $utilities) { if ($null -ne $u -and $u.PSObject.Properties['Status'] -and [string]$u.Status -in @('Available', 'Current') -and -not $u.PSObject.Properties['EvidenceKind']) { Set-DWProvenance $u 'github-releases' } }
             foreach ($notice in @($utilityScan.Notices)) { if ($notice) { $notices.Add([string]$notice) } }
         }
     }
@@ -264,6 +266,7 @@ function Get-DeviceWatchDemoResult {
         }
     }
     Set-DeviceWatchEvidence $items
+    foreach ($i in $items) { if ($i.Status -in @('Available', 'Current')) { Set-DWProvenance $i 'demo' } }   # synthetic demo rows only
     [pscustomobject]@{
         Items=$items; Notices=@('Demo mode: synthetic examples. No hardware scan or network request was made.')
         Specs=@([pscustomobject]@{Label='Computer';Value='Example PC'},[pscustomobject]@{Label='Processor';Value='Example 8-core processor'},[pscustomobject]@{Label='Memory';Value='32 GB'})

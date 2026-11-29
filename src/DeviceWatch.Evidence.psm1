@@ -14,6 +14,42 @@
 Set-StrictMode -Version 2.0
 $script:ClaimKinds = @('DedicatedProvider', 'WindowsUpdate', 'ReviewedRule')
 $script:CappedKinds = @('GenericPage', 'LearnedRule', 'Search', 'AI', 'Cache', 'UnverifiedDomain')
+# G35: validated provenance. A claim needs an evidence kind that may claim AND a provider registered for that kind.
+# These are the 0.6 providers whose outcomes were approved; nothing else (missing, unknown or unregistered) claims.
+$script:TrustedProviders = @{
+    'windows-update' = 'WindowsUpdate'
+    'microsoft-catalog' = 'DedicatedProvider'; 'samsung-ssd' = 'DedicatedProvider'; 'asus-bios' = 'DedicatedProvider'; 'nvidia' = 'DedicatedProvider'
+    'rme' = 'DedicatedProvider'; 'intel-wifi' = 'DedicatedProvider'; 'github-releases' = 'DedicatedProvider'; 'maker-profiles' = 'DedicatedProvider'
+    'asus-board-drivers' = 'DedicatedProvider'; 'item-check' = 'DedicatedProvider'; 'demo' = 'DedicatedProvider'
+}
+function Test-DWTrustedProvenance([string]$Kind, [string]$Provider) {
+    # ReviewedRule claims would also need a reviewed rule id; none is reviewed yet, so they never pass here.
+    return ($Kind -and $Provider -and $script:TrustedProviders.ContainsKey($Provider) -and $script:TrustedProviders[$Provider] -ceq $Kind)
+}
+function Set-DWProvenance {
+    # Stamps a row or finding with the provider that produced its claim (only registered providers are accepted).
+    param($Item, [Parameter(Mandatory = $true)][string]$Provider)
+    if ($null -eq $Item -or -not $script:TrustedProviders.ContainsKey($Provider)) { return }
+    $Item | Add-Member NoteProperty EvidenceKind $script:TrustedProviders[$Provider] -Force
+    $Item | Add-Member NoteProperty EvidenceProvider $Provider -Force
+}
+function Get-DWClaimState($Row) { [string](Get-DWEV $Row 'Status' '') + '|' + [string](Get-DWEV $Row 'Evidence' '') + '|' + [string](Get-DWEV $Row 'AvailableVersion' '') }
+# A row claims exactly when the physical view would show it as a claim (DeviceWatch.Physical New-DWComponentFinding).
+function Test-DWRowClaim($Row) { $st = [string](Get-DWEV $Row 'Status' ''); $ev = [string](Get-DWEV $Row 'Evidence' ''); return (($st -eq 'Available' -and $ev -eq 'Confirmed') -or ($st -eq 'Current' -and $ev -eq 'Current')) }
+# Before Evidence is derived from Status (Set-DeviceWatchEvidence), a provider's claim shows in Status alone.
+function Test-DWRowMayClaim($Row) { return ([string](Get-DWEV $Row 'Status' '') -in @('Available', 'Current')) }
+function Get-DWClaimSnapshot([object[]]$Rows) { $h = @{}; foreach ($r in @($Rows)) { if ($null -ne $r) { $h[[string](Get-DWEV $r 'Id' '')] = Get-DWClaimState $r } }; return $h }
+function Set-DWChangedClaimProvenance {
+    # After a provider ran: every row that now makes a claim it did not make before was made by that provider.
+    param([object[]]$Rows, [hashtable]$Before, [Parameter(Mandatory = $true)][string]$Provider)
+    foreach ($r in @($Rows)) {
+        if ($null -eq $r -or -not (Test-DWRowMayClaim $r)) { continue }
+        $id = [string](Get-DWEV $r 'Id' '')
+        if ($Before.ContainsKey($id) -and $Before[$id] -eq (Get-DWClaimState $r)) { continue }
+        if ([string](Get-DWEV $r 'EvidenceKind' '') -in $script:CappedKinds) { continue }
+        Set-DWProvenance $r $Provider
+    }
+}
 function Get-DWEV($o, [string]$n, $d = $null) { if ($null -ne $o) { if ($o -is [System.Collections.IDictionary]) { if ($o.Contains($n) -and $null -ne $o[$n]) { return $o[$n] }; return $d }; $p = $o.PSObject.Properties[$n]; if ($p -and $null -ne $p.Value) { return $p.Value } }; return $d }
 function New-DWEvidence {
     [CmdletBinding()]
@@ -83,24 +119,33 @@ function Invoke-DWClaimGate {
     # (EvidenceKind) can never carry a claim; it is lowered to "Possible" and says why. Rows from dedicated providers
     # carry no EvidenceKind and pass unchanged.
     [CmdletBinding()]
-    param([AllowEmptyCollection()][object[]]$Rows = @(), [hashtable]$Findings = @{})
+    # -RequireProvenance (all production paths): a claim with a missing or unregistered provenance is lowered too.
+    # Without it (unit tests of the view on synthetic rows) only capped and unknown kinds are lowered.
+    param([AllowEmptyCollection()][object[]]$Rows = @(), [hashtable]$Findings = @{}, [switch]$RequireProvenance)
     $lowered = 0
+    $blocked = {
+        param($o)
+        $kind = [string](Get-DWEV $o 'EvidenceKind' ''); $prov = [string](Get-DWEV $o 'EvidenceProvider' '')
+        if ($kind -in $script:CappedKinds) { return $true }
+        if ($kind -and $kind -notin $script:ClaimKinds) { return $true }   # unknown kind
+        if ($RequireProvenance -and -not (Test-DWTrustedProvenance $kind $prov)) { return $true }
+        if ($kind -and $prov -and -not (Test-DWTrustedProvenance $kind $prov)) { return $true }   # a stated provenance must be valid
+        return $false
+    }
     foreach ($r in @($Rows)) {
         if ($null -eq $r) { continue }
-        $kind = [string](Get-DWEV $r 'EvidenceKind' '')
-        if ($kind -in $script:CappedKinds -and ([string](Get-DWEV $r 'Evidence' '') -in @('Confirmed', 'Current') -or [string](Get-DWEV $r 'Status' '') -in @('Available', 'Current'))) {
+        if ((& $blocked $r) -and (Test-DWRowClaim $r)) {
             foreach ($pair in @(@('Evidence', 'Possible'), @('Status', 'Review'))) { $p = $r.PSObject.Properties[$pair[0]]; if ($p) { $p.Value = $pair[1] } else { $r | Add-Member NoteProperty $pair[0] $pair[1] } }
-            $r | Add-Member NoteProperty MatchDetails ((([string](Get-DWEV $r 'MatchDetails' '')) + ' Lowered to a possible update: this evidence kind cannot confirm a result.').Trim()) -Force
+            $r | Add-Member NoteProperty MatchDetails ((([string](Get-DWEV $r 'MatchDetails' '')) + ' Lowered: this evidence has no provenance that may confirm a result.').Trim()) -Force
             $lowered++
         }
     }
     foreach ($k in @($Findings.Keys)) {
         $f = $Findings[$k]; if ($null -eq $f) { continue }
-        $kind = [string](Get-DWEV $f 'EvidenceKind' '')
-        if ($kind -in $script:CappedKinds -and [string](Get-DWEV $f 'Result' '') -in @('UpdateAvailable', 'UpToDate')) {
-            $f.Result = 'CantCheck'; $f.Evidence = 'Possible'; $f.Reason = (([string]$f.Reason) + ' Lowered to a possible update: this evidence kind cannot confirm a result.').Trim(); $lowered++
+        if ((& $blocked $f) -and [string](Get-DWEV $f 'Result' '') -in @('UpdateAvailable', 'UpToDate')) {
+            $f.Result = 'CantCheck'; $f.Evidence = 'Possible'; $f.Reason = (([string]$f.Reason) + ' Lowered: this evidence has no provenance that may confirm a result.').Trim(); $lowered++
         }
     }
     return $lowered
 }
-Export-ModuleMember -Function New-DWEvidence, Resolve-DWEvidenceVerdict, Invoke-DWClaimGate
+Export-ModuleMember -Function New-DWEvidence, Resolve-DWEvidenceVerdict, Invoke-DWClaimGate, Set-DWProvenance, Test-DWTrustedProvenance, Get-DWClaimSnapshot, Set-DWChangedClaimProvenance, Test-DWRowClaim

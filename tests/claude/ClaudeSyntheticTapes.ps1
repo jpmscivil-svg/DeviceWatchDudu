@@ -1,9 +1,13 @@
 ﻿# CLAUDE-AUTHORED synthetic recordings for the offline replay (Workstream B). Every device is invented; maker pages are
 # the recorded public responses in ClaudeRecordedMakerResponses.ps1 or invented pages. Expected results below were
 # written by hand from what each invented device is, independently of the code under test.
+# G34: stable synthetic identities. The physical key (and so the card id 'container:<key>') and the component id are
+# derived from the invented device name alone, so expectations can name exact cards and components.
+function Get-ClaudeSynKey([string]$Name) { $sha = [Security.Cryptography.SHA256]::Create(); -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes('synthetic-device:' + $Name)) | ForEach-Object { $_.ToString('x2') }) }
+function Get-ClaudeSynCardId([string]$Name) { 'container:' + (Get-ClaudeSynKey $Name) }
+function Get-ClaudeSynComponentId([string]$Name) { 'syn-' + (Get-ClaudeSynKey $Name).Substring(0, 12) }
 function New-ClaudeSynRow([string]$Name, [string]$Provider, [string]$Version, [string[]]$Ids, [hashtable]$Extra = @{}) {
-    $sha = [Security.Cryptography.SHA256]::Create()
-    $key = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes('synthetic-device:' + $Name)) | ForEach-Object { $_.ToString('x2') })
+    $key = Get-ClaudeSynKey $Name
     $h = [ordered]@{ Id = ('syn-' + $key.Substring(0, 12)); Name = $Name; PhysicalName = $Name; Kind = 'driver'; Provider = $Provider; Manufacturer = $Provider; InstalledVersion = $Version; MakerVersion = ''
         AvailableVersion = 'Not verified'; Status = 'Review'; StatusLabel = ''; Evidence = 'Unchecked'; Category = 'Other devices'; PnpClass = 'USB'; Enumerator = 'USB'; PhysicalKey = $key
         NameSource = 'DeviceReported'; HasProblem = $false; ConnectionState = 'Connected'; PrivateHardwareIds = @($Ids); PrivateCompatibleIds = @(); MatchDetails = ''; SourceName = ''; SourceUrl = $null
@@ -43,14 +47,15 @@ function New-ClaudeDeskTape {
         (New-DWTapeEntry -Kind 'http-page' -Key 'https://www.dell.com/support/home/en-us/product-support/product/dell-u2723qe-monitor/drivers' -Value ([pscustomobject]@{ Url = 'https://www.dell.com/support/home/en-us/product-support/product/dell-u2723qe-monitor/drivers'; Content = $ClaudeDellPage }))
     )
 }
-# Hand-written expectations (Verifiable: an independently known answer for a supported check).
+# Hand-written expectations (Verifiable: an independently known answer for a supported check). Every card is listed by
+# its stable id, and every component that makes a claim is listed with its result (and version for updates).
 $ClaudeDeskExpected = @(
-    @{ Name = 'Jabra Speak 410'; Result = 'UpdateAvailable'; Version = '8.5.32302'; Verifiable = $true }   # Jabra Direct 8.4.30601 installed, 8.5.32302 published
-    @{ Name = 'Elgato Stream Deck XL'; Result = 'Unverified' }                                             # app current, device firmware not checkable
-    @{ Name = 'Contoso Studio Webcam'; Result = 'UpdateAvailable'; Verifiable = $true }                   # exact-ID Windows Update offer
-    @{ Name = 'Fabrikam Sensor Hub'; Result = 'Unverified' }                                              # unknown maker, no offer
-    @{ Name = 'DELL U2723QE'; Result = 'Possible' }                                                       # firmware M3T105 published; installed firmware unreadable
-    @{ Name = 'Northwind Travel Headset'; Result = 'NotConnected' }
-    @{ Name = 'Fireface UFX+'; Result = 'UpToDate'; Verifiable = $true }                                 # RME driver package 1.0.37 installed = newest listed
-    @{ Name = 'PCI Express Root Port'; Result = 'Internal' }
+    @{ Id = (Get-ClaudeSynCardId 'Jabra Speak 410'); Name = 'Jabra Speak 410'; Result = 'UpdateAvailable'; Verifiable = $true; Components = @(@{ Id = 'maker:Jabra:MakerApp'; Result = 'UpdateAvailable'; Version = '8.5.32302' }) }   # Jabra Direct 8.4.30601 installed, 8.5.32302 published
+    @{ Id = (Get-ClaudeSynCardId 'Elgato Stream Deck XL'); Name = 'Elgato Stream Deck XL'; Result = 'Unverified'; Components = @(@{ Id = 'maker:StreamDeck:MakerApp'; Result = 'UpToDate' }) }   # app current; device firmware not checkable
+    @{ Id = (Get-ClaudeSynCardId 'Contoso Studio Webcam'); Name = 'Contoso Studio Webcam'; Result = 'UpdateAvailable'; Verifiable = $true; Components = @(@{ Id = (Get-ClaudeSynComponentId 'Contoso Studio Webcam'); Result = 'UpdateAvailable' }) }   # exact-ID Windows Update offer
+    @{ Id = (Get-ClaudeSynCardId 'Fabrikam Sensor Hub'); Name = 'Fabrikam Sensor Hub'; Result = 'Unverified' }   # unknown maker, no offer
+    @{ Id = (Get-ClaudeSynCardId 'DELL U2723QE'); Name = 'DELL U2723QE'; Result = 'Possible' }   # firmware M3T105 published; installed firmware unreadable
+    @{ Id = (Get-ClaudeSynCardId 'Northwind Travel Headset'); Name = 'Northwind Travel Headset'; Result = 'NotConnected' }
+    @{ Id = (Get-ClaudeSynCardId 'Fireface UFX+'); Name = 'Fireface UFX+'; Result = 'UpToDate'; Verifiable = $true; Components = @(@{ Id = (Get-ClaudeSynComponentId 'Fireface UFX+'); Result = 'UpToDate' }) }   # RME driver package 1.0.37 = newest listed
+    @{ Id = (Get-ClaudeSynCardId 'PCI Express Root Port'); Name = 'PCI Express Root Port'; Result = 'Internal' }
 )

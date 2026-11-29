@@ -10,6 +10,7 @@ Import-Module (Join-Path $PSScriptRoot 'DeviceWatch.SourceRegistry.psm1')
 Import-Module (Join-Path $PSScriptRoot 'DeviceWatch.Discovery.psm1')
 Import-Module (Join-Path $PSScriptRoot 'DeviceWatch.SearchTavily.psm1')
 Import-Module (Join-Path $PSScriptRoot 'DeviceWatch.ReleaseFacts.psm1')
+Import-Module (Join-Path $PSScriptRoot 'DeviceWatch.Knowledge.psm1')   # G38: one rejected-source list for both stores
 $script:ProfileMaker = @{ RME = 'RME'; FaderPort = 'PreSonus'; StreamDeck = 'Elgato'; Jabra = 'Jabra'; Axiom = 'M-Audio'; TeVirtualMIDI = 'teVirtualMIDI'; 'ASUS board' = 'ASUS' }
 $script:KnownMakers = @('NVIDIA', 'ASUS', 'Samsung', 'RME', 'PreSonus', 'Elgato', 'Jabra', 'M-Audio', 'teVirtualMIDI')
 $script:MaxPageBytes = 8000000
@@ -125,6 +126,7 @@ function Find-DeviceWatchOfficialRelease {
     $verify = { param($facts, $model, $scope) $use = @($facts.Releases | Where-Object { $_.Windows -and -not $_.Beta -and $_.ScopeMatch }); [pscustomobject]@{ IdentityConfirmed = (@($facts.Releases).Count -gt 0); ExtractionConfirmed = ($use.Count -gt 0); Recipe = 'generic-release-v1' } }
     # G29: pages the user marked "Wrong page" for this model are never fetched or remembered again.
     $excluded = @(); try { $k = Get-DWSourceKey $Maker $Model $Scope; $ex = (Read-DWSourceRegistry $RegistryPath).Exclusions; if ($ex.ContainsKey($k)) { $excluded = @($ex[$k].Keys) } } catch {}
+    try { $excluded += @(Get-DWKnowledgeRejectedUrls -MakerId $Maker -Model $Model -Scope $Scope -Path (Get-DWKnowledgePathFor $RegistryPath)) } catch {}
     try { $d = Invoke-DWSourceDiscovery -Maker $Maker -Model $Model -Scope $Scope -KnownUrls $KnownUrls -SearchProvider $SearchProvider -Fetcher $Fetcher -Extractor $extract -Verifier $verify -RegistryPath $RegistryPath -ExcludedUrls $excluded }
     catch { $none.Reason = 'This maker or model label is not supported for source discovery.'; return $none }
     if (-not $d.Found) { $none.Reason = ([string]$d.Reason + $searchNote).Trim(); $none.SearchUsed = [bool]$d.SearchUsed; return $none }
@@ -155,10 +157,28 @@ function Invoke-DeviceWatchSourceRecovery {
     }
     return $Finding
 }
+function Get-DWKnowledgePathFor([string]$RegistryPath) { Join-Path ([IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($RegistryPath))) 'knowledge.json' }
+function Test-DeviceWatchRejectedSource {
+    # G38: true when the user marked this page "Wrong page" for this maker, model and scope (either store).
+    param([string]$Maker, [string]$MakerId = '', [string]$Model, [string]$Scope, [string]$Url, [string]$RegistryPath = (Get-DWDefaultRegistryPath))
+    foreach ($id in @(@($MakerId, $Maker) | Where-Object { $_ } | Select-Object -Unique)) { try { if (Test-DWKnowledgeRejectedSource -MakerId $id -Model $Model -Scope $Scope -Url $Url -Path (Get-DWKnowledgePathFor $RegistryPath)) { return $true } } catch {} }
+    try { $k = Get-DWSourceKey $Maker $Model $Scope; $ex = (Read-DWSourceRegistry $RegistryPath).Exclusions; if ($ex.ContainsKey($k) -and $ex[$k].ContainsKey($Url)) { return $true } } catch {}
+    return $false
+}
 function Confirm-DeviceWatchSource {
     # Optional user confirmation or correction of a remembered page (never required).
+    # G38: "Wrong page" is recorded in one rejected-source list that both the 0.6 registry path and the knowledge
+    # engine honour; for 0.6 makers the registry exclusion is written as well.
     [CmdletBinding()]
     param([Parameter(Mandatory = $true)]$Record, [switch]$Forget, [string]$RegistryPath = (Get-DWDefaultRegistryPath))
+    $kp = Get-DWKnowledgePathFor $RegistryPath
+    $engine = if ($Record.PSObject.Properties['Engine']) { [string]$Record.Engine } else { '' }
+    if ($engine -eq 'knowledge') {
+        $mid = [string]$Record.MakerId
+        if ($Forget) { Add-DWKnowledgeRejectedSource -MakerId $mid -Model ([string]$Record.Model) -Scope ([string]$Record.Scope) -Url ([string]$Record.Url) -Path $kp; return }
+        Add-DWSourceOutcome -MakerId $mid -Model ([string]$Record.Model) -Scope ([string]$Record.Scope) -Url ([string]$Record.Url) -Success $true -Path $kp; return
+    }
+    if ($Forget) { try { Add-DWKnowledgeRejectedSource -MakerId ([string]$Record.Maker) -Model ([string]$Record.Model) -Scope ([string]$Record.Scope) -Url ([string]$Record.Url) -Path $kp } catch {} }
     $key = Get-DWSourceKey $Record.Maker $Record.Model $Record.Scope
     $ex = [pscustomobject]@{ Maker = [string]$Record.Maker; Model = [string]$Record.Model; Scope = [string]$Record.Scope; Url = [string]$Record.Url }
     if ($Forget) {
@@ -171,4 +191,4 @@ function Confirm-DeviceWatchSource {
 function Get-DeviceWatchDiscoveryMaker([string]$Provider) {
     @($script:KnownMakers | Where-Object { $Provider -match ('^(?i)' + [regex]::Escape($_) + '\b') } | Select-Object -First 1)
 }
-Export-ModuleMember -Function Save-DeviceWatchUsedSource, Get-DeviceWatchRememberedSource, Get-DeviceWatchSearchProvider, Find-DeviceWatchOfficialRelease, Invoke-DeviceWatchSourceRecovery, Confirm-DeviceWatchSource, Test-DWSearchSafeLabel, Get-DeviceWatchDiscoveryMaker, Invoke-DWPublicFetch
+Export-ModuleMember -Function Test-DeviceWatchRejectedSource, Save-DeviceWatchUsedSource, Get-DeviceWatchRememberedSource, Get-DeviceWatchSearchProvider, Find-DeviceWatchOfficialRelease, Invoke-DeviceWatchSourceRecovery, Confirm-DeviceWatchSource, Test-DWSearchSafeLabel, Get-DeviceWatchDiscoveryMaker, Invoke-DWPublicFetch

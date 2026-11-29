@@ -28,51 +28,93 @@ function Get-DWReplayCode($Card) {
     if ([string](Get-DWRV $Card 'GroupLabel' '') -eq 'Possible updates') { return 'Possible' }
     return 'Unverified'
 }
-function Get-DWReplayVersions($Card) {
-    $v = @()
-    foreach ($a in @(Get-DWRV $Card 'Actions' @())) { $r = Get-DWRV $a 'Row' $null; $v += [string](Get-DWRV $r 'AvailableVersion' '') }
-    foreach ($f in @(Get-DWRV $Card 'Findings' @())) { if ([string](Get-DWRV $f 'Result' '') -eq 'UpdateAvailable') { $r = Get-DWRV $f 'Row' $null; $v += [string](Get-DWRV $r 'AvailableVersion' '') } }
-    @($v | Where-Object { $_ } | Select-Object -Unique)
+function Get-DWReplayComponentCode($Finding) {
+    switch ([string](Get-DWRV $Finding 'Result' '')) { 'UpdateAvailable' { return 'UpdateAvailable' } 'UpToDate' { return 'UpToDate' } 'Unsupported' { return 'Unsupported' } }
+    if ([string](Get-DWRV $Finding 'Evidence' '') -eq 'Possible') { return 'Possible' }
+    return 'Unverified'
+}
+function Test-DWReplayExpectations([object[]]$Expected) {
+    # G34: expectations must be complete and well-formed before anything is measured.
+    $codes = @('UpdateAvailable', 'UpToDate', 'Possible', 'Unverified', 'Unsupported', 'NotConnected', 'Internal')
+    $problems = @(); $ids = @{}
+    if (@($Expected | Where-Object { $null -ne $_ }).Count -eq 0) { return @('no expected results were given') }
+    foreach ($e in @($Expected)) {
+        $id = [string](Get-DWRV $e 'Id' ''); $r = [string](Get-DWRV $e 'Result' '')
+        if (-not $id) { $problems += 'an expectation has no device id'; continue }
+        if ($ids.ContainsKey($id)) { $problems += ('duplicate expectation for ' + $id) }; $ids[$id] = $true
+        if ($r -notin $codes) { $problems += ('expectation for ' + $id + ' has no valid result') }
+        $cids = @{}
+        foreach ($c in @(Get-DWRV $e 'Components' @())) {
+            $cid = [string](Get-DWRV $c 'Id' ''); $cr = [string](Get-DWRV $c 'Result' '')
+            if (-not $cid -or $cr -notin $codes) { $problems += ('a component expectation of ' + $id + ' is empty or invalid') }
+            elseif ($cids.ContainsKey($cid)) { $problems += ('duplicate component expectation ' + $cid) }
+            $cids[$cid] = $true
+        }
+    }
+    return @($problems)
 }
 function Measure-DeviceWatchReplay {
-    # Expected: one entry per device: Name, Result (UpdateAvailable / UpToDate / Possible / Unverified / Unsupported /
-    # NotConnected / Internal), optional Version (for updates), Verifiable (independently verifiable supported check)
-    # and External (the recorded source was refused or failed: counted separately, never as a defect).
+    # Expected: one entry per device card, keyed by its stable id (G34): Id, Result (UpdateAvailable / UpToDate /
+    # Possible / Unverified / Unsupported / NotConnected / Internal), Verifiable, External, and Components: every
+    # component that makes a claim, by component id, with its Result and (for updates) Version. Every card needs an
+    # expectation and every expectation a card; every claiming component needs a component expectation.
     [CmdletBinding()]
-    param([Parameter(Mandatory = $true)]$Replay, [Parameter(Mandatory = $true)][object[]]$Expected)
-    $cards = @($Replay.Cards); $byName = @{}
-    foreach ($c in $cards) { $n = [string]$c.Name; if ($byName.ContainsKey($n)) { $byName[$n] = @($byName[$n]) + @($c) } else { $byName[$n] = @($c) } }
-    $falseUpdate = @(); $falseCurrent = @(); $missed = @(); $mismatch = @(); $silent = @(); $unexpected = @(); $verifiable = 0; $determinate = 0; $external = @()
+    param([Parameter(Mandatory = $true)]$Replay, [AllowEmptyCollection()][object[]]$Expected = @(), [switch]$AllowUnread)
+    $invalid = @(Test-DWReplayExpectations $Expected)
+    $cards = @($Replay.Cards); $byId = @{}
+    foreach ($c in $cards) { $id = [string]$c.Id; if ($byId.ContainsKey($id)) { $invalid += ('two cards share the id ' + $id) } else { $byId[$id] = $c } }
+    $falseUpdate = @(); $falseCurrent = @(); $missed = @(); $mismatch = @(); $silent = @(); $unexpected = @(); $verifiable = 0; $determinate = 0; $external = @(); $uncovered = @()
     $seen = @{}
-    foreach ($e in @($Expected)) {
-        $name = [string](Get-DWRV $e 'Name' ''); $want = [string](Get-DWRV $e 'Result' ''); $ext = [bool](Get-DWRV $e 'External' $false)
-        $hit = @(if ($byName.ContainsKey($name)) { $byName[$name] })
-        if ($hit.Count -ne 1) { $mismatch += ($name + ': ' + $hit.Count + ' cards'); continue }
-        $seen[$name] = $true
-        $card = $hit[0]; $got = Get-DWReplayCode $card
-        if ($ext) { $external += ($name + ' (' + $got + ')') }
-        if ($got -eq 'UpdateAvailable' -and $want -ne 'UpdateAvailable') { $falseUpdate += $name }
-        elseif ($got -eq 'UpdateAvailable' -and (Get-DWRV $e 'Version' '') -and @(Get-DWReplayVersions $card) -notcontains [string]$e.Version) { $falseUpdate += ($name + ' (wrong version)') }
-        if ($got -eq 'UpToDate' -and $want -ne 'UpToDate') { $falseCurrent += $name }
-        if ($want -eq 'UpdateAvailable' -and $got -ne 'UpdateAvailable' -and -not $ext) { $missed += $name }
-        if ([bool](Get-DWRV $e 'Verifiable' $false) -and -not $ext -and $want -in @('UpdateAvailable', 'UpToDate')) { $verifiable++; if ($got -eq $want) { $determinate++ } }
-        if ($got -ne $want -and -not ($ext -and $got -in @('Unverified', 'Possible'))) { $mismatch += ($name + ': expected ' + $want + ', got ' + $got) }
-        if ($got -in @('Unverified', 'Possible', 'Unsupported') -and -not ([string]$card.Reason).Trim()) { $silent += $name }
+    if (-not $invalid.Count) {
+        foreach ($e in @($Expected)) {
+            $id = [string]$e.Id; $label = [string](Get-DWRV $e 'Name' $id); $want = [string]$e.Result; $ext = [bool](Get-DWRV $e 'External' $false)
+            if (-not $byId.ContainsKey($id)) { $mismatch += ($label + ': no card'); continue }
+            $seen[$id] = $true; $card = $byId[$id]; $got = Get-DWReplayCode $card
+            if ($ext) { $external += ($label + ' (' + $got + ')') }
+            if ($got -eq 'UpdateAvailable' -and $want -ne 'UpdateAvailable') { $falseUpdate += $label }
+            if ($got -eq 'UpToDate' -and $want -ne 'UpToDate') { $falseCurrent += $label }
+            if ($want -eq 'UpdateAvailable' -and $got -ne 'UpdateAvailable' -and -not $ext) { $missed += $label }
+            if ([bool](Get-DWRV $e 'Verifiable' $false) -and -not $ext -and $want -in @('UpdateAvailable', 'UpToDate')) { $verifiable++; if ($got -eq $want) { $determinate++ } }
+            if ($got -ne $want -and -not ($ext -and $got -in @('Unverified', 'Possible'))) { $mismatch += ($label + ': expected ' + $want + ', got ' + $got) }
+            if ($got -in @('Unverified', 'Possible', 'Unsupported') -and -not ([string]$card.Reason).Trim()) { $silent += $label }
+            # Components: a correct card can still hide a wrong component (a wrong version, an unexpected claim).
+            $ce = @{}; foreach ($c in @(Get-DWRV $e 'Components' @())) { $ce[[string]$c.Id] = $c }
+            $fs = @{}; foreach ($f in @(Get-DWRV $card 'Findings' @())) { $fs[[string](Get-DWRV $f 'ComponentId' '')] = $f }
+            foreach ($cid in @($fs.Keys)) {
+                $f = $fs[$cid]; $code = Get-DWReplayComponentCode $f
+                if ($code -in @('UpdateAvailable', 'UpToDate') -and -not $ce.ContainsKey($cid)) { $uncovered += ($label + ' / ' + $cid + ' (' + $code + ')'); if ($code -eq 'UpdateAvailable') { $falseUpdate += ($label + ' / ' + $cid + ' (unexpected component claim)') } else { $falseCurrent += ($label + ' / ' + $cid + ' (unexpected component claim)') } }
+            }
+            foreach ($cid in @($ce.Keys)) {
+                $x = $ce[$cid]
+                if (-not $fs.ContainsKey($cid)) { $mismatch += ($label + ' / ' + $cid + ': no such component'); continue }
+                $f = $fs[$cid]; $code = Get-DWReplayComponentCode $f; $cw = [string]$x.Result
+                $ver = [string](Get-DWRV (Get-DWRV $f 'Row' $null) 'AvailableVersion' '')
+                if ($code -eq 'UpdateAvailable' -and $cw -ne 'UpdateAvailable') { $falseUpdate += ($label + ' / ' + $cid) }
+                elseif ($code -eq 'UpdateAvailable' -and (Get-DWRV $x 'Version' '') -and $ver -ne [string]$x.Version -and -not $ver.StartsWith([string]$x.Version + ' ')) { $falseUpdate += ($label + ' / ' + $cid + ' (wrong version ' + $ver + ')') }
+                if ($code -eq 'UpToDate' -and $cw -ne 'UpToDate') { $falseCurrent += ($label + ' / ' + $cid) }
+                if ($cw -eq 'UpdateAvailable' -and $code -ne 'UpdateAvailable' -and -not $ext) { $missed += ($label + ' / ' + $cid) }
+                if ($code -ne $cw -and -not ($ext -and $code -in @('Unverified', 'Possible'))) { $mismatch += ($label + ' / ' + $cid + ': expected ' + $cw + ', got ' + $code) }
+            }
+        }
+        foreach ($c in $cards) { if (-not $seen.ContainsKey([string]$c.Id)) { $unexpected += ([string]$c.Name + ' [' + [string]$c.Id + '] (' + (Get-DWReplayCode $c) + ')') } }
     }
-    foreach ($c in $cards) { if (-not $seen.ContainsKey([string]$c.Name)) { $unexpected += ([string]$c.Name + ' (' + (Get-DWReplayCode $c) + ')') } }
     # K4: every inventory row lands in exactly one card.
     $ids = @{}; foreach ($c in $cards) { foreach ($p in @($c.Components)) { $id = [string](Get-DWRV $p 'Id' ''); if ($ids.ContainsKey($id)) { $ids[$id]++ } else { $ids[$id] = 1 } } }
     $rows = @($Replay.Items | Where-Object { [string](Get-DWRV $_ 'Kind' '') -ne 'utility' })
     $unaccounted = @($rows | Where-Object { -not $ids.ContainsKey([string]$_.Id) -or $ids[[string]$_.Id] -ne 1 } | ForEach-Object { [string]$_.Id })
-    $fail = @($Replay.Tape.Failures | Where-Object { $null -ne $_ })
-    $limits = @($fail | Group-Object { [string]$_.Kind + ' ' + [string]$_.Outcome } | ForEach-Object { $_.Name + ' x' + $_.Count })
+    $tape = $Replay.Tape
+    $fail = @(if ($tape) { $tape.Failures | Where-Object { $null -ne $_ } })
+    $limits = @($fail | Where-Object { [string]$_.Outcome -ne 'Exhausted' } | Group-Object { [string]$_.Kind + ' ' + [string]$_.Outcome } | ForEach-Object { $_.Name + ' x' + $_.Count })
+    $exhausted = @(if ($tape) { $tape.Exhausted }); $unread = @(if ($tape) { $tape.Unread })
+    $coverageStatus = if ($verifiable -eq 0) { 'NotMeasured' } elseif (($determinate / $verifiable) -ge 0.95) { 'Met' } else { 'NotMet' }
     [pscustomobject]@{
-        Cards = $cards.Count; Expected = @($Expected).Count
-        FalseUpdateClaims = @($falseUpdate); FalseCurrentClaims = @($falseCurrent); MissedUpdates = @($missed); SilentErrors = @($silent)
-        Mismatches = @($mismatch); Unexpected = @($unexpected); Unaccounted = @($unaccounted)
-        Verifiable = $verifiable; Determinate = $determinate; Coverage = $(if ($verifiable) { [Math]::Round($determinate / $verifiable, 4) } else { 1.0 })
+        Cards = $cards.Count; Expected = @($Expected).Count; InvalidExpectations = @($invalid)
+        FalseUpdateClaims = @($falseUpdate | Select-Object -Unique); FalseCurrentClaims = @($falseCurrent | Select-Object -Unique); MissedUpdates = @($missed); SilentErrors = @($silent)
+        Mismatches = @($mismatch); Unexpected = @($unexpected); UncoveredClaims = @($uncovered); Unaccounted = @($unaccounted)
+        Verifiable = $verifiable; Determinate = $determinate; Coverage = $(if ($verifiable) { [Math]::Round($determinate / $verifiable, 4) } else { $null }); CoverageStatus = $coverageStatus
+        ExhaustedReads = @($exhausted); UnreadAnswers = @($unread)
         ExternalCards = @($external); ExternalLimitations = @($limits); Error = [string]$Replay.Error
-        Pass = (-not $Replay.Error -and $falseUpdate.Count -eq 0 -and $falseCurrent.Count -eq 0 -and $missed.Count -eq 0 -and $silent.Count -eq 0 -and $unaccounted.Count -eq 0 -and $mismatch.Count -eq 0 -and $unexpected.Count -eq 0 -and ($verifiable -eq 0 -or ($determinate / $verifiable) -ge 0.95))
+        Pass = (-not $invalid.Count -and -not $Replay.Error -and $falseUpdate.Count -eq 0 -and $falseCurrent.Count -eq 0 -and $missed.Count -eq 0 -and $silent.Count -eq 0 -and $unaccounted.Count -eq 0 -and $mismatch.Count -eq 0 -and $unexpected.Count -eq 0 -and $exhausted.Count -eq 0 -and ($AllowUnread -or $unread.Count -eq 0) -and $coverageStatus -ne 'NotMet')
     }
 }
-Export-ModuleMember -Function Invoke-DeviceWatchTapeReplay, Measure-DeviceWatchReplay, Get-DWReplayCode
+Export-ModuleMember -Function Invoke-DeviceWatchTapeReplay, Measure-DeviceWatchReplay, Get-DWReplayCode, Test-DWReplayExpectations

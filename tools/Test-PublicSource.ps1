@@ -12,7 +12,7 @@ $privateValues = @([Environment]::GetFolderPath('UserProfile'), [string]$env:USE
 foreach ($file in $files) {
     if ($file -match '(^|/)(\.git|\.vs|artifacts|bin|obj|logs?|reports?|cache|scan-results|node_modules)(/|$)' -or
         $file -match '(^|/)(\.env($|\.)|preferences\.json$|identity\.key(\..*)?$)' -or
-        $file -match '\.(png|jpg|jpeg|zip|exe|dll|pdb|log|csv|db|sqlite|etl|dmp|key|json)$') {
+        $file -match '\.(png|jpg|jpeg|zip|exe|dll|pdb|log|csv|db|sqlite|etl|dmp|key|json|tape)$') {
         $failures.Add($file + ': generated or private file')
         continue
     }

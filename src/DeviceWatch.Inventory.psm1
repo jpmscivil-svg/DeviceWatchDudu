@@ -618,6 +618,8 @@ function Merge-DeviceWatchUpdates {
             $copy.Status='Review';$copy.StatusLabel='Vendor check needed'
             $copy.MatchDetails='No matching Windows Update offer was returned. Firmware availability still requires a model-specific manufacturer check.';$copy.CheckedAt=$checkedAt
         }
+        # G35: a claim carries its provenance. This one is a Windows Update offer matched by hardware ID.
+        if ($copy.Status -eq 'Available') { $copy | Add-Member -NotePropertyName EvidenceKind -NotePropertyValue 'WindowsUpdate' -Force; $copy | Add-Member -NotePropertyName EvidenceProvider -NotePropertyValue 'windows-update' -Force }
         $merged.Add($copy)
     }
     for ($offerIndex=0;$offerIndex -lt $offers.Count;$offerIndex++) {
@@ -639,6 +641,8 @@ function Merge-DeviceWatchUpdates {
             ReleaseNotes=(([string](Get-DWValue $offer 'ReleaseNotes' ''))+$(if (Get-DWValue $offer 'DriverDate') { [Environment]::NewLine+'Windows offer driver date: '+(ConvertTo-DWDate (Get-DWValue $offer 'DriverDate')) } else {''})).Trim();Method='Windows Update offer; local row unmatched';CheckedAt=$checkedAt
             WindowsUpdateTitle=[string](Get-DWValue $offer 'Title' '');PrivateHardwareIds=$ids
         }))
+        $merged[$merged.Count-1] | Add-Member -NotePropertyName EvidenceKind -NotePropertyValue 'WindowsUpdate' -Force
+        $merged[$merged.Count-1] | Add-Member -NotePropertyName EvidenceProvider -NotePropertyValue 'windows-update' -Force
     }
     return @($merged.ToArray())
 }

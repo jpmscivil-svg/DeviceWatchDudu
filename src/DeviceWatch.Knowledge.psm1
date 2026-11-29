@@ -27,7 +27,7 @@ function Get-DWBuiltinKnowledge {
 }
 function Get-DWKnowledgePath { Join-Path $(if ($env:DEVICEWATCH_DATA_ROOT) { $env:DEVICEWATCH_DATA_ROOT } else { [Environment]::GetFolderPath('LocalApplicationData') }) 'DeviceWatch\knowledge.json' }
 function New-DWLearnedDocument {
-    [pscustomobject]@{ schemaVersion = $script:KnowledgeSchema; revision = 0; builtinVersion = [string](Get-DWBuiltinKnowledge).KnowledgeVersion; updatedAt = ''; makers = @(); rules = @(); sources = @(); history = @() }
+    [pscustomobject]@{ schemaVersion = $script:KnowledgeSchema; revision = 0; builtinVersion = [string](Get-DWBuiltinKnowledge).KnowledgeVersion; updatedAt = ''; makers = @(); rules = @(); sources = @(); rejected = @(); history = @() }
 }
 function Get-DWKV($o, [string]$n, $d = $null) { if ($null -ne $o) { $p = $o.PSObject.Properties[$n]; if ($p -and $null -ne $p.Value) { return $p.Value } }; return $d }
 
@@ -65,41 +65,96 @@ function New-DWExtractionRule {
     $rule.Id = 'rule-' + (-join ([Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes(($MakerId, $Scope, $hostName, $vp, $window) -join '|')) | Select-Object -First 6 | ForEach-Object { $_.ToString('x2') }))
     return $rule
 }
+# G36: product boundaries. An anchor counts only as a whole model name: not inside a longer one ("NW-2000"), not with a
+# variant suffix ("NW-200X", "NW-200-B", "NW-200 Pro"), and a reading window ends where the next model of the same
+# shape starts. Readings are taken only under the rule's own release scope.
+$script:VariantWords = '(?:Pro|Plus|Max|Mini|Lite|Ultra|Air|II|III|IV|MK\s?\d|MkII|MKII|XL|SE|Gen\s?\d|V\d)'
+$script:ScopeWords = @{ Driver = '(?i)\bdrivers?\b'; Firmware = '(?i)\bfirmware\b|\bfw\b|\bbios\b'; MakerApp = '(?i)\b(software|app|application|utility)\b'; Support = '(?i)\b(driver|firmware|software)\b' }
+function Get-DWAnchorRegex([string]$Anchor) {
+    $core = [regex]::Escape(($Anchor -replace '\s+', ' ').Trim()) -replace '\\ ', '\s+'
+    '(?i)(?<![A-Za-z0-9])' + $core + '(?![A-Za-z0-9]|[-_./+][A-Za-z0-9]|\s*\+|\s+' + $script:VariantWords + '\b)'
+}
+function Get-DWModelShapeRegex([string]$Anchor) {
+    # "NW-200" -> [A-Za-z]{2}-\d{3}; "U2723QE" -> [A-Za-z]{1}\d{4}[A-Za-z]{2}: the next token of this shape is another model.
+    $out = ''
+    foreach ($m in [regex]::Matches($Anchor, '[A-Za-z]+|\d+|.')) { $t = $m.Value; if ($t -match '^[A-Za-z]+$') { $out += '[A-Za-z]{' + $t.Length + '}' } elseif ($t -match '^\d+$') { $out += '\d{' + $t.Length + '}' } elseif ($t -match '^\s$') { $out += '\s+' } else { $out += [regex]::Escape($t) } }
+    '(?<![A-Za-z0-9])' + $out + '(?![A-Za-z0-9])'
+}
 function Invoke-DWExtractionRule {
-    # Returns the one version the rule reads next to this model, or '' (none, or disagreeing readings).
+    # Returns the one version the rule reads next to this exact model, in the rule's scope, or '' (none, or disagreeing).
     param($Rule, [string]$Html, [string]$Anchor = '')
     if (-not (Test-DWRuleShape $Rule)) { return '' }
     $a = if ($Anchor) { $Anchor } else { [string]$Rule.Anchor }
     $text = ConvertTo-DWPlainText $Html
-    $rx = New-Object regex ('(?<![A-Za-z0-9.])(' + [string]$Rule.VersionPattern + ')(?![A-Za-z0-9]|\.\d)'), ([Text.RegularExpressions.RegexOptions]::None), ([TimeSpan]::FromMilliseconds(200))
+    $to = [TimeSpan]::FromMilliseconds(200)
+    $rx = New-Object regex ('(?<![A-Za-z0-9.])(' + [string]$Rule.VersionPattern + ')(?![A-Za-z0-9]|\.\d)'), ([Text.RegularExpressions.RegexOptions]::None), $to
+    $anchorRx = New-Object regex (Get-DWAnchorRegex $a), ([Text.RegularExpressions.RegexOptions]::None), $to
+    $shapeRx = New-Object regex (Get-DWModelShapeRegex $a), ([Text.RegularExpressions.RegexOptions]::None), $to
+    $scope = [string](Get-DWKV $Rule 'Scope' 'Driver'); if (-not $script:ScopeWords.ContainsKey($scope)) { $scope = 'Support' }
+    $own = $script:ScopeWords[$scope]
+    $other = '(?i)\b(drivers?|firmware|fw|bios|software|app|application|utility)\b'
     $found = @{}
-    $at = 0
-    while ($at -lt $text.Length) {
-        $i = $text.IndexOf($a, $at, [StringComparison]::OrdinalIgnoreCase); if ($i -lt 0) { break }
-        $start = $i + $a.Length
+    foreach ($am in $anchorRx.Matches($text)) {
+        $start = $am.Index + $am.Length
         $chunk = $text.Substring($start, [Math]::Min([int]$Rule.Window, $text.Length - $start))
-        # A window ends where another model name of the same family starts, so neighbours never bleed in.
-        $m = $rx.Match($chunk); if ($m.Success) { $found[$m.Groups[1].Value] = $true }
-        $at = $start
+        $next = $shapeRx.Match($chunk); if ($next.Success) { $chunk = $chunk.Substring(0, $next.Index) }   # the next model starts here
+        foreach ($vm in $rx.Matches($chunk)) {
+            $before = $chunk.Substring(0, $vm.Index)
+            $last = @([regex]::Matches($before, $other) | ForEach-Object { $_.Value })
+            if ($last.Count) { if ($last[-1] -notmatch $own) { continue } }   # nearest release label is another scope
+            elseif ($scope -ne 'Support' -and [regex]::IsMatch($chunk, $other) -and -not [regex]::IsMatch($chunk, $own)) { continue }
+            $found[$vm.Groups[1].Value] = $true; break
+        }
     }
     if ($found.Count -eq 1) { return @($found.Keys)[0] }
     return ''
 }
+function Get-DWExampleHash([string]$Html) { $t = (ConvertTo-DWPlainText $Html).ToLowerInvariant(); $sha = [Security.Cryptography.SHA256]::Create(); try { -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($t)) | ForEach-Object { $_.ToString('x2') }) } finally { $sha.Dispose() } }
 function Test-DWExtractionRule {
     # Positives: @{ Html; Anchor; Expected }  Negatives: @{ Html; Anchor }  (Anchor = the model that page is about).
-    # The first positive is the one the rule was derived from; activation needs at least one more (held out) and one
-    # negative, all correct.
+    # G37: the first positive trains the rule. Held-out positives count only when they are genuinely distinct (a
+    # different page, not a copy of the training page or of each other); negatives must differ from every positive.
+    # Activation needs at least one distinct held-out positive and one distinct negative, all correct.
     param($Rule, [object[]]$Positives = @(), [object[]]$Negatives = @())
     $fail = @()
     if (-not (Test-DWRuleShape $Rule)) { $fail += 'rule shape not allowed' }
-    $i = 0
-    foreach ($p in @($Positives)) { $got = Invoke-DWExtractionRule -Rule $Rule -Html ([string]$p.Html) -Anchor ([string]$p.Anchor); if ($got -cne [string]$p.Expected) { $fail += ('positive ' + $i + ' read "' + $got + '"') }; $i++ }
-    $i = 0
-    foreach ($n in @($Negatives)) { $got = Invoke-DWExtractionRule -Rule $Rule -Html ([string]$n.Html) -Anchor ([string]$n.Anchor); if ($got) { $fail += ('negative ' + $i + ' read "' + $got + '"') }; $i++ }
-    $heldOut = [Math]::Max(0, @($Positives).Count - 1)
-    if ($heldOut -lt 1) { $fail += 'no held-out positive example' }
-    if (@($Negatives).Count -lt 1) { $fail += 'no negative example' }
-    [pscustomobject]@{ Passed = ($fail.Count -eq 0); Positives = @($Positives).Count; HeldOut = $heldOut; Negatives = @($Negatives).Count; Failures = @($fail) }
+    $pos = @($Positives | Where-Object { $null -ne $_ }); $neg = @($Negatives | Where-Object { $null -ne $_ })
+    $trainHash = if ($pos.Count) { Get-DWExampleHash ([string]$pos[0].Html) } else { '' }
+    $seenPages = @{}; if ($trainHash) { $seenPages[$trainHash] = $true }
+    $heldOut = @(); $dupes = 0
+    for ($i = 0; $i -lt $pos.Count; $i++) {
+        $p = $pos[$i]; $h = Get-DWExampleHash ([string]$p.Html)
+        $got = Invoke-DWExtractionRule -Rule $Rule -Html ([string]$p.Html) -Anchor ([string]$p.Anchor)
+        if ($got -cne [string]$p.Expected) { $fail += ('positive ' + $i + ' read "' + $got + '"') }
+        if ($i -eq 0) { continue }
+        if ($seenPages.ContainsKey($h)) { $dupes++; continue }   # a repeated page proves nothing new
+        $seenPages[$h] = $true; $heldOut += $h
+    }
+    $negHashes = @()
+    for ($i = 0; $i -lt $neg.Count; $i++) {
+        $n = $neg[$i]; $h = Get-DWExampleHash ([string]$n.Html)
+        $got = Invoke-DWExtractionRule -Rule $Rule -Html ([string]$n.Html) -Anchor ([string]$n.Anchor)
+        if ($got) { $fail += ('negative ' + $i + ' read "' + $got + '"') }
+        $key = $h + '|' + ([string]$n.Anchor).ToLowerInvariant()
+        if ($h -eq $trainHash -and @($pos | Where-Object { ([string]$_.Anchor) -ieq [string]$n.Anchor }).Count) { $dupes++; continue }   # the training example itself
+        if ($negHashes -notcontains $key) { $negHashes += $key }
+    }
+    if ($heldOut.Count -lt 1) { $fail += 'no distinct held-out positive example' }
+    if ($negHashes.Count -lt 1) { $fail += 'no distinct negative example' }
+    [pscustomobject]@{ Passed = ($fail.Count -eq 0); Positives = $pos.Count; HeldOut = $heldOut.Count; Negatives = $negHashes.Count; Duplicates = $dupes; Failures = @($fail); TrainingHash = $trainHash; HeldOutHashes = @($heldOut); NegativeHashes = @($negHashes) }
+}
+function Test-DWRuleActivation($Rule) {
+    # G37: an Active rule loaded from disk must carry a complete, consistent validation record; otherwise it is not used.
+    $v = Get-DWKV $Rule 'Validation' $null
+    if ($null -eq $v -or -not (Test-DWRuleShape $Rule)) { return $false }
+    if ([int](Get-DWKV $v 'MetadataVersion' 0) -ne 2 -or @(Get-DWKV $v 'Failures' @()).Count -ne 0) { return $false }
+    $t = [string](Get-DWKV $v 'TrainingHash' ''); $ho = @(Get-DWKV $v 'HeldOutHashes' @() | ForEach-Object { [string]$_ }); $ng = @(Get-DWKV $v 'NegativeHashes' @() | ForEach-Object { [string]$_ })
+    if ($t -notmatch '^[0-9a-f]{64}$' -or $ho.Count -lt 1 -or $ng.Count -lt 1) { return $false }
+    if (@($ho | Where-Object { $_ -notmatch '^[0-9a-f]{64}$' -or $_ -eq $t }).Count -or @($ho | Select-Object -Unique).Count -ne $ho.Count -or @($ng | Select-Object -Unique).Count -ne $ng.Count) { return $false }
+    if ([int](Get-DWKV $v 'HeldOut' 0) -ne $ho.Count -or [int](Get-DWKV $v 'Negatives' 0) -ne $ng.Count) { return $false }
+    $at = [datetimeoffset]::MinValue; if (-not [datetimeoffset]::TryParse([string](Get-DWKV $Rule 'ValidatedAt' ''), [ref]$at)) { return $false }
+    if ([string](Get-DWKV $Rule 'Origin' '') -notin @('investigation', 'ai', 'user', 'migrated')) { return $false }
+    return $true
 }
 
 # ---------------- learned store: versioned, locked, recoverable ----------------
@@ -140,7 +195,10 @@ function Read-DWLearnedKnowledge {
             $migrated = ([int](Get-DWKV $data 'schemaVersion' 0) -ne $script:KnowledgeSchema)
             $doc = ConvertTo-DWLearnedV2 $data
             if (-not (Test-DWLearnedDocument $doc)) { throw 'invalid' }
-            $note = if ($file -ne $Path) { 'Learned knowledge was damaged; recovered from ' + $(if ($file -like '*.bak') { 'the backup' } else { 'an earlier version' }) + '.' } elseif ($migrated) { 'Learned knowledge upgraded to the current format; learned rules will be validated again before use.' } else { '' }
+            if ($null -eq $doc.PSObject.Properties['rejected']) { $doc | Add-Member NoteProperty rejected @() }   # G38: additive field
+            # G37: an Active rule whose validation record is missing or inconsistent is demoted, not trusted.
+            $demoted = 0; foreach ($r in @($doc.rules)) { if ($r.Status -eq 'Active' -and -not (Test-DWRuleActivation $r)) { $r.Status = 'Candidate'; $demoted++ } }
+            $note = if ($demoted) { [string]$demoted + ' learned rule(s) were not used because their validation record is missing or invalid; they must validate again.' } elseif ($file -ne $Path) { 'Learned knowledge was damaged; recovered from ' + $(if ($file -like '*.bak') { 'the backup' } else { 'an earlier version' }) + '.' } elseif ($migrated) { 'Learned knowledge upgraded to the current format; learned rules will be validated again before use.' } else { '' }
             return [pscustomobject]@{ Doc = $doc; Notice = $note; Recovered = ($file -ne $Path); Migrated = $migrated; Unreadable = $false; Future = $false }
         } catch {}
     }
@@ -184,7 +242,7 @@ function Undo-DeviceWatchKnowledge {
     if (-not [IO.File]::Exists($file)) { throw ('Learned knowledge revision ' + $target + ' is not kept.') }
     $old = ConvertTo-DWLearnedV2 ([IO.File]::ReadAllText($file) | ConvertFrom-Json)
     if (-not (Test-DWLearnedDocument $old)) { throw 'That revision is damaged.' }
-    Update-DWLearnedKnowledge -Path $Path -Action 'rolled back' -Subject ('to revision ' + $target) -Mutate ({ param($d) $d.makers = @($old.makers); $d.rules = @($old.rules); $d.sources = @($old.sources) }.GetNewClosure())
+    Update-DWLearnedKnowledge -Path $Path -Action 'rolled back' -Subject ('to revision ' + $target) -Mutate ({ param($d) $d.makers = @($old.makers); $d.rules = @($old.rules); $d.sources = @($old.sources); $d.rejected = @(if ($old.PSObject.Properties['rejected']) { $old.rejected }) }.GetNewClosure())
 }
 
 # ---------------- manufacturers, domains and pages ----------------
@@ -273,16 +331,17 @@ function Register-DWLearnedRule {
     param([Parameter(Mandatory = $true)]$Rule, [object[]]$Positives = @(), [object[]]$Negatives = @(), [string]$Path = (Get-DWKnowledgePath))
     $v = Test-DWExtractionRule -Rule $Rule -Positives $Positives -Negatives $Negatives
     $r = $Rule.PSObject.Copy()
-    $r.Status = if ($v.Passed) { 'Active' } elseif (@($v.Failures | Where-Object { $_ -notmatch '^no (held-out|negative)' }).Count) { 'Rejected' } else { 'Candidate' }
+    $r.Status = if ($v.Passed) { 'Active' } elseif (@($v.Failures | Where-Object { $_ -notmatch '^no distinct (held-out|negative)' }).Count) { 'Rejected' } else { 'Candidate' }
     $r.ValidatedAt = [datetime]::UtcNow.ToString('o')
-    $r.Validation = [pscustomobject]@{ Positives = $v.Positives; HeldOut = $v.HeldOut; Negatives = $v.Negatives; Failures = @($v.Failures) }
+    $r.Validation = [pscustomobject]@{ MetadataVersion = 2; Positives = $v.Positives; HeldOut = $v.HeldOut; Negatives = $v.Negatives; Duplicates = $v.Duplicates; Failures = @($v.Failures); TrainingHash = $v.TrainingHash; HeldOutHashes = @($v.HeldOutHashes); NegativeHashes = @($v.NegativeHashes) }
     if (-not (Test-DWRuleShape $r)) { return [pscustomobject]@{ Rule = $r; Validation = $v; Stored = $false } }
     Update-DWLearnedKnowledge -Path $Path -Action ('rule ' + $r.Status.ToLowerInvariant()) -Subject ($r.Id + ' ' + $r.Host) -Mutate ({ param($d) $d.rules = @(@($d.rules | Where-Object { $_.Id -ne $r.Id }) + @($r)) }.GetNewClosure()) | Out-Null
     [pscustomobject]@{ Rule = $r; Validation = $v; Stored = $true }
 }
 function Get-DWActiveRules {
     param([string]$MakerId, [string]$HostName, [string]$Scope, [string]$Path = (Get-DWKnowledgePath))
-    @((Read-DWLearnedKnowledge $Path).Doc.rules | Where-Object { $_.Status -eq 'Active' -and $_.MakerId -eq $MakerId -and $_.Scope -eq $Scope -and ($HostName -eq '' -or $_.Host -eq $HostName.ToLowerInvariant()) })
+    # G37: revalidated on every load; an Active rule without a valid validation record is never used.
+    @((Read-DWLearnedKnowledge $Path).Doc.rules | Where-Object { $_.Status -eq 'Active' -and (Test-DWRuleActivation $_) -and $_.MakerId -eq $MakerId -and $_.Scope -eq $Scope -and ($HostName -eq '' -or $_.Host -eq $HostName.ToLowerInvariant()) })
 }
 function Add-DWLearnedManufacturer {
     # An unfamiliar maker: its name and a candidate official domain. Verified only by Test-DWDomainIdentity; even then
@@ -320,6 +379,30 @@ function Add-DWSourceOutcome {
         $d.sources = @($d.sources | Select-Object -Last 2000)
     }.GetNewClosure()) | Out-Null
 }
+# G38: pages the user marked "Wrong page", per maker, model and scope. Never fetched or remembered again for that
+# model and scope (other models and scopes are unaffected). The 0.6 registry exclusions are kept in step by SourceMemory.
+function Get-DWRejectedKey([string]$MakerId, [string]$Model, [string]$Scope) { ((Get-DWNormalName $MakerId) + '|' + (([string]$Model -replace '\s+', ' ').Trim().ToLowerInvariant()) + '|' + $Scope) }
+function Add-DWKnowledgeRejectedSource {
+    param([Parameter(Mandatory = $true)][string]$MakerId, [Parameter(Mandatory = $true)][string]$Model, [Parameter(Mandatory = $true)][string]$Scope, [Parameter(Mandatory = $true)][string]$Url, [string]$Path = (Get-DWKnowledgePath))
+    $key = Get-DWRejectedKey $MakerId $Model $Scope
+    Update-DWLearnedKnowledge -Path $Path -Action 'wrong page' -Subject ($MakerId + ' ' + $Scope) -Mutate ({ param($d)
+        if ($null -eq $d.PSObject.Properties['rejected']) { $d | Add-Member NoteProperty rejected @() }
+        $d.rejected = @(@($d.rejected | Where-Object { -not ($_.Key -eq $key -and $_.Url -eq $Url) }) + @([pscustomobject]@{ Key = $key; MakerId = $MakerId; Model = $Model; Scope = $Scope; Url = $Url; At = [datetime]::UtcNow.ToString('o') }) | Select-Object -Last 2000)
+        $d.sources = @($d.sources | Where-Object { -not ((Get-DWRejectedKey $_.MakerId $_.Model $_.Scope) -eq $key -and $_.Url -eq $Url) })
+    }) | Out-Null   # not a closure: it runs inside this module (it needs Get-DWRejectedKey) while $key and $Url are in scope
+}
+function Test-DWKnowledgeRejectedSource {
+    param([string]$MakerId, [string]$Model, [string]$Scope, [string]$Url, [string]$Path = (Get-DWKnowledgePath))
+    $key = Get-DWRejectedKey $MakerId $Model $Scope
+    $doc = (Read-DWLearnedKnowledge $Path).Doc
+    return (@(@(if ($doc.PSObject.Properties['rejected']) { $doc.rejected }) | Where-Object { $_.Key -eq $key -and $_.Url -eq $Url }).Count -gt 0)
+}
+function Get-DWKnowledgeRejectedUrls {
+    param([string]$MakerId, [string]$Model, [string]$Scope, [string]$Path = (Get-DWKnowledgePath))
+    $key = Get-DWRejectedKey $MakerId $Model $Scope
+    $doc = (Read-DWLearnedKnowledge $Path).Doc
+    @(@(if ($doc.PSObject.Properties['rejected']) { $doc.rejected }) | Where-Object { $_.Key -eq $key } | ForEach-Object { [string]$_.Url })
+}
 function Get-DWSourceReliability($Source) { $s = [int](Get-DWKV $Source 'Successes' 0); $f = [int](Get-DWKV $Source 'Failures' 0); return (($s + 1) / ($s + $f + 2)) }
 
 # ---------------- inspect, correct, forget ----------------
@@ -342,7 +425,7 @@ function Set-DeviceWatchKnowledgeRule {
     param([Parameter(Mandatory = $true)][string]$Id, [ValidateSet('Active', 'Disabled')][string]$Status, [string]$Path = (Get-DWKnowledgePath))
     $rule = @((Read-DWLearnedKnowledge $Path).Doc.rules | Where-Object { $_.Id -eq $Id })
     if (-not $rule.Count) { throw 'No such learned rule.' }
-    if ($Status -eq 'Active' -and -not ($null -ne $rule[0].Validation -and @($rule[0].Validation.Failures).Count -eq 0 -and [int]$rule[0].Validation.HeldOut -ge 1)) { throw 'This rule has not passed validation, so it cannot be activated.' }
+    if ($Status -eq 'Active' -and -not (Test-DWRuleActivation $rule[0])) { throw 'This rule has not passed validation, so it cannot be activated.' }
     Update-DWLearnedKnowledge -Path $Path -Action ('rule ' + $Status.ToLowerInvariant()) -Subject $Id -Mutate ({ param($d) foreach ($r in @($d.rules)) { if ($r.Id -eq $Id) { $r.Status = $Status } } }.GetNewClosure()) | Out-Null
 }
 function Remove-DeviceWatchKnowledge {
@@ -358,4 +441,4 @@ function Remove-DeviceWatchKnowledge {
     }.GetNewClosure()) | Out-Null
     if ($All) { $gen = $Path + '.gen'; if ([IO.Directory]::Exists($gen)) { Get-ChildItem -LiteralPath $gen -Filter 'rev-*.json' | Remove-Item -Force -ErrorAction SilentlyContinue }; if ([IO.File]::Exists($Path + '.bak')) { [IO.File]::Delete($Path + '.bak') } }
 }
-Export-ModuleMember -Function Get-DWBuiltinKnowledge, Get-DWKnowledgePath, Read-DWLearnedKnowledge, Update-DWLearnedKnowledge, Undo-DeviceWatchKnowledge, ConvertTo-DWLearnedV2, ConvertTo-DWVersionPattern, New-DWExtractionRule, Invoke-DWExtractionRule, Test-DWExtractionRule, Register-DWLearnedRule, Get-DWActiveRules, Resolve-DWManufacturer, Test-DWKnowledgeOfficialUrl, Test-DWRejectedSource, Get-DWSupportPageCandidates, Get-DWSupportIndexUrls, Get-DWVersionConvention, Compare-DWVersionByConvention, Add-DWLearnedManufacturer, Test-DWDomainIdentity, Add-DWSourceOutcome, Get-DWSourceReliability, Get-DeviceWatchKnowledge, Set-DeviceWatchKnowledgeRule, Remove-DeviceWatchKnowledge, ConvertTo-DWPlainText
+Export-ModuleMember -Function Get-DWKnowledgeRejectedUrls, Add-DWKnowledgeRejectedSource, Test-DWKnowledgeRejectedSource, Get-DWAnchorRegex, Test-DWRuleActivation, Get-DWBuiltinKnowledge, Get-DWKnowledgePath, Read-DWLearnedKnowledge, Update-DWLearnedKnowledge, Undo-DeviceWatchKnowledge, ConvertTo-DWLearnedV2, ConvertTo-DWVersionPattern, New-DWExtractionRule, Invoke-DWExtractionRule, Test-DWExtractionRule, Register-DWLearnedRule, Get-DWActiveRules, Resolve-DWManufacturer, Test-DWKnowledgeOfficialUrl, Test-DWRejectedSource, Get-DWSupportPageCandidates, Get-DWSupportIndexUrls, Get-DWVersionConvention, Compare-DWVersionByConvention, Add-DWLearnedManufacturer, Test-DWDomainIdentity, Add-DWSourceOutcome, Get-DWSourceReliability, Get-DeviceWatchKnowledge, Set-DeviceWatchKnowledgeRule, Remove-DeviceWatchKnowledge, ConvertTo-DWPlainText

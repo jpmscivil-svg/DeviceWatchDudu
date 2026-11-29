@@ -64,16 +64,19 @@ function Read-DWCandidatePage {
     param($Maker, [string]$Model, [string]$Scope, [string]$Installed, $Page, [string]$Kind, $Context, [string[]]$HardwareIds = @())
     $html = [string]$Page.Content
     $text = ConvertTo-DWPlainText $html
-    if ($text.IndexOf($Model, [StringComparison]::OrdinalIgnoreCase) -lt 0) { return $null }
+    # G36: the page must name this exact model (not a longer model or a variant such as "Pro" or "X").
+    $modelRx = New-Object regex (Get-DWAnchorRegex $Model)
+    $modelHits = @($modelRx.Matches($text))
+    if (-not $modelHits.Count) { return $null }
     $facts = @(Get-DWReleaseFacts -Html $html -Model $Model -Scope $Scope)
     $conv = Get-DWVersionConvention $Maker.Id $Scope
     $usable = @($facts | Where-Object { $_.Windows -and -not $_.OtherOsOnly -and $_.ScopeMatch })
     if ($null -ne $conv) {
         # A maker convention (e.g. Dell monitor firmware M3T105) is read directly next to the model.
         $rx = '(?<![A-Za-z0-9])(' + ([string]$conv.Pattern).Trim('^', '$') + ')(?![A-Za-z0-9])'
-        $win = ''; $i = $text.IndexOf($Model, [StringComparison]::OrdinalIgnoreCase)
+        $win = ''
         $tokens = New-Object 'System.Collections.Generic.List[string]'
-        while ($i -ge 0) { $w = $text.Substring($i, [Math]::Min(700, $text.Length - $i)); foreach ($m in [regex]::Matches($w, $rx)) { if (-not $tokens.Contains($m.Groups[1].Value)) { $tokens.Add($m.Groups[1].Value) } }; $win += ' ' + $w; $i = $text.IndexOf($Model, $i + $Model.Length, [StringComparison]::OrdinalIgnoreCase) }
+        foreach ($hm in $modelHits) { $i = $hm.Index; $w = $text.Substring($i, [Math]::Min(700, $text.Length - $i)); foreach ($m in [regex]::Matches($w, $rx)) { if (-not $tokens.Contains($m.Groups[1].Value)) { $tokens.Add($m.Groups[1].Value) } }; $win += ' ' + $w }
         if ($tokens.Count) {
             $best = @($tokens.ToArray() | Sort-Object { [int][regex]::Match($_, [string]$conv.Numeric).Value } -Descending)[0]
             $prefixes = @($tokens.ToArray() | ForEach-Object { [regex]::Match($_, [string]$conv.Prefix).Value } | Select-Object -Unique)
@@ -115,20 +118,29 @@ function Invoke-DeviceWatchDiscovery {
     param([Parameter(Mandatory = $true)]$Maker, [Parameter(Mandatory = $true)][string]$Model, [ValidateSet('Driver', 'Firmware', 'MakerApp', 'Support')][string]$Scope = 'Driver', [string]$Installed = '', [bool]$LabelTrusted = $false, [string[]]$HardwareIds = @(), $Context = $null)
     if ($null -eq $Context) { $Context = [pscustomobject]@{} }
     $ctx = [pscustomobject]@{
-        KnowledgePath = [string](Get-DWDE $Context 'KnowledgePath' (Get-DWKnowledgePath)); SearchProvider = (Get-DWDE $Context 'SearchProvider' $null); AiProvider = (Get-DWDE $Context 'AiProvider' $null)
-        DeadlineUtc = [datetime](Get-DWDE $Context 'DeadlineUtc' ([datetime]::UtcNow.AddSeconds(45))); WindowsBuild = [int](Get-DWDE $Context 'WindowsBuild' 0); Architecture = [string](Get-DWDE $Context 'Architecture' ''); Fetcher = (Get-DWDE $Context 'Fetcher' $null)
+        KnowledgePath = [string](Get-DWDE $Context 'KnowledgePath' (Get-DWKnowledgePath)); RegistryPath = ''; SearchProvider = (Get-DWDE $Context 'SearchProvider' $null); AiProvider = (Get-DWDE $Context 'AiProvider' $null)
+        DeadlineUtc = [datetime](Get-DWDE $Context 'DeadlineUtc' ([datetime]::UtcNow.AddSeconds(45))); ProgressState = (Get-DWDE $Context 'ProgressState' $null); Budget = (Get-DWDE $Context 'Budget' $null); WindowsBuild = [int](Get-DWDE $Context 'WindowsBuild' 0); Architecture = [string](Get-DWDE $Context 'Architecture' ''); Fetcher = (Get-DWDE $Context 'Fetcher' $null)
     }
+    # G40: optional services share the scan's overall deadline, cancellation and request budget.
+    if ($null -eq $ctx.Budget) { $ctx.Budget = [hashtable]::Synchronized(@{ Search = 3; Ai = 4 }) }
+    $stop = { if ($null -ne $ctx.ProgressState -and $ctx.ProgressState.ContainsKey('CancelRequested') -and [bool]$ctx.ProgressState.CancelRequested) { 'the check was cancelled' } elseif ([datetime]::UtcNow -ge $ctx.DeadlineUtc) { 'the time budget was used up' } else { '' } }
+    $left = { [int][Math]::Floor(($ctx.DeadlineUtc - [datetime]::UtcNow).TotalSeconds) }
+    $spend = { param([string]$What) $why = & $stop; if ($why) { return $why }; if ((& $left) -lt 3) { return 'too little of the time budget was left' }; if ([int]$ctx.Budget[$What] -le 0) { return ('the ' + $(if ($What -eq 'Ai') { 'AI assistance' } else { 'web search' }) + ' request budget for this scan was used up') }; $ctx.Budget[$What] = [int]$ctx.Budget[$What] - 1; return '' }
+    $ctx.RegistryPath = Join-Path ([IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($ctx.KnowledgePath))) 'sources.json'
     $steps = New-Object 'System.Collections.Generic.List[object]'
     $out = [pscustomobject]@{ Found = $false; Result = 'CantCheck'; Evidence = 'Unavailable'; EvidenceKind = ''; Published = ''; Reason = ''; SourceUrl = ''; Step = ''; Steps = $null; SearchUsed = $false; AiUsed = $false; Learned = '' }
     if (-not (Test-DWSearchSafeLabel $Model)) { $out.Reason = 'This device''s name is not a public model name, so DeviceWatch does not look it up online.'; $out.Steps = @(); return $out }
+    $why0 = & $stop; if ($why0) { $out.Reason = 'Unable to verify: ' + $why0 + ' before the maker''s site was checked.'; $out.Steps = @(); return $out }
     $allow = { param($u) Test-DWKnowledgeOfficialUrl $Maker $u }
     $fetch = if ($ctx.Fetcher) { $ctx.Fetcher } else { { param($u) Invoke-DWPublicFetch -Url $u -Maker '' -Allow $allow -DeadlineUtc $ctx.DeadlineUtc } }
     $tried = @{}; $failures = New-Object 'System.Collections.Generic.List[string]'
     $try = {
         param([string]$Step, [string[]]$Urls, [string]$Kind)
         foreach ($u in @($Urls | Select-Object -First $script:MaxCandidates)) {
-            if ([datetime]::UtcNow -ge $ctx.DeadlineUtc) { $failures.Add('time budget reached'); return $null }
+            $why = & $stop; if ($why) { $failures.Add($why); return $null }
             if (-not $u -or $tried.ContainsKey($u)) { continue }; $tried[$u] = $true
+            # G38: a page the user marked "Wrong page" for this model and scope is never fetched again.
+            if (Test-DeviceWatchRejectedSource -Maker $Maker.Name -MakerId $Maker.Id -Model $Model -Scope $Scope -Url $u -RegistryPath $ctx.RegistryPath) { $steps.Add([pscustomobject]@{ Step = $Step; Url = $u; Outcome = 'marked wrong page by the user' }); continue }
             if (-not (Test-DWKnowledgeOfficialUrl $Maker $u)) { $steps.Add([pscustomobject]@{ Step = $Step; Url = $u; Outcome = 'not an official page' }); continue }
             $page = $null
             try { $page = & $fetch $u } catch { $failures.Add(($Maker.Name + ' site: ' + ([string]$_.Exception.Message -replace '\s+', ' ').Substring(0, [Math]::Min(90, ([string]$_.Exception.Message).Length)))); $steps.Add([pscustomobject]@{ Step = $Step; Url = $u; Outcome = 'fetch failed' }); continue }
@@ -164,10 +176,14 @@ function Invoke-DeviceWatchDiscovery {
     if (-not ($hit -and $hit.Published)) { $c = @(Get-DWSitemapCandidates -Maker $Maker -Model $Model -Scope $Scope -Fetch $fetch); if ($c.Count) { $h = & $try 'official sitemap' $c 'GenericPage'; if ($h) { $hit = $h; $out.Step = 'official sitemap' } } }
     # 6. Optional web search (own key; only labels the maker itself reported).
     if (-not ($hit -and $hit.Published) -and $null -ne $ctx.SearchProvider -and $LabelTrusted) {
-        $out.SearchUsed = $true
-        $q = ($Maker.Name + ' ' + $Model + ' ' + $Scope.ToLowerInvariant())
-        $res = @(); $search = $ctx.SearchProvider.Search; try { $res = @(& $search $q | ForEach-Object { [string]$_.Url }) } catch { $failures.Add('web search unavailable') }
-        $h = & $try 'web search' $res 'Search'; if ($h) { $hit = $h; $out.Step = 'web search' }
+        $why = & $spend 'Search'
+        if ($why) { $failures.Add('web search was not used: ' + $why); $steps.Add([pscustomobject]@{ Step = 'web search'; Url = ''; Outcome = ('skipped: ' + $why) }) }
+        else {
+            $out.SearchUsed = $true
+            $q = ($Maker.Name + ' ' + $Model + ' ' + $Scope.ToLowerInvariant())
+            $res = @(); $search = $ctx.SearchProvider.Search; try { $res = @(& $search $q ([Math]::Min(15, (& $left) - 1)) | Select-Object -First 5 | ForEach-Object { [string]$_.Url }) } catch { $failures.Add('web search unavailable') }
+            $h = & $try 'web search' $res 'Search'; if ($h) { $hit = $h; $out.Step = 'web search' }
+        }
     }
     # 7. Optional AI-assisted investigation: proposes pages and readings; both are checked deterministically.
     if (-not ($hit -and $hit.Published) -and $null -ne $ctx.AiProvider -and $LabelTrusted) {
@@ -175,11 +191,13 @@ function Invoke-DeviceWatchDiscovery {
         try {
             $seed = if ($hit) { $hit } else { $null }
             if ($null -eq $seed) {
-                $p = Invoke-DWAiInvestigation -Provider $ctx.AiProvider -Maker $Maker.Name -Model $Model -Scope $Scope -OfficialDomains @($Maker.Domains) -Task 'FindPages'
-                $seed = & $try 'AI-proposed page' @($p.Pages) 'AI'
+                $why = & $spend 'Ai'; if ($why) { throw ('AI assistance was not used: ' + $why) }
+                $p = Invoke-DWAiInvestigation -Provider $ctx.AiProvider -Maker $Maker.Name -Model $Model -Scope $Scope -OfficialDomains @($Maker.Domains) -Task 'FindPages' -TimeoutSec ([Math]::Max(1, [Math]::Min(60, (& $left) - 1)))
+                $seed = & $try 'AI-proposed page' @($p.Pages | Select-Object -First 3) 'AI'
             }
             if ($null -ne $seed -and -not $seed.Published) {
-                $p2 = Invoke-DWAiInvestigation -Provider $ctx.AiProvider -Maker $Maker.Name -Model $Model -Scope $Scope -Task 'ReadRelease' -PageUrl $seed.Url -PageHtml $seed.Html
+                $why = & $spend 'Ai'; if ($why) { throw ('AI assistance was not used: ' + $why) }
+                $p2 = Invoke-DWAiInvestigation -Provider $ctx.AiProvider -Maker $Maker.Name -Model $Model -Scope $Scope -Task 'ReadRelease' -PageUrl $seed.Url -PageHtml $seed.Html -TimeoutSec ([Math]::Max(1, [Math]::Min(60, (& $left) - 1)))
                 $why = Test-DWAiReleaseProposal -Proposal $p2 -PageHtml $seed.Html -Model $Model
                 if (-not $why) {
                     $cmp = Compare-DWDiscoveredVersion $Maker.Id $Scope $Installed ([string]$p2.Version)
@@ -191,7 +209,7 @@ function Invoke-DeviceWatchDiscovery {
                 } else { $steps.Add([pscustomobject]@{ Step = 'AI reading'; Url = $seed.Url; Outcome = ('rejected: ' + $why) }) }
             }
             if ($null -ne $seed) { $hit = $seed; if (-not $out.Step) { $out.Step = 'AI-assisted investigation' } }
-        } catch { $failures.Add('AI assistance unavailable') }
+        } catch { $failures.Add($(if ([string]$_.Exception.Message -match '^AI assistance was not used') { [string]$_.Exception.Message } else { 'AI assistance unavailable (' + ([string]$_.Exception.Message).Substring(0, [Math]::Min(80, ([string]$_.Exception.Message).Length)) + ')' })) }
     }
     if ($null -eq $hit) { $hit = $first }
     $out.Steps = @($steps.ToArray())
@@ -206,6 +224,7 @@ function Invoke-DeviceWatchDiscovery {
     }
     $out.Found = $true; $out.SourceUrl = $hit.Url; $out.Published = $hit.Published
     $out.Result = $hit.Verdict.Result; $out.Evidence = $hit.Verdict.Evidence; $out.Reason = $hit.Verdict.Reason; $out.EvidenceKind = [string]$hit.Evidence.SourceKind
+    if (-not $hit.Published -and $failures.Count) { $out.Reason = ($out.Reason + ' Further steps: ' + (@($failures | Select-Object -Unique -First 3) -join '; ') + '.').Trim() }
     # Remember the page that answered (method only, never the release) and its reliability.
     try { Add-DWSourceOutcome -MakerId $Maker.Id -Model $Model -Scope $Scope -Url $hit.Url -Success ([bool]$hit.Published) -Path $ctx.KnowledgePath } catch {}
     if ($out.Step -and $out.Step -ne 'verified source') { $out.Reason = ($out.Reason + ' Found through ' + $out.Step + '; this page will be checked first next time.').Trim() }

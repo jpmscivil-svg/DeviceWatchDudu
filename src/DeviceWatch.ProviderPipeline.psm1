@@ -15,6 +15,7 @@ Import-Module (Join-Path $PSScriptRoot 'DeviceWatch.SourceMemory.psm1')
 Import-Module (Join-Path $PSScriptRoot 'DeviceWatch.Knowledge.psm1')
 Import-Module (Join-Path $PSScriptRoot 'DeviceWatch.DiscoveryEngine.psm1')
 Import-Module (Join-Path $PSScriptRoot 'DeviceWatch.AI.psm1')
+Import-Module (Join-Path $PSScriptRoot 'DeviceWatch.Evidence.psm1')   # G35: every claim is stamped with the provider that made it
 function Get-DWPPValue($o, [string]$n, $d = $null) { if ($null -ne $o) { $p = $o.PSObject.Properties[$n]; if ($p -and $null -ne $p.Value) { return $p.Value } }; return $d }
 # 0.7.1: Apps & Features keeps old driver-package entries after an upgrade. A "Windows Driver Package - <name>
 # (<date> <version>)" entry whose date is not the installed driver's date shows the list is stale, and then nothing
@@ -61,12 +62,20 @@ function New-DeviceWatchCheckContext {
     # Knowledge lives next to the remembered sources; AI assistance is whatever the user configured (normally none).
     $knowledgePath = Join-Path ([IO.Path]::GetDirectoryName($RegistryPath)) 'knowledge.json'
     $ai = $null; try { $ai = Get-DeviceWatchAiProvider } catch {}
-    [pscustomobject]@{ ProgressState = $ProgressState; BoardMaker = $BoardMaker; BoardProduct = $BoardProduct; WindowsBuild = $WindowsBuild; Architecture = $Architecture; InstalledReader = $InstalledReader; Fetcher = $Fetcher; PageFetcher = $PageFetcher; SearchProvider = $SearchProvider; RegistryPath = $RegistryPath; KnowledgePath = $knowledgePath; AiProvider = $ai; PreserveComponents = [bool]$PreserveComponents; Refresh = [bool]$Refresh; DiscoveryCards = $DiscoveryCards; PhysicalBudgetSeconds = $PhysicalBudgetSeconds; Cache = @{}; PlatformOverride = $override }
+    # G40: one request budget for optional services per scan (or per-device check), shared by every discovery.
+    $budget = [hashtable]::Synchronized(@{ Search = 10; Ai = 8 })
+    [pscustomobject]@{ ProgressState = $ProgressState; BoardMaker = $BoardMaker; BoardProduct = $BoardProduct; WindowsBuild = $WindowsBuild; Architecture = $Architecture; InstalledReader = $InstalledReader; Fetcher = $Fetcher; PageFetcher = $PageFetcher; SearchProvider = $SearchProvider; RegistryPath = $RegistryPath; KnowledgePath = $knowledgePath; AiProvider = $ai; Budget = $budget; PreserveComponents = [bool]$PreserveComponents; Refresh = [bool]$Refresh; DiscoveryCards = $DiscoveryCards; PhysicalBudgetSeconds = $PhysicalBudgetSeconds; Cache = @{}; PlatformOverride = $override }
 }
 function Use-DWPlatform($ctx, [scriptblock]$Body) {
     if (-not $ctx.PlatformOverride) { return (& $Body) }
     $prev = Set-DeviceWatchPlatformOverride -Build $ctx.WindowsBuild -Architecture $ctx.Architecture
     try { return (& $Body) } finally { Restore-DeviceWatchPlatformOverride $prev }
+}
+function Get-DWPPDeadline($ctx, [int]$Seconds) {
+    # G40: a per-device budget never runs past the scan's own overall deadline.
+    $d = [datetime]::UtcNow.AddSeconds($Seconds); $p = $ctx.ProgressState
+    if ($null -ne $p -and $p.ContainsKey('DeadlineUtc') -and [datetime]$p.DeadlineUtc -lt $d) { $d = [datetime]$p.DeadlineUtc }
+    return $d
 }
 function Test-DWPPStop($ctx) { $p = $ctx.ProgressState; return ([bool]$p.CancelRequested -or ($p.ContainsKey('DeadlineUtc') -and [datetime]::UtcNow -ge [datetime]$p.DeadlineUtc)) }
 # ---------------- Hardware stage: component rows (the 0.5.2 providers, unchanged) ----------------
@@ -104,7 +113,9 @@ function Invoke-DeviceWatchHardwareProviders {
         foreach ($p in $Providers) {
             if (Test-DWPPStop $Context) { break }
             if (-not (& $p.TestMatch $Items $Context)) { continue }
+            $before = Get-DWClaimSnapshot $Items
             $r = @(& $p.Invoke $Items $Context) | Where-Object { $null -ne $_ -and $_.PSObject.Properties['Notices'] } | Select-Object -Last 1
+            Set-DWChangedClaimProvenance -Rows $Items -Before $before -Provider $p.Id
             foreach ($n in @(Get-DWPPValue $r 'Notices' @())) { if ($n) { $notices.Add([string]$n) } }
         }
     }
@@ -189,13 +200,14 @@ function Get-DeviceWatchPhysicalProviders {
             if ($makers.ContainsKey($card.Id)) { return }
             $t = Get-DWDellMonitorTarget $card; if ($null -eq $t) { return }
             $ctx.ProgressState.Phase = 'Checking Dell firmware for ' + $t.Model + '...'
-            $dc = @{ KnowledgePath = $ctx.KnowledgePath; SearchProvider = $ctx.SearchProvider; AiProvider = $ctx.AiProvider; DeadlineUtc = [datetime]::UtcNow.AddSeconds(25); WindowsBuild = $ctx.WindowsBuild; Architecture = $ctx.Architecture }
+            $dc = @{ KnowledgePath = $ctx.KnowledgePath; SearchProvider = $ctx.SearchProvider; AiProvider = $ctx.AiProvider; Budget = $ctx.Budget; ProgressState = $ctx.ProgressState; DeadlineUtc = (Get-DWPPDeadline $ctx 25); WindowsBuild = $ctx.WindowsBuild; Architecture = $ctx.Architecture }
             if ($ctx.PageFetcher) { $dc.Fetcher = $ctx.PageFetcher }
             $r = Invoke-DeviceWatchDiscovery -Maker $t.Maker -Model $t.Model -Scope 'Firmware' -Installed '' -LabelTrusted $t.LabelTrusted -HardwareIds @($t.HardwareIds) -Context $dc
             $page = if ($r.SourceUrl) { $r.SourceUrl } else { [string]$t.Page }
             $how = ' Windows cannot read a monitor''s firmware version, so compare it on the monitor (Menu > Others > Display Info) or in Dell Display and Peripheral Manager. Nothing is installed by DeviceWatch.'
             $makers[$card.Id] = [pscustomobject]@{ Product = 'Dell ' + $t.Model; Scope = 'Firmware'; Installed = ''; Published = [string]$r.Published; Result = $(if ($r.Result -eq 'UpdateAvailable') { 'UpdateAvailable' } else { 'CantCheck' }); Evidence = $(if ($r.Evidence -in @('Possible', 'Confirmed')) { $r.Evidence } else { 'Unavailable' })
-                Reason = (([string]$r.Reason) + $how).Trim(); SourceUrl = $page; SourceDate = ''; UpdateMethod = 'Dell Display and Peripheral Manager, or the firmware package on Dell''s page.'; OfficialMaker = 'Dell'; OfficialDomains = @($t.Maker.Domains); EvidenceKind = $(if ($r.EvidenceKind) { [string]$r.EvidenceKind } else { 'GenericPage' }) }
+                Reason = (([string]$r.Reason) + $how).Trim(); SourceUrl = $page; SourceDate = ''; UpdateMethod = 'Dell Display and Peripheral Manager, or the firmware package on Dell''s page.'; OfficialMaker = 'Dell'; OfficialDomains = @($t.Maker.Domains); EvidenceKind = $(if ($r.EvidenceKind) { [string]$r.EvidenceKind } else { 'GenericPage' })
+                Record = $(if ($r.Found -and $r.SourceUrl) { [pscustomobject]@{ Engine = 'knowledge'; Maker = 'Dell'; MakerId = 'dell'; Model = $t.Model; Scope = 'Firmware'; Url = [string]$r.SourceUrl; Recipe = 'discovery' } } else { $null }) }
         }),
         (New-DWPipelineProvider 'official-page-discovery' @('*') 'Physical' {
             param($card, $ctx) $null -ne (Get-DWDiscoveryTarget $card)
@@ -209,7 +221,7 @@ function Get-DeviceWatchPhysicalProviders {
             $ctx.ProgressState.Phase = 'Looking for ' + $card.Name + ' on ' + $t.Maker + '''s site...'
             if ($null -ne $t.KMaker) {
                 # Universal discovery (knowledge, sitemaps, optional search and AI), capped by the evidence policy.
-                $dc = @{ KnowledgePath = $ctx.KnowledgePath; SearchProvider = $ctx.SearchProvider; AiProvider = $ctx.AiProvider; DeadlineUtc = [datetime]::UtcNow.AddSeconds(30); WindowsBuild = $ctx.WindowsBuild; Architecture = $ctx.Architecture }
+                $dc = @{ KnowledgePath = $ctx.KnowledgePath; SearchProvider = $ctx.SearchProvider; AiProvider = $ctx.AiProvider; Budget = $ctx.Budget; ProgressState = $ctx.ProgressState; DeadlineUtc = (Get-DWPPDeadline $ctx 30); WindowsBuild = $ctx.WindowsBuild; Architecture = $ctx.Architecture }
                 if ($ctx.PageFetcher) { $dc.Fetcher = $ctx.PageFetcher }
                 $r = Invoke-DeviceWatchDiscovery -Maker $t.KMaker -Model $t.Model -Scope $t.Scope -Installed $t.Installed -LabelTrusted $t.LabelTrusted -HardwareIds @($t.HardwareIds) -Context $dc
                 & $note $row 'EvidenceKind' ([string]$r.EvidenceKind)
@@ -217,7 +229,9 @@ function Get-DeviceWatchPhysicalProviders {
                     & $note $row 'Status' $(if ($r.Result -eq 'UpdateAvailable') { 'Available' } else { 'Current' }); & $note $row 'Evidence' $r.Evidence; & $note $row 'AvailableVersion' $r.Published
                 } elseif ($r.Evidence -eq 'Possible' -and [string](Get-DWPPValue $row 'Evidence' '') -in @('Unchecked', 'Unavailable', '')) { & $note $row 'Evidence' 'Possible'; if ($r.Published) { & $note $row 'AvailableVersion' $r.Published } }
                 & $note $row 'MatchDetails' ((([string](Get-DWPPValue $row 'MatchDetails' '')) + ' ' + [string]$r.Reason).Trim())
-                if ($r.Found -and $r.SourceUrl) { & $note $row 'SourceName' ($t.KMaker.Name + ' official page'); & $note $row 'SourceUrl' $r.SourceUrl; & $note $row 'ActionTarget' $r.SourceUrl; & $note $row 'ActionLabel' 'Open the official page'; & $note $row 'OfficialMaker' $t.KMaker.Name; & $note $row 'OfficialDomains' @($t.KMaker.Domains) }
+                if ($r.Found -and $r.SourceUrl) { & $note $row 'SourceName' ($t.KMaker.Name + ' official page'); & $note $row 'SourceUrl' $r.SourceUrl; & $note $row 'ActionTarget' $r.SourceUrl; & $note $row 'ActionLabel' 'Open the official page'; & $note $row 'OfficialMaker' $t.KMaker.Name; & $note $row 'OfficialDomains' @($t.KMaker.Domains)
+                    # G38: the page can be marked "Wrong page" in the app; that rejection is kept per maker, model and scope.
+                    & $note $row 'SourceRecord' ([pscustomobject]@{ Engine = 'knowledge'; Maker = $t.KMaker.Name; MakerId = $t.KMaker.Id; Model = $t.Model; Scope = $t.Scope; Url = [string]$r.SourceUrl; Recipe = 'discovery' }) }
                 & $note $row 'ManufacturerCheckedAt' ([datetime]::UtcNow.ToString('o'))
                 return
             }
@@ -225,7 +239,7 @@ function Get-DeviceWatchPhysicalProviders {
             if ($null -eq $saved -and $null -eq $ctx.SearchProvider) {
                 & $note $row 'MatchDetails' ((([string](Get-DWPPValue $row 'MatchDetails' '')) + ' Unable to verify: no official ' + $t.Maker + ' page is known for this model yet and web search is not configured.').Trim()); return
             }
-            $a = @{ Maker = $t.Maker; Model = $t.Model; Scope = $t.Scope; Installed = $t.Installed; SearchProvider = $ctx.SearchProvider; RegistryPath = $ctx.RegistryPath; DeadlineUtc = [datetime]::UtcNow.AddSeconds(25); WindowsBuild = $ctx.WindowsBuild; Architecture = $ctx.Architecture; LabelTrusted = $t.LabelTrusted }
+            $a = @{ Maker = $t.Maker; Model = $t.Model; Scope = $t.Scope; Installed = $t.Installed; SearchProvider = $ctx.SearchProvider; RegistryPath = $ctx.RegistryPath; DeadlineUtc = (Get-DWPPDeadline $ctx 25); WindowsBuild = $ctx.WindowsBuild; Architecture = $ctx.Architecture; LabelTrusted = $t.LabelTrusted }
             if ($ctx.PageFetcher) { $a.Fetcher = $ctx.PageFetcher }
             $r = Find-DeviceWatchOfficialRelease @a
             # The verdict lands on the component row itself, so the card's answer follows the normal rules.
@@ -258,7 +272,9 @@ function Invoke-DeviceWatchPhysicalProviders {
         $board = Get-DeviceWatchAsusBoardPackages @ba
         $cmp = Compare-DeviceWatchAsusBoardDrivers -Board $board -Rows $Rows -BoardProduct $Context.BoardProduct -WindowsBuild $Context.WindowsBuild
         if ($board.Complete) { [void](Save-DeviceWatchUsedSource ([pscustomobject]@{ Product = 'ASUS board'; Scope = 'Driver'; SourceUrl = $board.Url; Reason = 'listed' }) @($Context.BoardProduct) -RegistryPath $Context.RegistryPath) }
+        $beforeBoard = Get-DWClaimSnapshot $Rows
         Set-DeviceWatchAsusBoardFindings -Rows $Rows -Comparison $cmp -PageUrl $board.Url
+        Set-DWChangedClaimProvenance -Rows $Rows -Before $beforeBoard -Provider 'asus-board-drivers'
         $boardCard = @($Cards | Where-Object { $_.Name -eq 'System BIOS / UEFI' } | Select-Object -First 1)
         if ($boardCard.Count -eq 1 -and $board.Url) {
             $f = @($cmp.Findings); $upd = @($f | Where-Object Result -eq 'UpdateAvailable').Count; $cur = @($f | Where-Object Result -eq 'UpToDate').Count
@@ -278,7 +294,10 @@ function Invoke-DeviceWatchPhysicalProviders {
             if ($p.Id -eq 'official-page-discovery' -and $discovered -ge $Context.DiscoveryCards) { continue }
             if (-not (& $p.TestMatch $card $Context)) { continue }
             if ($p.Id -eq 'official-page-discovery') { if (Test-DWCardAnswered $card $makers) { continue }; $discovered++ }
+            $beforeRows = Get-DWClaimSnapshot $Rows; $beforeFinding = if ($makers.ContainsKey($card.Id)) { $makers[$card.Id] } else { $null }
             $null = & $p.Invoke $card $Context $Rows $makers   # providers report through $makers and the rows only
+            Set-DWChangedClaimProvenance -Rows $Rows -Before $beforeRows -Provider $p.Id   # unregistered providers (discovery) never gain provenance
+            if ($makers.ContainsKey($card.Id) -and -not [object]::ReferenceEquals($makers[$card.Id], $beforeFinding) -and -not [string](Get-DWPPValue $makers[$card.Id] 'EvidenceKind' '')) { Set-DWProvenance $makers[$card.Id] $p.Id }
             if ($makers.ContainsKey($card.Id) -and $p.Id -ne 'official-page-discovery' -and [string]$makers[$card.Id].Result -in @('UpdateAvailable', 'UpToDate')) { break }
         }
     }

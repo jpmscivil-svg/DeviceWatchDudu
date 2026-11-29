@@ -33,3 +33,10 @@ jobs:
             'LIVE-DELL ' + $m + ': ' + $r.Result + '/' + $r.Evidence + ' published=' + $r.Published + ' step=' + $r.Step + ' reason=' + $r.Reason
             foreach ($s in @($r.Steps)) { 'LIVE-DELL   ' + $s.Step + ' ' + $s.Outcome + ' ' + $s.Url }
           }
+      - name: Research probe compiles and runs read-only with no monitors (DDC/CI, VCP 0xC9)
+        if: ${{ !cancelled() }}
+        shell: powershell
+        run: |
+          $out = @(powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\claude\Probe-MonitorVcp.ps1 2>&1 | ForEach-Object { [string]$_ })
+          $out | ForEach-Object { 'DDC-PROBE ' + $_ }
+          if ($LASTEXITCODE -ne 0) { throw 'The read-only research probe failed to run.' }

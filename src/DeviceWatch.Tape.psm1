@@ -1,18 +1,25 @@
 ﻿# Workstream B: record once, judge many times.
 # Every external input the decision pipeline reads passes through Invoke-DWTapePoint: the hardware and software
 # inventory, the Windows Update search, installed companion apps, the platform, maker web pages and APIs, web search
-# and AI proposals. Off (normal use): the live call runs unchanged. Record: the live call runs and its result, or its
-# failure, is kept after sanitisation. Replay: nothing live runs; recorded results, recorded failures and injected
-# faults are returned in order, so the production pipeline can be judged offline, deterministically, many times.
-# The state lives in the AppDomain so that the app's worker runspaces share one recording.
+# and AI proposals. Off (normal use): the live call runs unchanged. Record: the live call runs and an explicit
+# projection of its result (G32: only listed fields of each input type are kept, everything else is dropped), or its
+# failure, is kept. Replay: nothing live runs; recorded results, recorded failures and injected faults are returned in
+# order. Each recorded answer is used exactly as many times as it was recorded (G33): an extra read fails explicitly,
+# and answers never read are reported. The state lives in the AppDomain so the app's worker runspaces share it.
 Set-StrictMode -Version 2.0
-$script:TapeSchema = 'devicewatch-tape/1'
+$script:TapeSchema = 'devicewatch-tape/2'
 $script:TapeSlot = 'DeviceWatch.Tape'
-# Kinds whose values are public pages or API answers from a maker or Microsoft. They are kept as fetched (parsers need
-# them byte for byte) and never hold anything from this PC.
+# ---------------- G32: explicit projections, one per input type ----------------
+# Component rows (inventory and utilities): the only fields a recording keeps. Unlisted fields, including any
+# private dictionary keys, never reach a tape.
+$script:RowFields = @('Id', 'Name', 'PhysicalName', 'Kind', 'Provider', 'Manufacturer', 'InstalledVersion', 'MakerVersion', 'AvailableVersion', 'Status', 'StatusLabel', 'Evidence', 'Description', 'MatchDetails', 'Cost', 'SourceName', 'SourceUrl', 'ActionLabel', 'ActionTarget', 'ReleaseNotes', 'Method', 'CheckedAt', 'WindowsUpdateTitle', 'PrivateHardwareIds', 'PrivateCompatibleIds', 'Category', 'PhysicalKey', 'PnpClass', 'Enumerator', 'HasProblem', 'ConnectionState', 'VersionScope', 'DriverDate', 'NameSource')
+$script:OfferFields = @('Id', 'Title', 'DriverClass', 'HardwareIds', 'Provider', 'Manufacturer', 'Model', 'DriverDate', 'BrowseOnly', 'IsHidden', 'ReleaseNotes')
+$script:ScanFields = @('Success', 'Partial', 'Cancelled', 'TimedOut', 'Notices', 'CheckedAt', 'CompletedAt', 'IncludesOptional', 'IncludesHidden', 'PolicyRestricted', 'PolicyReason', 'Isolated')
+$script:SpecLabels = @('Computer', 'Processor', 'Memory', 'Graphics', 'Windows', 'Operating system', 'Motherboard', 'Board', 'BIOS', 'Storage')
+# Names are kept only when Windows or the maker supplied them (never Bluetooth or software-device names, which users
+# can set). Free text that a projection keeps is still scrubbed as a second layer.
+$script:TrustedNameSources = @('DeviceReported', 'MonitorEdid', 'InfDescription')
 $script:PublicKinds = @('http', 'http-json', 'http-page')
-# Property names whose values identify this PC, its user or one physical unit. Values become stable per-tape tokens.
-$script:PrivateNames = @('InstanceId', 'TmpInstanceId', 'PnpDeviceId', 'DeviceInstanceId', 'SerialNumber', 'Serial', 'ContainerId', 'UserName', 'ComputerName', 'MachineName', 'Hostname', 'InstallLocation', 'UninstallString', 'InstallSource', 'FilePath', 'ProtectedKey', 'ApiKey', 'Key', 'Token', 'Password', 'MacAddress', 'BluetoothAddress', 'Address')
 function Get-DWTapeState { [AppDomain]::CurrentDomain.GetData($script:TapeSlot) }
 function Set-DWTapeState($State) { [AppDomain]::CurrentDomain.SetData($script:TapeSlot, $State) }
 function Get-DWTapeMode { $s = Get-DWTapeState; if ($null -eq $s) { 'Off' } else { [string]$s.Mode } }
@@ -24,10 +31,18 @@ function Test-DWTapeHasKind([string]$Kind) {
     return $false
 }
 function New-DWTapeSalt { $b = New-Object byte[] 32; $r = [Security.Cryptography.RandomNumberGenerator]::Create(); try { $r.GetBytes($b) } finally { $r.Dispose() }; , $b }
+function Get-DWTV($o, [string]$n, $d = $null) {
+    if ($null -eq $o) { return $d }
+    if ($o -is [System.Collections.IDictionary]) { if ($o.Contains($n) -and $null -ne $o[$n]) { return $o[$n] }; return $d }
+    $p = $o.PSObject.Properties[$n]; if ($p -and $null -ne $p.Value) { return $p.Value }; return $d
+}
+function Test-DWTVHas($o, [string]$n) { if ($null -eq $o) { return $false }; if ($o -is [System.Collections.IDictionary]) { return $o.Contains($n) }; return ($null -ne $o.PSObject.Properties[$n]) }
+function Test-DWTapeSynthetic($State) { return [bool](Get-DWTV $State 'Synthetic' $false) }
 function Get-DWTapeToken {
-    # Stable within one recording (so identical devices stay identical and grouping still works), unlinkable across
-    # recordings (the salt is random and never written). Hex keeps its length and case so parsers still accept it.
+    # Stable within one recording (identical devices stay identical, grouping still works), unlinkable across
+    # recordings (random salt, never written). Hex keeps its length and case. Synthetic fixtures are not tokenised.
     param($State, [string]$Value, [switch]$Hex)
+    if (Test-DWTapeSynthetic $State) { return $Value }
     $h = New-Object Security.Cryptography.HMACSHA256 (, [byte[]]$State.Salt)
     try { $d = -join ($h.ComputeHash([Text.Encoding]::UTF8.GetBytes($Value)) | ForEach-Object { $_.ToString('x2') }) } finally { $h.Dispose() }
     if ($Hex) {
@@ -39,10 +54,11 @@ function Get-DWTapeToken {
     return ('tok-' + $d.Substring(0, 12))
 }
 function Protect-DWTapeText {
+    # Second layer for the free-text fields a projection keeps.
     param($State, [string]$Text)
     if (-not $Text) { return $Text }
+    if (Test-DWTapeSynthetic $State) { return $Text }
     $t = $Text
-    # Device instance paths: the first two parts name the model; the third identifies one physical unit.
     $t = [regex]::Replace($t, '(?i)\b((?:USB|HID|PCI|BTHENUM|BTHLE|BTHLEDEVICE|BTH|SWD|ROOT|ACPI|HDAUDIO|DISPLAY|SCSI|STORAGE|NVME|USBSTOR|MMDEVAPI|UEFI|INTELAUDIO|MEDIA|TS_USB_HUB|WPDBUSENUMROOT)\\[^\\\s"'']+\\)([^\s"'',;]+)', { param($m) $m.Groups[1].Value + 'INST-' + (Get-DWTapeToken $State $m.Groups[2].Value).Substring(4) })
     $t = [regex]::Replace($t, '(?i)\b([A-Z]:\\Users\\)([^\\"'']+)', '$1<user>')
     $t = [regex]::Replace($t, '\\\\[A-Za-z0-9._-]+\\', '\\<host>\')
@@ -50,54 +66,109 @@ function Protect-DWTapeText {
     foreach ($v in @($env:USERNAME, $env:COMPUTERNAME, $env:USERDOMAIN)) {
         if ($v -and $v.Length -ge 3 -and $v -notmatch '^(?i)(WORKGROUP|SYSTEM|USER|ADMIN|DEFAULT)$') { $t = [regex]::Replace($t, '(?i)(?<![A-Za-z0-9])' + [regex]::Escape($v) + '(?![A-Za-z0-9])', '<id>') }
     }
-    # Long hex runs (serials, MAC addresses, keys), never dotted versions. Length-preserving.
+    $t = [regex]::Replace($t, '(?i)\b(?:[0-9A-F]{2}[:-]){5}[0-9A-F]{2}\b', { param($m) Get-DWTapeToken $State $m.Value })   # MAC addresses
+    $t = [regex]::Replace($t, '(?i)\b(serial(?:\s*(?:number|no\.?))?|s/n|sn)(\s*[:#=]?\s*)((?=[A-Z0-9-]*\d)[A-Z0-9][A-Z0-9-]{3,})', { param($m) $m.Groups[1].Value + $m.Groups[2].Value + (Get-DWTapeToken $State $m.Groups[3].Value) })   # labelled serials, hex or not
     $t = [regex]::Replace($t, '(?<![0-9A-Fa-f.])[0-9A-Fa-f]{12,}(?![0-9A-Fa-f.])', { param($m) Get-DWTapeToken $State $m.Value -Hex })
-    # Owner names in user-assigned device names ("Sam's headphones").
     $t = [regex]::Replace($t, "(?<![A-Za-z])[A-Z][a-z]+(?:'|\u2019)s\b", '<owner>''s')
     return $t
 }
-function Protect-DWTapeValue {
-    # Deep copy with private values replaced. Unknown objects become property bags, so nothing live is kept.
-    param($State, $Value, [int]$Depth = 0)
-    if ($null -eq $Value) { return $null }
-    if ($Depth -gt 12) { return $null }
-    if ($Value -is [string]) { return (Protect-DWTapeText $State $Value) }
-    if ($Value -is [ValueType]) { if ($Value -is [datetime]) { return $Value.ToUniversalTime().ToString('o') }; return $Value }
-    if ($Value -is [byte[]]) { return $null }
-    if ($Value -is [System.Collections.IDictionary]) {
-        $o = [ordered]@{}
-        foreach ($k in @($Value.Keys)) { $o[[string]$k] = Protect-DWTapeNamed $State ([string]$k) $Value[$k] $Depth }
-        return [pscustomobject]$o
-    }
-    if ($Value -is [System.Collections.IEnumerable]) { return , @(foreach ($x in $Value) { Protect-DWTapeValue $State $x ($Depth + 1) }) }
-    $o = [ordered]@{}
-    foreach ($p in @($Value.PSObject.Properties)) { if ($p.MemberType -in @('NoteProperty', 'Property')) { $v = $null; try { $v = $p.Value } catch {}; $o[$p.Name] = Protect-DWTapeNamed $State $p.Name $v $Depth } }
-    return [pscustomobject]$o
+function Protect-DWTapeId($State, [string]$Value) {
+    if (-not $Value) { return $Value }
+    if ($Value -match '^[0-9A-Fa-f]{16,}$') { return (Get-DWTapeToken $State $Value -Hex) }
+    return (Get-DWTapeToken $State $Value)
 }
-function Protect-DWTapeNamed($State, [string]$Name, $Value, [int]$Depth) {
-    if ($Name -in $script:PrivateNames -and $null -ne $Value -and $Value -isnot [bool]) {
-        if ($Value -is [System.Collections.IEnumerable] -and $Value -isnot [string]) { return , @(foreach ($x in $Value) { if ($null -ne $x) { Get-DWTapeToken $State ([string]$x) } }) }
-        $s = [string]$Value; if (-not $s) { return $s }
-        if ($s -match '^[0-9A-Fa-f]{16,}$') { return (Get-DWTapeToken $State $s -Hex) }
-        return (Get-DWTapeToken $State $s)
+function Protect-DWTapeHardwareId($State, [string]$Id) {
+    # Hardware and compatible IDs name a model ("USB\VID_x&PID_y&REV_z"). Anything with a third, per-unit part, a
+    # MAC-like or long hex run, or an unexpected shape is replaced by a token.
+    if (Test-DWTapeSynthetic $State) { return $Id }
+    if ($Id -match '^[A-Za-z0-9_]{2,20}\\[^\\\s]{1,200}$' -and $Id -notmatch '(?<![0-9A-Fa-f])[0-9A-Fa-f]{12,}(?![0-9A-Fa-f])' -and $Id -notmatch '(?i)(?:[0-9A-F]{2}[:-]){5}[0-9A-F]{2}') { return $Id }
+    return ('HWID-' + (Get-DWTapeToken $State $Id).Substring(4))
+}
+function Test-DWTapeKeptName($Row, [string]$Name) {
+    # A device name is kept only when Windows or the maker reported it, and it cannot be one the user typed.
+    $enum = [string](Get-DWTV $Row 'Enumerator' ''); $cat = [string](Get-DWTV $Row 'Category' ''); $src = [string](Get-DWTV $Row 'NameSource' '')
+    if ($enum -match '^(?i)(BTH|SWD)' -or $cat -match '(?i)bluetooth') { return $false }
+    if ($src -and $src -notin $script:TrustedNameSources) { return $false }
+    if ($Name -match "(?i)'s\b|\u2019s\b|@|\d{7,}|[0-9A-F]{8,}|(?:[0-9A-F]{2}[:-]){3,}" -or $Name.Length -gt 120) { return $false }
+    return $true
+}
+function ConvertTo-DWTapeRow($State, $Row) {
+    $o = [ordered]@{}
+    if ($null -eq $Row) { return $null }
+    $syn = Test-DWTapeSynthetic $State
+    foreach ($f in $script:RowFields) {
+        if (-not (Test-DWTVHas $Row $f)) { continue }
+        $v = Get-DWTV $Row $f $null
+        switch ($f) {
+            { $_ -in @('Id', 'PhysicalKey') } { $o[$f] = Protect-DWTapeId $State ([string]$v); break }
+            { $_ -in @('Name', 'PhysicalName') } { $n = [string]$v; $o[$f] = $(if (-not $n -or $syn -or (Test-DWTapeKeptName $Row $n)) { Protect-DWTapeText $State $n } else { 'Device ' + (Get-DWTapeToken $State $n).Substring(4, 6) }); break }
+            { $_ -in @('PrivateHardwareIds', 'PrivateCompatibleIds') } { $o[$f] = [object[]]@(@($v) | Where-Object { $null -ne $_ } | ForEach-Object { Protect-DWTapeHardwareId $State ([string]$_) }); break }
+            { $_ -in @('SourceUrl', 'ActionTarget') } { $u = [string]$v; $o[$f] = $(if ($u -match '^(https://[^\s?#@]+|ms-settings:[a-z-]+)$') { $u } elseif ($u -match '^https://') { Protect-DWTapeKey $u } else { $null }); break }
+            'HasProblem' { $o[$f] = [bool]$v; break }
+            default { $o[$f] = $(if ($v -is [string]) { Protect-DWTapeText $State $v } elseif ($null -eq $v -or $v -is [ValueType]) { $v } else { Protect-DWTapeText $State ([string]$v) }) }
+        }
     }
-    $r = Protect-DWTapeValue $State $Value ($Depth + 1)
-    if ($r -is [array]) { return , $r }   # keep arrays (even of one) as arrays
-    return $r
+    [pscustomobject]$o
+}
+function ConvertTo-DWTapeProjection {
+    # G32: the explicit projection for each input type. An input type without a projection is never recorded.
+    param($State, [string]$Kind, $Value)
+    if ($null -eq $Value) { return $null }
+    switch ($Kind) {
+        'inventory' {
+            $specs = @(foreach ($s in @(Get-DWTV $Value 'Specs' @())) { $l = [string](Get-DWTV $s 'Label' ''); if ($l -in $script:SpecLabels) { [pscustomobject]@{ Label = $l; Value = (Protect-DWTapeText $State ([string](Get-DWTV $s 'Value' ''))) } } })
+            return [pscustomobject]@{ Items = [object[]]@(@(Get-DWTV $Value 'Items' @()) | Where-Object { $null -ne $_ } | ForEach-Object { ConvertTo-DWTapeRow $State $_ }); Notices = [object[]]@(@(Get-DWTV $Value 'Notices' @()) | Where-Object { $null -ne $_ } | ForEach-Object { Protect-DWTapeText $State ([string]$_) })
+                SystemModel = (Protect-DWTapeText $State ([string](Get-DWTV $Value 'SystemModel' ''))); BoardModel = (Protect-DWTapeText $State ([string](Get-DWTV $Value 'BoardModel' ''))); BoardMaker = (Protect-DWTapeText $State ([string](Get-DWTV $Value 'BoardMaker' ''))); BoardProduct = (Protect-DWTapeText $State ([string](Get-DWTV $Value 'BoardProduct' ''))); Specs = [object[]]$specs }
+        }
+        'utilities' { return ([object[]]@(@($Value) | Where-Object { $null -ne $_ } | ForEach-Object { ConvertTo-DWTapeRow $State $_ })) }
+        'windows-update' {
+            $o = [ordered]@{}
+            foreach ($f in $script:ScanFields) { $v = Get-DWTV $Value $f $null; if ($f -eq 'Notices') { $o[$f] = [object[]]@(@($v) | Where-Object { $null -ne $_ } | ForEach-Object { Protect-DWTapeText $State ([string]$_) }) } elseif ($v -is [string]) { $o[$f] = Protect-DWTapeText $State $v } else { $o[$f] = $v } }
+            $o['Updates'] = [object[]]@(foreach ($u in @(Get-DWTV $Value 'Updates' @())) { if ($null -eq $u) { continue }; $x = [ordered]@{}; foreach ($f in $script:OfferFields) { $v = Get-DWTV $u $f $null; if ($f -eq 'HardwareIds') { $x[$f] = [object[]]@(@($v) | Where-Object { $null -ne $_ } | ForEach-Object { Protect-DWTapeHardwareId $State ([string]$_) }) } elseif ($f -eq 'Id') { $x[$f] = Protect-DWTapeId $State ([string]$v) } elseif ($v -is [string]) { $x[$f] = Protect-DWTapeText $State $v } else { $x[$f] = $v } }; [pscustomobject]$x })
+            return [pscustomobject]$o
+        }
+        'installed-apps' { return ([object[]]@(@($Value) | Where-Object { $null -ne $_ } | ForEach-Object { [pscustomobject]@{ Name = (Protect-DWTapeText $State ([string](Get-DWTV $_ 'Name' ''))); Publisher = (Protect-DWTapeText $State ([string](Get-DWTV $_ 'Publisher' ''))); Version = [string](Get-DWTV $_ 'Version' ''); Scope = [string](Get-DWTV $_ 'Scope' 'MakerApp') } })) }
+        'platform' { return [pscustomobject]@{ Build = [int](Get-DWTV $Value 'Build' 0); Arch = [string](Get-DWTV $Value 'Arch' '') } }
+        'http' { return [string]$Value }
+        'http-json' { return $Value }
+        'http-page' { return [pscustomobject]@{ Url = (Protect-DWTapeKey ([string](Get-DWTV $Value 'Url' ''))); Content = [string](Get-DWTV $Value 'Content' '') } }
+        'search' { return [pscustomobject]@{ results = [object[]]@(@(Get-DWTV $Value 'results' @()) | Select-Object -First 5 | ForEach-Object { [pscustomobject]@{ url = (Protect-DWTapeKey ([string](Get-DWTV $_ 'url' ''))); title = '' } }) } }
+        'ai' { return [pscustomobject]@{ Valid = [bool](Get-DWTV $Value 'Valid' $false); Pages = [object[]]@(@(Get-DWTV $Value 'Pages' @()) | ForEach-Object { Protect-DWTapeKey ([string]$_) }); Product = [string](Get-DWTV $Value 'Product' ''); Version = [string](Get-DWTV $Value 'Version' ''); VersionContext = [string](Get-DWTV $Value 'VersionContext' ''); Windows = (Get-DWTV $Value 'Windows' $null); Channel = [string](Get-DWTV $Value 'Channel' 'unknown'); Notes = '' } }
+    }
+    throw ('No recording projection is defined for input type "' + $Kind + '".')
+}
+function Test-DWTapePersonal([string]$Json) {
+    # A public answer that names this PC or its user (a personalised response) is withheld from the recording.
+    foreach ($v in @($env:USERNAME, $env:COMPUTERNAME)) { if ($v -and $v.Length -ge 3 -and $Json -match ('(?i)(?<![A-Za-z0-9])' + [regex]::Escape($v) + '(?![A-Za-z0-9])')) { return $true } }
+    if ($Json -match '(?i)[A-Z]:\\\\Users\\\\(?!<user>)[^\\"]+' -or $Json -match '(?i)"(?:Authorization|Cookie|Set-Cookie)"\s*:') { return $true }
+    return $false
 }
 function Protect-DWTapeKey([string]$Key) {
-    # Request keys are URLs or model-level labels. Credentials never reach a tape, even inside a query string.
-    [regex]::Replace([string]$Key, '(?i)([?&](?:key|apikey|api_key|token|access_token|auth|signature|sig|password|secret)=)[^&#]*', '$1<removed>')
+    # Request keys are URLs or model-level labels. Credentials never reach a tape, in a query string or as user info.
+    $k = [regex]::Replace([string]$Key, '(?i)([?&;](?:key|apikey|api_key|api-key|token|access_token|id_token|auth|authorization|signature|sig|password|passwd|pwd|secret|session|sessionid|code)=)[^&#;]*', '$1<removed>')
+    $k = [regex]::Replace($k, '(?i)^(https?://)[^/@\s]+@', '$1')
+    return $k
+}
+function Protect-DWTapeValue {
+    # Projects a value exactly as a recording of the named input type would keep it.
+    param($State, $Value, [string]$Kind = 'inventory')
+    return (ConvertTo-DWTapeProjection $State $Kind $Value)
+}
+function Test-DWInsideRepository([string]$Path) {
+    $d = [IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($Path))
+    while ($d) { if ([IO.Directory]::Exists((Join-Path $d '.git')) -or [IO.File]::Exists((Join-Path $d '.git'))) { return $true }; $p = [IO.Path]::GetDirectoryName($d); if (-not $p -or $p -eq $d) { break }; $d = $p }
+    return $false
 }
 function Start-DWTapeRecording {
+    # Recordings are unreviewed and stay on this PC: writing one inside a source repository is refused.
     [CmdletBinding()]
     param([Parameter(Mandatory = $true)][string]$Path, [string]$Note = '')
     if ($null -ne (Get-DWTapeState)) { throw 'A recording or replay is already active.' }
-    $state = [hashtable]::Synchronized(@{ Mode = 'Record'; Path = [IO.Path]::GetFullPath($Path); Salt = (New-DWTapeSalt); Entries = [Collections.ArrayList]::Synchronized((New-Object Collections.ArrayList)); StartedAt = [datetime]::UtcNow.ToString('o'); Note = $Note })
+    if (Test-DWInsideRepository $Path) { throw 'Recordings are unreviewed and stay local; choose a folder outside any source repository.' }
+    $state = [hashtable]::Synchronized(@{ Mode = 'Record'; Path = [IO.Path]::GetFullPath($Path); Salt = (New-DWTapeSalt); Synthetic = $false; Entries = [Collections.ArrayList]::Synchronized((New-Object Collections.ArrayList)); StartedAt = [datetime]::UtcNow.ToString('o'); Note = $Note })
     Set-DWTapeState $state
 }
 function Test-DWTapePrivacy {
-    # Fail-closed check on the serialized tape: nothing that names this PC or its user may be written.
     param([string]$Json)
     $problems = @()
     foreach ($v in @($env:USERNAME, $env:COMPUTERNAME)) { if ($v -and $v.Length -ge 3 -and $Json -match ('(?i)(?<![A-Za-z0-9])' + [regex]::Escape($v) + '(?![A-Za-z0-9])')) { $problems += 'an account or computer name' } }
@@ -106,22 +177,23 @@ function Test-DWTapePrivacy {
     return @($problems | Select-Object -Unique)
 }
 function Stop-DWTape {
-    # Ends recording (writes the tape) or replay (returns what was read and what was missing).
     [CmdletBinding()]
     param()
     $s = Get-DWTapeState
     Set-DWTapeState $null
     if ($null -eq $s) { return $null }
     if ($s.Mode -eq 'Record') {
-        $doc = [ordered]@{ schema = $script:TapeSchema; createdAt = $s.StartedAt; note = [string]$s.Note; entries = @($s.Entries.ToArray()) }
+        $doc = [ordered]@{ schema = $script:TapeSchema; review = 'unreviewed'; createdAt = $s.StartedAt; note = [string]$s.Note; entries = @($s.Entries.ToArray()) }
         $json = ConvertTo-Json -InputObject ([pscustomobject]$doc) -Depth 6 -Compress
         $bad = @(Test-DWTapePrivacy $json)
         if ($bad.Count) { throw ('The recording was not written because it would contain ' + ($bad -join ', ') + '.') }
         [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($s.Path))
         [IO.File]::WriteAllText($s.Path, $json, (New-Object Text.UTF8Encoding $false))
-        return [pscustomobject]@{ Mode = 'Record'; Path = $s.Path; Entries = $s.Entries.Count }
+        return [pscustomobject]@{ Mode = 'Record'; Path = $s.Path; Entries = $s.Entries.Count; Withheld = @($s.Entries.ToArray() | Where-Object { $_.Outcome -eq 'Withheld' }).Count }
     }
-    [pscustomobject]@{ Mode = 'Replay'; Reads = [int]$s.Reads; Unrecorded = @($s.Unrecorded.ToArray()); Faults = @($s.FaultsUsed.ToArray()); Failures = @($s.Failures.ToArray()) }
+    # G33: every recorded answer not read is reported, with how many reads were left unused.
+    $unread = @(foreach ($k in @($s.Queues.Keys)) { $total = 0; foreach ($e in @($s.Queues[$k])) { $total += [Math]::Max(1, [int](Get-DWTV $e 'Times' 1)) }; $used = if ($s.Used.ContainsKey($k)) { [int]$s.Used[$k] } else { 0 }; if ($used -lt $total) { $k + ' x' + ($total - $used) } })
+    [pscustomobject]@{ Mode = 'Replay'; Reads = [int]$s.Reads; Unrecorded = @($s.Unrecorded.ToArray()); Exhausted = @($s.Exhausted.ToArray()); Unread = @($unread); Faults = @($s.FaultsUsed.ToArray()); Failures = @($s.Failures.ToArray()); ReadsByKey = $s.Used.Clone() }
 }
 function Read-DWTape {
     param([Parameter(Mandatory = $true)][string]$Path)
@@ -135,18 +207,20 @@ function Start-DWTapeReplay {
     param([string]$Path, $Tape = $null, [hashtable]$Faults = @{}, [hashtable]$ProgressState = $null, [int]$CancelAfterReads = 0)
     if ($null -ne (Get-DWTapeState)) { throw 'A recording or replay is already active.' }
     if ($null -eq $Tape) { $Tape = Read-DWTape $Path }
+    if ([string]$Tape.schema -ne $script:TapeSchema) { throw 'Not a DeviceWatch recording, or an unsupported version.' }
     $queues = @{}
     foreach ($e in @($Tape.entries)) { $k = [string]$e.Kind + '|' + [string]$e.Key; if (-not $queues.ContainsKey($k)) { $queues[$k] = New-Object Collections.ArrayList }; [void]$queues[$k].Add($e) }
     $state = [hashtable]::Synchronized(@{ Mode = 'Replay'; Queues = $queues; Used = @{}; Faults = $Faults; Reads = 0; ProgressState = $ProgressState; CancelAfter = $CancelAfterReads
-        Unrecorded = [Collections.ArrayList]::Synchronized((New-Object Collections.ArrayList)); FaultsUsed = [Collections.ArrayList]::Synchronized((New-Object Collections.ArrayList)); Failures = [Collections.ArrayList]::Synchronized((New-Object Collections.ArrayList)) })
+        Unrecorded = [Collections.ArrayList]::Synchronized((New-Object Collections.ArrayList)); Exhausted = [Collections.ArrayList]::Synchronized((New-Object Collections.ArrayList)); FaultsUsed = [Collections.ArrayList]::Synchronized((New-Object Collections.ArrayList)); Failures = [Collections.ArrayList]::Synchronized((New-Object Collections.ArrayList)) })
     Set-DWTapeState $state
 }
 function ConvertTo-DWTapeEntryValue($State, [string]$Kind, $Value) {
-    $v = if ($Kind -in $script:PublicKinds) { $Value } else { Protect-DWTapeValue $State $Value }
+    $v = ConvertTo-DWTapeProjection $State $Kind $Value
     $shape = if ($null -eq $Value) { 'null' } elseif ($Value -is [System.Collections.IEnumerable] -and $Value -isnot [string] -and $Value -isnot [System.Collections.IDictionary]) { 'array' } else { 'scalar' }
     $wrapped = [pscustomobject]@{ v = $null }
     if ($shape -eq 'array') { $wrapped.v = [object[]]@($v) } else { $wrapped.v = $v }
-    @{ Shape = $shape; Json = (ConvertTo-Json -InputObject $wrapped -Depth 12 -Compress) }
+    $json = ConvertTo-Json -InputObject $wrapped -Depth 12 -Compress
+    @{ Shape = $shape; Json = $json; Personal = (($Kind -in $script:PublicKinds) -and -not (Test-DWTapeSynthetic $State) -and (Test-DWTapePersonal $json)) }
 }
 function ConvertFrom-DWTapeEntryValue($Entry) {
     if ([string]$Entry.Shape -eq 'null' -or -not $Entry.Json) { return $null }
@@ -163,29 +237,41 @@ function Get-DWTapeFaultValue([string]$Fault, $Original) {
     }
     return $Original
 }
+function Get-DWTapeNextEntry($State, [string]$Key) {
+    # G33: entries are consumed in order, each exactly Times times (default once). $null when exhausted.
+    $q = $State.Queues[$Key]; $used = if ($State.Used.ContainsKey($Key)) { [int]$State.Used[$Key] } else { 0 }
+    $State.Used[$Key] = $used + 1
+    $n = 0
+    foreach ($e in @($q)) { $n += [Math]::Max(1, [int](Get-DWTV $e 'Times' 1)); if ($used -lt $n) { return $e } }
+    return $null
+}
 function Invoke-DWTapePoint {
     # The one seam between DeviceWatch and the outside world. -Live is the real call; it receives -Argument.
-    [CmdletBinding()]
     # -OnFault: for seams whose live code reports failure in its result instead of throwing (Windows Update), turns an
     # injected fault into that same result shape, so a fault replays exactly as the real failure would.
+    [CmdletBinding()]
     param([Parameter(Mandatory = $true)][string]$Kind, [string]$Key = '', [Parameter(Mandatory = $true)][scriptblock]$Live, $Argument = $null, [scriptblock]$Keep = $null, [scriptblock]$OnFault = $null)
     $s = Get-DWTapeState
     if ($null -eq $s) { return (& $Live $Argument) }
     $Key = Protect-DWTapeKey $Key
     if ($s.Mode -eq 'Record') {
         $sw = [Diagnostics.Stopwatch]::StartNew()
-        try {
-            $value = & $Live $Argument
-            $kept = if ($Keep) { & $Keep $value } else { $value }   # -Keep reduces what is retained (e.g. search: URLs only)
-            $ev = ConvertTo-DWTapeEntryValue $s $Kind $kept
-            [void]$s.Entries.Add([pscustomobject]@{ Kind = $Kind; Key = $Key; Outcome = 'Ok'; ElapsedMs = [int]$sw.ElapsedMilliseconds; Shape = $ev.Shape; Json = $ev.Json; Message = '' })
-            return $value
-        } catch {
+        try { $value = & $Live $Argument }
+        catch {
             $msg = [string]$_.Exception.Message
             $outcome = if ($_.Exception -is [TimeoutException] -or $msg -match '(?i)timed? ?out|deadline') { 'Timeout' } else { 'Error' }
-            [void]$s.Entries.Add([pscustomobject]@{ Kind = $Kind; Key = $Key; Outcome = $outcome; ElapsedMs = [int]$sw.ElapsedMilliseconds; Shape = 'null'; Json = ''; Message = (Protect-DWTapeText $s ($msg.Substring(0, [Math]::Min(200, $msg.Length)))) })
+            [void]$s.Entries.Add([pscustomobject]@{ Kind = $Kind; Key = $Key; Outcome = $outcome; Times = 1; ElapsedMs = [int]$sw.ElapsedMilliseconds; Shape = 'null'; Json = ''; Message = (Protect-DWTapeText $s ($msg.Substring(0, [Math]::Min(200, $msg.Length)))) })
             throw
         }
+        $entry = $null
+        try {
+            $kept = if ($Keep) { & $Keep $value } else { $value }
+            $ev = ConvertTo-DWTapeEntryValue $s $Kind $kept
+            if ($ev.Personal) { $entry = [pscustomobject]@{ Kind = $Kind; Key = $Key; Outcome = 'Withheld'; Times = 1; ElapsedMs = [int]$sw.ElapsedMilliseconds; Shape = 'null'; Json = ''; Message = 'withheld: the answer named this PC or its user' } }
+            else { $entry = [pscustomobject]@{ Kind = $Kind; Key = $Key; Outcome = 'Ok'; Times = 1; ElapsedMs = [int]$sw.ElapsedMilliseconds; Shape = $ev.Shape; Json = $ev.Json; Message = '' } }
+        } catch { $entry = [pscustomobject]@{ Kind = $Kind; Key = $Key; Outcome = 'Withheld'; Times = 1; ElapsedMs = [int]$sw.ElapsedMilliseconds; Shape = 'null'; Json = ''; Message = 'withheld: no recording projection for this input' } }
+        [void]$s.Entries.Add($entry)
+        return $value
     }
     # Replay: never runs -Live.
     $k = $Kind + '|' + $Key
@@ -193,40 +279,71 @@ function Invoke-DWTapePoint {
     if ($s.CancelAfter -gt 0 -and $s.Reads -ge $s.CancelAfter -and $null -ne $s.ProgressState) { $s.ProgressState.CancelRequested = $true }
     $fault = $null
     if ($s.Faults.ContainsKey($k)) { $fault = [string]$s.Faults[$k] } elseif ($s.Faults.ContainsKey($Kind + '|*')) { $fault = [string]$s.Faults[$Kind + '|*'] }
-    $entry = $null
-    if ($s.Queues.ContainsKey($k)) {
-        $q = $s.Queues[$k]; $i = if ($s.Used.ContainsKey($k)) { [int]$s.Used[$k] } else { 0 }; $s.Used[$k] = $i + 1
-        $entry = $q[[Math]::Min($i, $q.Count - 1)]
-    }
+    $entry = $null; $known = $s.Queues.ContainsKey($k)
+    if ($known) { $entry = Get-DWTapeNextEntry $s $k }
     if ($fault) {
         [void]$s.FaultsUsed.Add($k + '=' + $fault)
         [void]$s.Failures.Add([pscustomobject]@{ Kind = $Kind; Key = $Key; Outcome = $fault; Injected = $true })
         $orig = if ($null -ne $entry -and $entry.Outcome -eq 'Ok') { ConvertFrom-DWTapeEntryValue $entry } else { '' }
         if ($OnFault -and $fault -ne 'Malformed') { return (& $OnFault $fault) }
         $fv = Get-DWTapeFaultValue $fault $orig
-        if ($null -eq $fv) { return }   # nothing, exactly like a live call that returned nothing
+        if ($null -eq $fv) { return }
         return $fv
     }
-    if ($null -eq $entry) {
+    if (-not $known) {
         [void]$s.Unrecorded.Add($k)
         [void]$s.Failures.Add([pscustomobject]@{ Kind = $Kind; Key = $Key; Outcome = 'NotRecorded'; Injected = $false })
         throw (New-Object Net.WebException ('Not in the recording (offline replay): ' + $Kind))
     }
+    if ($null -eq $entry) {
+        [void]$s.Exhausted.Add($k)
+        [void]$s.Failures.Add([pscustomobject]@{ Kind = $Kind; Key = $Key; Outcome = 'Exhausted'; Injected = $false })
+        throw (New-Object IO.InvalidDataException ('The recording has no further answer for this request (offline replay, ' + $Kind + '): it was read more often than it was recorded.'))
+    }
     switch ([string]$entry.Outcome) {
         'Ok' { $rv = ConvertFrom-DWTapeEntryValue $entry; if ($null -eq $rv) { return }; return $rv }
         'Timeout' { [void]$s.Failures.Add([pscustomobject]@{ Kind = $Kind; Key = $Key; Outcome = 'Timeout'; Injected = $false }); throw (New-Object TimeoutException ('The operation has timed out (recorded). ' + [string]$entry.Message)) }
+        'Withheld' { [void]$s.Failures.Add([pscustomobject]@{ Kind = $Kind; Key = $Key; Outcome = 'Withheld'; Injected = $false }); throw (New-Object Net.WebException ('This answer was withheld from the recording for privacy (offline replay, ' + $Kind + ').')) }
         default { [void]$s.Failures.Add([pscustomobject]@{ Kind = $Kind; Key = $Key; Outcome = 'Error'; Injected = $false }); throw (New-Object Net.WebException ('Recorded failure: ' + [string]$entry.Message)) }
     }
 }
+function Invoke-DWBoundedPost {
+    # G40: one bounded HTTP POST for optional services (AI, web search): a hard timeout from the caller's remaining
+    # budget, a hard response-size limit, no redirects. Returns the response text; throws with a plain reason otherwise.
+    param([Parameter(Mandatory = $true)][string]$Url, [Parameter(Mandatory = $true)][string]$Body, [hashtable]$Headers = @{}, [ValidateRange(1, 120)][int]$TimeoutSec = 30, [ValidateRange(1024, 4194304)][int]$MaxBytes = 262144)
+    $q = [Net.HttpWebRequest]::Create($Url); $q.Method = 'POST'; $q.ContentType = 'application/json'; $q.AllowAutoRedirect = $false; $q.UserAgent = 'DeviceWatch'
+    $q.Timeout = $TimeoutSec * 1000; $q.ReadWriteTimeout = $TimeoutSec * 1000
+    foreach ($k in @($Headers.Keys)) { $q.Headers[[string]$k] = [string]$Headers[$k] }
+    $bytes = [Text.Encoding]::UTF8.GetBytes($Body); $q.ContentLength = $bytes.Length
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $rs = $q.GetRequestStream(); try { $rs.Write($bytes, 0, $bytes.Length) } finally { $rs.Dispose() }
+    $r = $null
+    try {
+        try { $r = $q.GetResponse() } catch [Net.WebException] { if ($_.Exception.Status -eq [Net.WebExceptionStatus]::Timeout) { throw (New-Object TimeoutException ('The service did not answer within ' + $TimeoutSec + ' s.')) }; $r = $_.Exception.Response; if ($null -eq $r) { throw } }
+        $code = [int]$r.StatusCode
+        if ($code -lt 200 -or $code -ge 300) { throw ('The service answered HTTP ' + $code + '.') }
+        if ($r.ContentLength -gt $MaxBytes) { throw ('The answer was larger than DeviceWatch accepts (' + $MaxBytes + ' bytes).') }
+        $st = $r.GetResponseStream(); $ms = New-Object IO.MemoryStream; $buf = New-Object byte[] 16384
+        try {
+            while (($n = $st.Read($buf, 0, $buf.Length)) -gt 0) {
+                if ($ms.Length + $n -gt $MaxBytes) { throw ('The answer was larger than DeviceWatch accepts (' + $MaxBytes + ' bytes).') }
+                if ($sw.Elapsed.TotalSeconds -gt $TimeoutSec) { throw (New-Object TimeoutException ('The service did not finish answering within ' + $TimeoutSec + ' s.')) }
+                $ms.Write($buf, 0, $n)
+            }
+            return [Text.Encoding]::UTF8.GetString($ms.ToArray())
+        } finally { $st.Dispose(); $ms.Dispose() }
+    } finally { if ($null -ne $r) { $r.Close() } }
+}
 function New-DWTapeEntry {
-    # Builds an entry for a synthetic tape (tests and fixtures), in exactly the recorded form.
-    param([string]$Kind, [string]$Key = '', $Value = $null, [ValidateSet('Ok', 'Timeout', 'Error')][string]$Outcome = 'Ok', [string]$Message = '')
-    $fake = @{ Salt = (New-DWTapeSalt) }
-    $ev = if ($Outcome -eq 'Ok') { ConvertTo-DWTapeEntryValue $fake $Kind $Value } else { @{ Shape = 'null'; Json = '' } }
-    [pscustomobject]@{ Kind = $Kind; Key = (Protect-DWTapeKey $Key); Outcome = $Outcome; ElapsedMs = 0; Shape = $ev.Shape; Json = $ev.Json; Message = $Message }
+    # Builds an entry for a synthetic tape (tests and fixtures) through the same projection as a recording, with
+    # synthetic identifiers kept stable (no tokens). -Times: how many reads this answer serves.
+    param([string]$Kind, [string]$Key = '', $Value = $null, [ValidateSet('Ok', 'Timeout', 'Error', 'Withheld')][string]$Outcome = 'Ok', [string]$Message = '', [ValidateRange(1, 1000)][int]$Times = 1)
+    $synthetic = @{ Salt = (New-DWTapeSalt); Synthetic = $true }
+    $ev = if ($Outcome -eq 'Ok') { ConvertTo-DWTapeEntryValue $synthetic $Kind $Value } else { @{ Shape = 'null'; Json = '' } }
+    [pscustomobject]@{ Kind = $Kind; Key = (Protect-DWTapeKey $Key); Outcome = $Outcome; Times = $Times; ElapsedMs = 0; Shape = $ev.Shape; Json = $ev.Json; Message = $Message }
 }
 function New-DWTape {
     param([object[]]$Entries = @(), [string]$Note = 'synthetic')
-    [pscustomobject]@{ schema = $script:TapeSchema; createdAt = [datetime]::UtcNow.ToString('o'); note = $Note; entries = @($Entries) }
+    [pscustomobject]@{ schema = $script:TapeSchema; review = 'synthetic'; createdAt = [datetime]::UtcNow.ToString('o'); note = $Note; entries = @($Entries) }
 }
-Export-ModuleMember -Function Test-DWTapeHasKind, Invoke-DWTapePoint, Start-DWTapeRecording, Start-DWTapeReplay, Stop-DWTape, Read-DWTape, Get-DWTapeMode, Test-DWTapeReplay, Protect-DWTapeValue, Protect-DWTapeText, Protect-DWTapeKey, Test-DWTapePrivacy, New-DWTapeEntry, New-DWTape, New-DWTapeSalt
+Export-ModuleMember -Function Invoke-DWBoundedPost, Test-DWTapeHasKind, Invoke-DWTapePoint, Start-DWTapeRecording, Start-DWTapeReplay, Stop-DWTape, Read-DWTape, Get-DWTapeMode, Test-DWTapeReplay, Protect-DWTapeValue, Protect-DWTapeText, Protect-DWTapeKey, Test-DWTapePrivacy, New-DWTapeEntry, New-DWTape, New-DWTapeSalt, ConvertTo-DWTapeProjection

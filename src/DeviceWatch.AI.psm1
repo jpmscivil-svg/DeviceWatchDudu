@@ -33,9 +33,10 @@ function New-DWOllamaProvider {
     if (-not (Test-DWAiEndpoint $Endpoint -LocalOnly)) { throw 'The Ollama endpoint must be on this PC.' }
     if ($Model -notmatch '^[A-Za-z0-9._:/-]{1,80}$') { throw 'Invalid model name.' }
     $url = $Endpoint.TrimEnd('/') + '/api/generate'
-    New-DWAiProvider -Id 'ollama' -Local $true -Model $Model -Complete ({ param($System, $User)
+    $post = Get-Command Invoke-DWBoundedPost   # the closure runs outside this module
+    New-DWAiProvider -Id 'ollama' -Local $true -Model $Model -Complete ({ param($System, $User, $Timeout = $TimeoutSec, $MaxBytes = 262144)
         $body = @{ model = $Model; system = $System; prompt = $User; format = 'json'; stream = $false; options = @{ temperature = 0 } } | ConvertTo-Json -Depth 4 -Compress
-        $r = Invoke-RestMethod -Method Post -Uri $url -ContentType 'application/json' -Body ([Text.Encoding]::UTF8.GetBytes($body)) -TimeoutSec $TimeoutSec -MaximumRedirection 0 -ErrorAction Stop
+        $r = (& $post -Url $url -Body $body -TimeoutSec ([Math]::Max(1, [Math]::Min([int]$Timeout, $TimeoutSec))) -MaxBytes $MaxBytes) | ConvertFrom-Json
         [string]$r.response
     }.GetNewClosure())
 }
@@ -46,10 +47,11 @@ function New-DWOpenAICompatibleProvider {
     if ($Model -notmatch '^[A-Za-z0-9._:/-]{1,80}$') { throw 'Invalid model name.' }
     $url = $Endpoint.TrimEnd('/') + '/chat/completions'
     $local = ([uri]$Endpoint).IsLoopback
-    New-DWAiProvider -Id 'openai-compatible' -Local $local -Model $Model -Complete ({ param($System, $User)
+    $post = Get-Command Invoke-DWBoundedPost
+    New-DWAiProvider -Id 'openai-compatible' -Local $local -Model $Model -Complete ({ param($System, $User, $Timeout = $TimeoutSec, $MaxBytes = 262144)
         $body = @{ model = $Model; temperature = 0; response_format = @{ type = 'json_object' }; messages = @(@{ role = 'system'; content = $System }, @{ role = 'user'; content = $User }) } | ConvertTo-Json -Depth 5 -Compress
         $h = @{}; if ($ApiKey) { $h.Authorization = 'Bearer ' + $ApiKey }
-        $r = Invoke-RestMethod -Method Post -Uri $url -Headers $h -ContentType 'application/json' -Body ([Text.Encoding]::UTF8.GetBytes($body)) -TimeoutSec $TimeoutSec -MaximumRedirection 0 -ErrorAction Stop
+        $r = (& $post -Url $url -Body $body -Headers $h -TimeoutSec ([Math]::Max(1, [Math]::Min([int]$Timeout, $TimeoutSec))) -MaxBytes $MaxBytes) | ConvertFrom-Json
         [string]@($r.choices)[0].message.content
     }.GetNewClosure())
 }
@@ -107,7 +109,8 @@ function Invoke-DWAiInvestigation {
     # Task FindPages: which official pages might list releases for this product (no page given).
     # Task ReadRelease: what the newest Windows release on this official page is, quoting where it appears.
     [CmdletBinding()]
-    param([Parameter(Mandatory = $true)]$Provider, [Parameter(Mandatory = $true)][string]$Maker, [Parameter(Mandatory = $true)][string]$Model, [ValidateSet('Driver', 'Firmware', 'MakerApp', 'Support')][string]$Scope = 'Driver', [string[]]$OfficialDomains = @(), [ValidateSet('FindPages', 'ReadRelease')][string]$Task = 'ReadRelease', [string]$PageUrl = '', [string]$PageHtml = '')
+    # G40: -TimeoutSec is the caller's remaining budget; -MaxBytes bounds the reply.
+    param([Parameter(Mandatory = $true)]$Provider, [Parameter(Mandatory = $true)][string]$Maker, [Parameter(Mandatory = $true)][string]$Model, [ValidateSet('Driver', 'Firmware', 'MakerApp', 'Support')][string]$Scope = 'Driver', [string[]]$OfficialDomains = @(), [ValidateSet('FindPages', 'ReadRelease')][string]$Task = 'ReadRelease', [string]$PageUrl = '', [string]$PageHtml = '', [ValidateRange(1, 120)][int]$TimeoutSec = 60, [ValidateRange(1024, 4194304)][int]$MaxBytes = 262144)
     if ($Model -notmatch '^[A-Za-z0-9][A-Za-z0-9 ._()+-]{1,79}$' -or $Maker -notmatch '^[A-Za-z0-9][A-Za-z0-9 .&()+-]{0,59}$') { throw 'Only public maker and model labels may be sent to AI assistance.' }
     $boundary = 'DATA-' + [guid]::NewGuid().ToString('N')
     $kind = switch ($Scope) { 'Firmware' { 'firmware' } 'MakerApp' { 'companion software' } 'Driver' { 'driver' } default { 'release' } }
@@ -122,7 +125,7 @@ function Invoke-DWAiInvestigation {
         $key = 'read|' + $Maker + '|' + $Model + '|' + $Scope + '|' + $h
     }
     # Recorded as the parsed proposal only (never the raw reply), so a replay judges the same proposal offline.
-    $p = Invoke-DWTapePoint -Kind 'ai' -Key $key -Argument @{ P = $Provider; S = $system; U = $user } -Live { param($a) ConvertFrom-DWAiReply ([string](& $a.P.Complete $a.S $a.U)) }
+    $p = Invoke-DWTapePoint -Kind 'ai' -Key $key -Argument @{ P = $Provider; S = $system; U = $user; T = $TimeoutSec; M = $MaxBytes } -Live { param($a) $reply = [string](& $a.P.Complete $a.S $a.U $a.T $a.M); if ($reply.Length -gt $a.M) { throw 'The AI reply was larger than DeviceWatch accepts.' }; ConvertFrom-DWAiReply $reply }
     if ($null -eq $p) { return (ConvertFrom-DWAiReply '') }
     return $p
 }
@@ -136,10 +139,9 @@ function Test-DWAiReleaseProposal {
     if ($Proposal.VersionContext -and $text.IndexOf([string]$Proposal.VersionContext, [StringComparison]::Ordinal) -lt 0) { return 'the quoted text is not on the page' }
     if ($Proposal.VersionContext -and ([string]$Proposal.VersionContext).IndexOf($v, [StringComparison]::Ordinal) -lt 0) { return 'the quoted text does not contain the version' }
     $at = 0; $near = $false
-    while (($i = $text.IndexOf($Model, $at, [StringComparison]::OrdinalIgnoreCase)) -ge 0) {
-        $win = $text.Substring($i, [Math]::Min(600 + $Model.Length, $text.Length - $i))
+    foreach ($mm in [regex]::Matches($text, '(?i)(?<![A-Za-z0-9])' + ([regex]::Escape($Model) -replace '\\ ', '\s+') + '(?![A-Za-z0-9]|[-_./+][A-Za-z0-9])')) {   # whole model name only
+        $win = $text.Substring($mm.Index, [Math]::Min(600 + $Model.Length, $text.Length - $mm.Index))
         if ([regex]::IsMatch($win, '(?<![A-Za-z0-9.])' + [regex]::Escape($v) + '(?![A-Za-z0-9]|\.\d)')) { $near = $true; break }
-        $at = $i + $Model.Length
     }
     if (-not $near) { return 'the version does not appear next to this exact model on the page' }
     return ''

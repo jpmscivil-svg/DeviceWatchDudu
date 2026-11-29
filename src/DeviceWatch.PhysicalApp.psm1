@@ -58,9 +58,10 @@ function Add-DWPhysicalMakerFinding {
 }
 function Get-DeviceWatchPhysicalCards {
  [CmdletBinding()]
- param([object[]]$Rows=@(),[hashtable]$MakerFindings=@{},[switch]$ShowInternal)   # @{}: an @() default cannot bind to [hashtable] (found by the replay)
- # Workstream F: no row or finding may carry a claim its evidence kind cannot support (generic, learned, search, AI).
- [void](Invoke-DWClaimGate -Rows $Rows -Findings $MakerFindings)
+ param([object[]]$Rows=@(),[hashtable]$MakerFindings=@{},[switch]$ShowInternal,[switch]$EnforceProvenance)   # @{}: an @() default cannot bind to [hashtable] (found by the replay)
+ # Workstream F / G35: no row or finding may carry a claim its evidence cannot support. Every production path passes
+ # -EnforceProvenance, so a claim also needs a validated provenance from a registered 0.6 provider or Windows Update.
+ [void](Invoke-DWClaimGate -Rows $Rows -Findings $MakerFindings -RequireProvenance:$EnforceProvenance)
  foreach ($card in @(ConvertTo-DeviceWatchPhysicalView -Rows $Rows -ShowInternal:$ShowInternal)) {
   if ($MakerFindings.ContainsKey($card.Id)) {$card=Add-DWPhysicalMakerFinding $card $MakerFindings[$card.Id]}
   Get-DWPhysicalLabels $card
@@ -79,7 +80,7 @@ function Get-DeviceWatchPhysicalScan {
   $makers=Invoke-DeviceWatchPhysicalProviders -Rows @($base.Items) -Cards $cards -Context $ctx
  }
  $base | Add-Member NoteProperty MakerFindings $makers -Force
- $base | Add-Member NoteProperty Cards @(Get-DeviceWatchPhysicalCards -Rows @($base.Items) -MakerFindings $makers -ShowInternal) -Force
+ $base | Add-Member NoteProperty Cards @(Get-DeviceWatchPhysicalCards -Rows @($base.Items) -MakerFindings $makers -ShowInternal -EnforceProvenance) -Force
  $base | Add-Member NoteProperty Cancelled ([bool]$ProgressState.CancelRequested) -Force
  return $base
 }
@@ -107,8 +108,9 @@ function Invoke-DeviceWatchPhysicalCardCheck {
    if (Test-DWInternalComponent $rows[$i]) {continue}
    $check=Test-DeviceWatchItemCheckable $rows[$i] $BoardMaker
    if (-not $check.Supported) {$notices+=@($check.Reason);continue}
+   $before=Get-DWClaimSnapshot @($rows[$i])
    $r=Invoke-DeviceWatchItemCheck -Item $rows[$i] -BoardMaker $BoardMaker -BoardProduct $BoardProduct -ProgressState $ProgressState -Refresh
-   if ($r.Checked) {$rows[$i]=$r.Item};$notices+=@($r.Notices)
+   if ($r.Checked) {$rows[$i]=$r.Item;Set-DWChangedClaimProvenance -Rows @($rows[$i]) -Before $before -Provider 'item-check'};$notices+=@($r.Notices)
   }
  }
  $maker=$null

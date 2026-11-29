@@ -90,7 +90,8 @@ try {
     Set-DeviceWatchEvidence $items
     $cards0 = @(Get-DeviceWatchPhysicalCards -Rows $items -ShowInternal)
     $makers = Invoke-DeviceWatchPhysicalProviders -Rows $items -Cards $cards0 -Context $ctx
-    $cards = @(Get-DeviceWatchPhysicalCards -Rows $items -MakerFindings $makers -ShowInternal)
+    # G35: the replay judges exactly what the app shows, so validated provenance is enforced here too.
+    $cards = @(Get-DeviceWatchPhysicalCards -Rows $items -MakerFindings $makers -ShowInternal -EnforceProvenance)
 } catch { $stageError = $_.Exception.GetType().Name + ' in ' + [string]$_.InvocationInfo.MyCommand.Name + $(if ($_.Exception.PSObject.Properties['ParameterName']) { ' parameter ' + [string]$_.Exception.ParameterName } else { '' }) + ' line ' + $_.InvocationInfo.ScriptLineNumber } finally { Remove-Item -LiteralPath $registry, ($registry + '.bak') -Force -ErrorAction SilentlyContinue }
 $sw.Stop(); Say ('pipeline ' + $(if ($stageError) { 'error:' + $stageError } else { 'ok' }) + ' ms=' + [int]$sw.Elapsed.TotalMilliseconds)
 if ($stageError) { Say 'FAIL the pipeline raised an error'; exit 1 }

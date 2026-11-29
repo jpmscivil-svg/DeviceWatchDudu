@@ -14,8 +14,17 @@ if (-not $Commit) { $Commit = (& git -C $repo rev-parse HEAD 2>$null) }
 $short = if ($Commit) { ([string]$Commit).Substring(0, [Math]::Min(7, ([string]$Commit).Length)) } else { 'local' }
 $numeric = (($Version -split '[^0-9]+' | Where-Object { $_ } | Select-Object -First 3) + @('0', '0', '0') | Select-Object -First 3) -join '.'
 $numeric += '.0'
-if (Test-Path $OutDir) { Remove-Item -LiteralPath $OutDir -Recurse -Force }
-$build = Join-Path $OutDir 'build'; $stage = Join-Path $OutDir 'DeviceWatch'
+# G39: never delete a caller-chosen folder. The build happens in a new, uniquely named work folder inside -OutDir;
+# finished outputs are moved next to it only if nothing of that name exists there (no overwriting, no deleting).
+$OutDir = [IO.Path]::GetFullPath($OutDir)
+$root = [IO.Path]::GetPathRoot($OutDir)
+if ($OutDir.TrimEnd('\') -eq $root.TrimEnd('\') -or $OutDir.TrimEnd('\') -ieq ([IO.Path]::GetFullPath($repo)).TrimEnd('\')) { throw 'Choose a dedicated output folder (not a drive root or the repository itself).' }
+[void][IO.Directory]::CreateDirectory($OutDir)
+$zipName = 'DeviceWatch-' + $Version + '-' + $short + '-portable.zip'
+foreach ($final in @((Join-Path $OutDir 'DeviceWatch'), (Join-Path $OutDir $zipName), (Join-Path $OutDir 'SHA256SUMS.txt'))) { if (Test-Path -LiteralPath $final) { throw ('Refusing to overwrite an existing output: ' + $final + '. Choose an empty output folder.') } }
+$work = Join-Path $OutDir ('.build-' + [guid]::NewGuid().ToString('N'))
+[void][IO.Directory]::CreateDirectory($work)
+$build = Join-Path $work 'build'; $stage = Join-Path $work 'DeviceWatch'
 [void][IO.Directory]::CreateDirectory($build); [void][IO.Directory]::CreateDirectory($stage)
 
 # ---- icon (drawn here; no binary files live in the repository) ----
@@ -78,10 +87,17 @@ $readme = "DeviceWatch Dudu $Version ($Label, commit $short)`r`n`r`nRun DeviceWa
 
 # ---- zip and checksums ----
 Add-Type -AssemblyName System.IO.Compression.FileSystem
-$zip = Join-Path $OutDir ('DeviceWatch-' + $Version + '-' + $short + '-portable.zip')
-[IO.Compression.ZipFile]::CreateFromDirectory($stage, $zip, [IO.Compression.CompressionLevel]::Optimal, $true)
+$zipWork = Join-Path $work $zipName
+[IO.Compression.ZipFile]::CreateFromDirectory($stage, $zipWork, [IO.Compression.CompressionLevel]::Optimal, $true)
+# Move the finished outputs out of the work folder (fails rather than replace anything), then remove only our own work folder.
+$zip = Join-Path $OutDir $zipName
+[IO.File]::Move($zipWork, $zip)
+[IO.Directory]::Move($stage, (Join-Path $OutDir 'DeviceWatch'))
+$stage = Join-Path $OutDir 'DeviceWatch'; $exe = Join-Path $stage 'DeviceWatch.exe'
+if ((Split-Path -Leaf $work) -match '^\.build-[0-9a-f]{32}$' -and (Split-Path -Parent $work) -eq $OutDir) { Remove-Item -LiteralPath $work -Recurse -Force }
 $sum = foreach ($f in @($zip, $exe)) { (Get-FileHash -Algorithm SHA256 -LiteralPath $f).Hash.ToLowerInvariant() + '  ' + $(if ($f -eq $exe) { 'DeviceWatch/DeviceWatch.exe' } else { Split-Path -Leaf $f }) }
-[IO.File]::WriteAllText((Join-Path $OutDir 'SHA256SUMS.txt'), (($sum -join "`n") + "`n"))
+$sums = Join-Path $OutDir 'SHA256SUMS.txt'
+$fs2 = [IO.File]::Open($sums, [IO.FileMode]::CreateNew); try { $b = [Text.Encoding]::ASCII.GetBytes((($sum -join "`n") + "`n")); $fs2.Write($b, 0, $b.Length) } finally { $fs2.Dispose() }
 Write-Output ('PACKAGE ' + $zip)
 Write-Output ('PACKAGE exe ' + $exe + ' version ' + $numeric + ' (' + $Version + '-' + $Label + '+' + $short + ')')
 $sum | ForEach-Object { Write-Output ('SHA256 ' + $_) }
