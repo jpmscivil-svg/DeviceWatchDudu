@@ -1,14 +1,17 @@
 #requires -Version 5.1
-# CLAUDE-AUTHORED probe (read-only): which request options does the public ASUS support page accept?
+# CLAUDE-AUTHORED probe (read-only): show the redirect chain of the public ASUS support page and API.
 $ErrorActionPreference = 'Continue'
-$u = 'https://www.asus.com/supportonly/' + [Uri]::EscapeDataString('ProArt Z790-CREATOR WIFI') + '/HelpDesk_Download/'
-$b = 'https://www.asus.com/supportonly/' + [Uri]::EscapeDataString('ProArt Z790-CREATOR WIFI') + '/HelpDesk_BIOS/'
-foreach ($url in @($u, $b)) { foreach ($ua in @('', 'DeviceWatch')) { foreach ($redir in @(0, 5)) {
-    try {
-        $p = @{ Uri = $url; UseBasicParsing = $true; TimeoutSec = 30; MaximumRedirection = $redir; ErrorAction = 'Stop' }
-        if ($ua) { $p.Headers = @{ 'User-Agent' = $ua } }
-        $r = Invoke-WebRequest @p
-        $t = [regex]::Match($r.Content, '(?is)<title>\s*(.*?)\s*</title>').Groups[1].Value
-        Write-Host ('ASUSREQ ok status=' + $r.StatusCode + ' len=' + $r.Content.Length + ' title=' + $t + ' ua=' + $ua + ' redir=' + $redir + ' url=' + $url)
-    } catch { Write-Host ('ASUSREQ ERR ' + $_.Exception.GetType().Name + ': ' + $_.Exception.Message + ' ua=' + $ua + ' redir=' + $redir + ' url=' + $url) }
-} } }
+$m = [Uri]::EscapeDataString('ProArt Z790-CREATOR WIFI')
+foreach ($url in @("https://www.asus.com/supportonly/$m/HelpDesk_Download/", "https://www.asus.com/supportonly/$m/HelpDesk_BIOS/",
+        "https://www.asus.com/support/api/product.asmx/GetPDOS?website=global&model=$m", "https://www.asus.com/support/api/product.asmx/GetPDDrivers?website=global&model=$m&osid=52")) {
+    $u = $url
+    for ($hop = 0; $hop -lt 5; $hop++) {
+        try {
+            $q = [Net.HttpWebRequest]::Create($u); $q.AllowAutoRedirect = $false; $q.Timeout = 30000; $q.UserAgent = 'DeviceWatch'
+            try { $r = $q.GetResponse() } catch [Net.WebException] { $r = $_.Exception.Response; if (-not $r) { throw } }
+            $code = [int]$r.StatusCode; $loc = $r.Headers['Location']; $setc = [bool]$r.Headers['Set-Cookie']; $r.Close()
+            Write-Host ('ASUSHOP ' + $hop + ' ' + $code + ' setCookie=' + $setc + ' location=' + $loc + ' <= ' + $u)
+            if ($code -ge 300 -and $code -lt 400 -and $loc) { $u = ([Uri]::new([Uri]$u, $loc)).AbsoluteUri } else { break }
+        } catch { Write-Host ('ASUSHOP ERR ' + $_.Exception.Message + ' <= ' + $u); break }
+    }
+}
