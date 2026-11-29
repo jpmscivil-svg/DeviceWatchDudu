@@ -20,7 +20,7 @@ Check 'C-P000' ($hash -eq '9d599db1b91ebee561555b57704d4f7e846afd032c16e7c82742b
 if (Section 'tape') {
     # ---- B: sanitiser ----
     $st = @{ Salt = (New-DWTapeSalt) }
-    $who = if ($env:USERNAME) { $env:USERNAME } else { 'runneradmin' }
+    $who = if ($env:USERNAME) { $env:USERNAME } else { 'exampleuser' }
     $row = [pscustomobject]@{ Name = "Sam's headphones"; InstanceId = 'USB\VID_1234&PID_5678\5&2A3B4C5D&0&1'; PrivateHardwareIds = @('USB\VID_1234&PID_5678&REV_0100'); SerialNumber = 'SN-00042-XYZ'
         ContainerId = '{4f1c2b3a-1111-2222-3333-444455556666}'; PhysicalKey = ('ab' * 32); Other = ('ab' * 32); Path = ('C:\Users\' + $who + '\AppData\Local\x.log'); Note = ('owner ' + $who + ' at C:\Users\' + $who); Mac = 'BTHENUM\{0000110b-0000-1000-8000-00805f9b34fb}_VID&0001_PID&0002\7&1A2B3C4D&0&C8D9D2AABBCC_C00000000'; Version = '10.0.26100.1' }
     $p = Protect-DWTapeValue $st $row

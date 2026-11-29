@@ -8,6 +8,8 @@ function New-DWTavilySearchProvider {
  if(-not $ApiKey -or -not $TermsApproved){return $null}
  if($ApiKey -notmatch '^tvly-[A-Za-z0-9_-]{10,200}$'){throw 'Invalid search key format.'}
  $budget=[pscustomobject]@{Remaining=$SessionLimit}
+ # The search closure below runs outside this module's scope, so it holds the recording seam as a command object.
+ $tapePoint=Get-Command Invoke-DWTapePoint
  $search={
   param([string]$Query)
   # Only public model-level queries supplied by discovery; no raw IDs or user/device names.
@@ -16,7 +18,7 @@ function New-DWTavilySearchProvider {
   $body=@{query=$Query;search_depth='basic';max_results=5;include_answer=$false;include_raw_content=$false;include_images=$false;auto_parameters=$false;include_usage=$true}|ConvertTo-Json -Compress
   # Workstream B: a recording keeps only the result addresses (Tavily permits keeping URLs); never titles, snippets or the key.
   $keep={param($x)[pscustomobject]@{results=@(@($x.results)|Select-Object -First 5|ForEach-Object{[pscustomobject]@{url=[string]$_.url;title=''}})}}
-  try{$r=Invoke-DWTapePoint -Kind 'search' -Key $Query -Keep $keep -Argument @{K=$ApiKey;B=$body} -Live {param($a)Invoke-RestMethod -Method Post -Uri 'https://api.tavily.com/search' -Headers @{Authorization=('Bearer '+$a.K)} -ContentType 'application/json' -Body $a.B -MaximumRedirection 0 -TimeoutSec 15 -ErrorAction Stop}}catch{throw 'Search unavailable, key rejected or quota exceeded.'}
+  try{$r=& $tapePoint -Kind 'search' -Key $Query -Keep $keep -Argument @{K=$ApiKey;B=$body} -Live {param($a)Invoke-RestMethod -Method Post -Uri 'https://api.tavily.com/search' -Headers @{Authorization=('Bearer '+$a.K)} -ContentType 'application/json' -Body $a.B -MaximumRedirection 0 -TimeoutSec 15 -ErrorAction Stop}}catch{throw 'Search unavailable, key rejected or quota exceeded.'}
   # Do not retain snippets, raw content, request metadata or provider response objects.
   foreach($hit in @($r.results)|Select-Object -First 5){[pscustomobject]@{Url=[string]$hit.url;Title=[string]$hit.title}}
  }.GetNewClosure()
