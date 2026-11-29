@@ -36,7 +36,7 @@ function New-ClaudeDeskTape {
     New-DWTape -Note 'synthetic desk' -Entries @(
         (New-DWTapeEntry -Kind 'inventory' -Key 'physical' -Value $inv)
         (New-DWTapeEntry -Kind 'utilities' -Key 'installed' -Value $null)
-        (New-DWTapeEntry -Kind 'platform' -Key 'host' -Value ([pscustomobject]@{ Build = 26100; Arch = 'AMD64' }) -Times 50)
+        (New-DWTapeEntry -Kind 'platform' -Key 'host' -Value ([pscustomobject]@{ Build = 26100; Arch = 'AMD64' }) -Times 2)
         (New-DWTapeEntry -Kind 'windows-update' -Key 'search' -Value $wu)
         (New-DWTapeEntry -Kind 'installed-apps' -Key 'RME MADIface USB Driver|RME MADIface USB|RME MADIface Driver|RME MADIFace' -Value @([pscustomobject]@{ Name = 'RME MADIface USB'; Publisher = 'RME'; Version = '1.0.37'; Scope = 'MakerApp' }))
         (New-DWTapeEntry -Kind 'http' -Key 'https://www.rme-audio.de/downloads.html' -Value $ClaudeRmePage)
@@ -44,7 +44,7 @@ function New-ClaudeDeskTape {
         (New-DWTapeEntry -Kind 'installed-apps' -Key 'Stream Deck|Elgato Stream Deck' -Value @([pscustomobject]@{ Name = 'Stream Deck'; Publisher = 'Elgato'; Version = '7.6.1.22093'; Scope = 'MakerApp' }))
         (New-DWTapeEntry -Kind 'http' -Key 'https://www.jabra.com/support/release-notes/release-note-jabra-direct' -Value $RecordedJabra)
         (New-DWTapeEntry -Kind 'http' -Key 'https://help.elgato.com/api/v2/help_center/en-us/sections/5162671529357/articles.json?per_page=5&sort_by=created_at&sort_order=desc' -Value $RecordedElgato)
-        (New-DWTapeEntry -Kind 'http-page' -Key 'https://www.dell.com/support/home/en-us/product-support/product/dell-u2723qe-monitor/drivers' -Value ([pscustomobject]@{ Url = 'https://www.dell.com/support/home/en-us/product-support/product/dell-u2723qe-monitor/drivers'; Content = $ClaudeDellPage }))
+        (New-DWTapeEntry -Kind 'http-page' -Key 'https://www.dell.com/support/home/en-us/product-support/product/dell-u2723qe-monitor/drivers' -Value ([pscustomobject]@{ Url = 'https://www.dell.com/support/home/en-us/product-support/product/dell-u2723qe-monitor/drivers'; Content = $ClaudeDellPage }) -Times 2)   # read by the Dell firmware provider and by discovery for the monitor driver
     )
 }
 # Hand-written expectations (Verifiable: an independently known answer for a supported check). Every card is listed by
