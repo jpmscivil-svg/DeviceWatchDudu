@@ -85,7 +85,8 @@ function Invoke-DWPublicFetchLive {
     param([string]$Url, [string]$Maker, [datetime]$DeadlineUtc = [datetime]::UtcNow.AddSeconds(20), [int]$MaxBytes = $script:MaxPageBytes, [scriptblock]$Allow = $null)
     $u = $Url
     for ($hop = 0; $hop -le 3; $hop++) {
-        if ($Allow) { if (-not (& $Allow $u)) { return $null } } elseif (-not (Test-DWOfficialSource $Maker $u)) { return $null }
+        # The first address was checked by the caller; a redirect elsewhere is refused and said so (programme: specific reasons).
+        if ($Allow) { if (-not (& $Allow $u)) { if ($hop -gt 0) { throw 'the site redirected to an address outside the maker''s official domains' }; return $null } } elseif (-not (Test-DWOfficialSource $Maker $u)) { return $null }
         $left = [int]($DeadlineUtc - [datetime]::UtcNow).TotalMilliseconds; if ($left -le 0) { return $null }
         $q = [Net.HttpWebRequest]::Create($u); $q.AllowAutoRedirect = $false; $q.Timeout = [Math]::Min(15000, $left); $q.ReadWriteTimeout = [Math]::Min(15000, $left); $q.UserAgent = 'DeviceWatch'
         $q.AutomaticDecompression = [Net.DecompressionMethods]::GZip -bor [Net.DecompressionMethods]::Deflate
@@ -94,7 +95,7 @@ function Invoke-DWPublicFetchLive {
             try { $r = $q.GetResponse() } catch [Net.WebException] { $r = $_.Exception.Response; if ($null -eq $r) { throw } }
             $code = [int]$r.StatusCode
             if ($code -ge 300 -and $code -lt 400) { $loc = [string]$r.Headers['Location']; if (-not $loc) { return $null }; $u = ([Uri]::new([Uri]$u, $loc)).AbsoluteUri; continue }
-            if ($code -ne 200 -or $r.ContentLength -gt $MaxBytes) { return $null }
+            if ($code -ne 200 -or $r.ContentLength -gt $MaxBytes) { if ($Allow) { throw $(if ($code -ne 200) { 'the site answered HTTP ' + $code + ' to an automated request' } else { 'the page is larger than DeviceWatch reads' }) }; return $null }
             $stream = $r.GetResponseStream(); $ms = New-Object IO.MemoryStream; $buf = New-Object byte[] 65536
             try {
                 while (($n = $stream.Read($buf, 0, $buf.Length)) -gt 0) {
