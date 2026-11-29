@@ -15,3 +15,9 @@ jobs:
       - uses: actions/checkout@v4   # TODO: pin to a full commit SHA
       - shell: powershell
         run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\claude\Probe-ClaudeMakers.ps1
+      - uses: actions/upload-artifact@v4   # TODO: pin to a full commit SHA
+        if: always()
+        with:
+          name: maker-probe-raw
+          path: ${{ runner.temp }}/maker-probe
+          retention-days: 14

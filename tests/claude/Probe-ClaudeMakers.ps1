@@ -1,20 +1,53 @@
 #requires -Version 5.1
-# CLAUDE-AUTHORED probe: why GPT 0.6 live maker sources failed on the runner (read-only).
+# CLAUDE-AUTHORED probe (read-only): record the real public responses of the maker sources used by the
+# 0.6 candidate so the parsers can be validated against actual schemas. Only public vendor pages are
+# fetched; no local device data is read or sent. Raw bodies are saved as a workflow artifact.
 $ErrorActionPreference = 'Continue'
-function P { param($u, $ua = 'DeviceWatch')
-    try { $r = Invoke-WebRequest -UseBasicParsing -TimeoutSec 40 -Uri $u -MaximumRedirection 5 -Headers @{ 'User-Agent' = $ua }
-        $t = [regex]::Match($r.Content, '(?is)<title>(.*?)</title>').Groups[1].Value -replace '\s+', ' '
-        Write-Output ('PROBE ' + $r.StatusCode + ' len=' + $r.Content.Length + ' final=' + $(try { $r.BaseResponse.ResponseUri.AbsoluteUri } catch { '?' }) + ' title=' + $t.Trim() + ' <= ' + $u + ' [UA ' + $ua + ']'); return $r.Content }
-    catch { Write-Output ('PROBE ERR ' + $_.Exception.Message + ' <= ' + $u + ' [UA ' + $ua + ']'); return '' } }
-$browser = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36'
-$e = P 'https://help.elgato.com/hc/en-us/sections/5162671529357-Elgato-Stream-Deck-Software-Release-Notes'
-$e2 = P 'https://help.elgato.com/hc/en-us/sections/5162671529357-Elgato-Stream-Deck-Software-Release-Notes' $browser
-Write-Output ('PROBE ELGATO titles=' + ((([regex]::Matches(($e + $e2), 'Stream Deck (\d+\.\d+(?:\.\d+)?) Release Notes') | ForEach-Object { $_.Groups[1].Value }) | Select-Object -Unique -First 5) -join ','))
-$e3 = P 'https://help.elgato.com/api/v2/help_center/en-us/sections/5162671529357/articles.json?per_page=5&sort_by=created_at&sort_order=desc'
-Write-Output ('PROBE ELGATO api titles=' + ((([regex]::Matches($e3, '"title":"([^"]+)"') | ForEach-Object { $_.Groups[1].Value }) | Select-Object -First 4) -join ' | '))
-$j = P 'https://www.jabra.com/en-gb/supportpages/jabra-direct'
-$j2 = P 'https://www.jabra.com/support/release-notes/release-note-jabra-direct'
-Write-Output ('PROBE JABRA versions=' + ((([regex]::Matches(($j + $j2), '\b\d\.\d{1,2}\.\d{5}\b') | ForEach-Object { $_.Value }) | Select-Object -Unique -First 5) -join ','))
-foreach ($os in @('52', '45', '')) { $a = P ('https://www.asus.com/support/api/product.asmx/GetPDDrivers?website=global&model=' + [Uri]::EscapeDataString('ProArt Z790-CREATOR WIFI') + $(if ($os) { '&osid=' + $os } else { '' })); Write-Output ('PROBE ASUS os=' + $os + ' head=' + ($a.Substring(0, [Math]::Min(300, $a.Length)) -replace '\s+', ' ')) }
-$os = P 'https://www.asus.com/support/api/product.asmx/GetPDOS?website=global&model=ProArt%20Z790-CREATOR%20WIFI'
-Write-Output ('PROBE ASUS GetPDOS head=' + ($os.Substring(0, [Math]::Min(600, $os.Length)) -replace '\s+', ' '))
+$out = Join-Path $env:RUNNER_TEMP 'maker-probe'; New-Item -ItemType Directory -Force -Path $out | Out-Null
+$ua = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36'
+function Get-Body { param([string]$Name, [string]$Url)
+    try {
+        $r = Invoke-WebRequest -UseBasicParsing -TimeoutSec 40 -Uri $Url -MaximumRedirection 5 -Headers @{ 'User-Agent' = $ua }
+        [IO.File]::WriteAllText((Join-Path $out ($Name + '.txt')), $r.Content, (New-Object Text.UTF8Encoding $false))
+        Write-Host ('PROBE ' + $Name + ' status=' + $r.StatusCode + ' len=' + $r.Content.Length + ' type=' + $r.Headers['Content-Type'] + ' <= ' + $Url)
+        return [string]$r.Content
+    } catch { Write-Host ('PROBE ' + $Name + ' ERR ' + $_.Exception.Message + ' <= ' + $Url); return '' }
+}
+function Show-Shape { param([string]$Name, [string]$Body)
+    try { $j = $Body | ConvertFrom-Json -ErrorAction Stop } catch { Write-Host ('SHAPE ' + $Name + ' not JSON; head=' + ($Body.Substring(0, [Math]::Min(200, $Body.Length)) -replace '\s+', ' ')); return $null }
+    Write-Host ('SHAPE ' + $Name + ' top=' + (($j.PSObject.Properties | ForEach-Object Name) -join ','))
+    if ($j.PSObject.Properties['Result'] -and $j.Result) {
+        Write-Host ('SHAPE ' + $Name + ' Result=' + (($j.Result.PSObject.Properties | ForEach-Object Name) -join ','))
+        if ($j.Result.PSObject.Properties['Obj']) {
+            $obj = @($j.Result.Obj); Write-Host ('SHAPE ' + $Name + ' Obj.count=' + $obj.Count)
+            if ($obj.Count) { Write-Host ('SHAPE ' + $Name + ' Obj[0].keys=' + (($obj[0].PSObject.Properties | ForEach-Object Name) -join ',')) }
+        }
+    }
+    return $j
+}
+$model = [Uri]::EscapeDataString('ProArt Z790-CREATOR WIFI')
+$base = 'https://www.asus.com/support/api/product.asmx/'
+$page = Get-Body 'asus-page' ('https://www.asus.com/supportonly/' + $model + '/HelpDesk_Download/')
+Write-Host ('ASUS page title=' + ([regex]::Match($page, '(?is)<title>(.*?)</title>').Groups[1].Value -replace '\s+', ' ').Trim())
+$pdid = [regex]::Match($page, '(?i)"?pdid"?\s*[:=]\s*"?(\d{3,7})').Groups[1].Value; Write-Host ('ASUS page pdid=' + $pdid)
+$os = Show-Shape 'GetPDOS' (Get-Body 'asus-getpdos' ($base + 'GetPDOS?website=global&model=' + $model))
+if (-not $os -and $pdid) { $os = Show-Shape 'GetPDOS-pdid' (Get-Body 'asus-getpdos-pdid' ($base + 'GetPDOS?website=global&model=' + $model + '&pdid=' + $pdid)) }
+if ($os -and $os.PSObject.Properties['Result'] -and $os.Result) { foreach ($e in @($os.Result.Obj)) { Write-Host ('ASUS OS entry ' + ($e | ConvertTo-Json -Compress -Depth 3)) } }
+foreach ($id in @('52', '45')) {
+    $d = Show-Shape ('GetPDDrivers-' + $id) (Get-Body ('asus-getpddrivers-' + $id) ($base + 'GetPDDrivers?website=global&model=' + $model + '&osid=' + $id))
+    if (-not $d -and $pdid) { $d = Show-Shape ('GetPDDrivers-pdid-' + $id) (Get-Body ('asus-getpddrivers-pdid-' + $id) ($base + 'GetPDDrivers?website=global&model=' + $model + '&osid=' + $id + '&pdid=' + $pdid)) }
+    if ($d -and $d.PSObject.Properties['Result'] -and $d.Result) {
+        foreach ($g in @($d.Result.Obj)) {
+            $files = if ($g.PSObject.Properties['Files']) { @($g.Files) } else { @() }
+            Write-Host ('ASUS ' + $id + ' group name=' + $(if ($g.PSObject.Properties['Name']) { $g.Name } else { '?' }) + ' files=' + $files.Count + ' groupKeys=' + (($g.PSObject.Properties | ForEach-Object Name) -join ','))
+            if ($files.Count) { $f = $files[0]; Write-Host ('ASUS ' + $id + '   file keys=' + (($f.PSObject.Properties | ForEach-Object Name) -join ',') + ' | Version=' + $f.Version + ' | Title=' + $f.Title + ' | ReleaseDate=' + $f.ReleaseDate + ' | IsRelease=' + $(if ($f.PSObject.Properties['IsRelease']) { $f.IsRelease } else { 'n/a' })) }
+        }
+    }
+}
+$e = Get-Body 'elgato-api' 'https://help.elgato.com/api/v2/help_center/en-us/sections/5162671529357/articles.json?per_page=5&sort_by=created_at&sort_order=desc'
+$ej = Show-Shape 'Elgato' $e
+if ($ej -and $ej.PSObject.Properties['articles']) { foreach ($a in @($ej.articles)) { Write-Host ('ELGATO article title=' + $a.title + ' | url=' + $a.html_url + ' | draft=' + $a.draft + ' | created=' + $a.created_at) } }
+$j = Get-Body 'jabra-release-notes' 'https://www.jabra.com/support/release-notes/release-note-jabra-direct'
+$jt = [Net.WebUtility]::HtmlDecode(($j -replace '(?is)<script.*?</script>|<style.*?</style>', ' ' -replace '<[^>]+>', ' ')) -replace '\s+', ' '
+foreach ($m in [regex]::Matches($jt, '.{0,80}\b\d\.\d{1,2}\.\d{5}\b.{0,40}') | Select-Object -First 6) { Write-Host ('JABRA ctx: ' + $m.Value) }
+Write-Host ('JABRA "Release version" labels=' + ([regex]::Matches($jt, '(?i)Release version').Count))
