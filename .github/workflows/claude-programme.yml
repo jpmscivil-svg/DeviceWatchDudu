@@ -1,0 +1,21 @@
+# CLAUDE-AUTHORED: fast gate for the accelerated programme (synthetic and recorded-public fixtures only).
+name: Claude programme gate
+on:
+  push:
+    branches: ['dev/gpt-0.7']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  programme:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683   # v4.2.2, pinned
+        with:
+          persist-credentials: false
+      - name: Programme gate (fail-closed)
+        shell: powershell
+        run: |
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\claude\Test-ClaudeProgramme.ps1 -RepoRoot .
+          if ($LASTEXITCODE -ne 0) { throw "Programme gate failed (exit $LASTEXITCODE)" }

@@ -1,4 +1,5 @@
 ﻿Set-StrictMode -Version 2.0
+Import-Module (Join-Path $PSScriptRoot 'DeviceWatch.Tape.psm1')   # Workstream B: record/replay seam
 # Requests use static public project endpoints. No inventory is uploaded.
 $script:Support = @(
  @{ Pattern='\bDell\b|Alienware'; Name='Dell'; Url='https://www.dell.com/support/home/en-us' },
@@ -149,6 +150,10 @@ function Test-DWProviderStop {
 }
 function Get-DeviceWatchUtilities {
  [CmdletBinding()] param([hashtable]$ProgressState)
+ Invoke-DWTapePoint -Kind 'utilities' -Key 'installed' -Argument $PSBoundParameters -Live { param($a) Get-DWUtilitiesLive @a }
+}
+function Get-DWUtilitiesLive {
+ [CmdletBinding()] param([hashtable]$ProgressState)
  $seen=@{}; $results=New-Object 'System.Collections.Generic.List[object]'
  $roots=@('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall','HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall','HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall','HKCU:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall')
  foreach ($root in $roots) {
@@ -216,7 +221,7 @@ function Update-DeviceWatchUtilities {
     [Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
     $requestTimeout=$TimeoutSeconds
     if ($null -ne $ProgressState -and $ProgressState.ContainsKey('DeadlineUtc')) { $requestTimeout=[int][Math]::Max(1,[Math]::Min($requestTimeout,[Math]::Ceiling(([datetime]$ProgressState.DeadlineUtc-[datetime]::UtcNow).TotalSeconds))) }
-    $cache[$repo]=Invoke-RestMethod -Uri $endpoint -Method Get -Headers $headers -TimeoutSec $requestTimeout -ErrorAction Stop
+    $cache[$repo]=Invoke-DWTapePoint -Kind 'http-json' -Key $endpoint -Argument @{U=$endpoint;H=$headers;T=$requestTimeout} -Live { param($a) Invoke-RestMethod -Uri $a.U -Method Get -Headers $a.H -TimeoutSec $a.T -ErrorAction Stop }
    }
    $release=$cache[$repo]
    $tag=Get-DWText (Get-DWProperty $release 'tag_name') 80
@@ -325,10 +330,12 @@ function Invoke-DWCatalogGet {
  # Public pages are cached in memory for this app session (shared by scan and per-device workers).
  $cache=Get-DWOnlineCache
  $hit=$null
- if (-not $Fresh -and -not $script:DWCacheRefresh -and $cache.TryGetValue($Url,[ref]$hit) -and ([datetime]::UtcNow - $hit.Item2).TotalMinutes -lt 30) { return [string]$hit.Item1 }
+ $replay=Test-DWTapeReplay   # a replay never reads (or fills) the live in-memory cache
+ if (-not $replay -and -not $Fresh -and -not $script:DWCacheRefresh -and $cache.TryGetValue($Url,[ref]$hit) -and ([datetime]::UtcNow - $hit.Item2).TotalMinutes -lt 30) { return [string]$hit.Item1 }
  [Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
  # The page text is parsed in English, so English is asked for; the client name stays DeviceWatch.
- $content=[string](Invoke-WebRequest -Uri $Url -UseBasicParsing -TimeoutSec ([Math]::Max(1,$TimeoutSec)) -Headers @{ 'User-Agent'='DeviceWatch'; 'Accept-Language'='en-US,en;q=0.8' } -ErrorAction Stop).Content
+ $content=[string](Invoke-DWTapePoint -Kind 'http' -Key $Url -Argument @{Url=$Url;T=$TimeoutSec} -Live { param($a) [string](Invoke-WebRequest -Uri $a.Url -UseBasicParsing -TimeoutSec ([Math]::Max(1,$a.T)) -Headers @{ 'User-Agent'='DeviceWatch'; 'Accept-Language'='en-US,en;q=0.8' } -ErrorAction Stop).Content })
+ if ($replay) { return $content }
  # An empty search page is not remembered: the retry and the next check must ask the catalog again.
  if ($content.Length -lt 4MB -and -not ($Url -match 'Search\.aspx' -and (Get-DWCatalogPaging $content).Total -eq 0)) { $cache[$Url]=[Tuple]::Create($content,[datetime]::UtcNow) }
  return $content
@@ -355,6 +362,10 @@ function Get-DWHostPlatform {
  if ($null -ne $script:DWHostPlatform) { return $script:DWHostPlatform }
  # CLAUDE (G25): the acceptance replay supplies the exported platform; every provider reads it here.
  $o=[AppDomain]::CurrentDomain.GetData('DeviceWatch.PlatformOverride'); if ($null -ne $o) { return $o }
+ if ((Get-DWTapeMode) -ne 'Off') { return (Invoke-DWTapePoint -Kind 'platform' -Key 'host' -Live { param($a) Get-DWHostPlatformLive }) }
+ return (Get-DWHostPlatformLive)
+}
+function Get-DWHostPlatformLive {
  $build=0; try { $build=[int](Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -Name CurrentBuildNumber -ErrorAction Stop).CurrentBuildNumber } catch { $build=[Environment]::OSVersion.Version.Build }
  $arch=if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { [string]$env:PROCESSOR_ARCHITECTURE }
  return [pscustomobject]@{ Build=$build; Arch=$arch.ToUpperInvariant() }
@@ -447,7 +458,7 @@ function Get-DWCatalogSearch {
  foreach ($pause in @(5, 20)) {
   if ((Get-DWCatalogPaging $html).Total -ne 0) { break }
   $wait=[Math]::Max(0,[Math]::Min($pause, 30-[int]$PauseLedger['spent'])); $left=if ($null -ne $Deadline) { ([datetime]$Deadline - [datetime]::UtcNow).TotalSeconds } else { [double]::MaxValue }; if ($left -le $wait + 1) { break }
-  if ($wait -gt 0) { $PauseLedger['spent']=[int]$PauseLedger['spent']+$wait; if ($null -ne $script:DWCatalogSleep) { & $script:DWCatalogSleep $wait } elseif ($null -eq $script:DWCatalogFetcher) { Start-Sleep -Seconds $wait } }
+  if ($wait -gt 0) { $PauseLedger['spent']=[int]$PauseLedger['spent']+$wait; if ($null -ne $script:DWCatalogSleep) { & $script:DWCatalogSleep $wait } elseif ($null -eq $script:DWCatalogFetcher -and -not (Test-DWTapeReplay)) { Start-Sleep -Seconds $wait } }
   $t=Get-DWRequestTimeout $Deadline $TimeoutSec; if ($t -gt 0) { $html=Invoke-DWCatalogGet $url $t -Fresh } }
  $rows=New-Object 'System.Collections.Generic.List[object]'; $pageRows=Get-DWCatalogRows $html; foreach ($r in $pageRows) { $rows.Add($r) }   # Get-DWCatalogRows returns one array object; @() would nest it
  $paging=Get-DWCatalogPaging $html; $read=1; $total=$paging.Total; $pages=$paging.Pages; $consistent=$true
@@ -985,7 +996,7 @@ function Save-DeviceWatchDownload {
  if ($name -notmatch '^[A-Za-z0-9_.-]{3,160}$') { throw 'Unexpected file name.' }
  if ($MaxBytes -le 0) { $MaxBytes=if ($name -match '\.exe$') { 3GB } else { 200MB } }
  if (-not $Folder) { $Folder=Join-Path ([Environment]::GetFolderPath('UserProfile')) 'Downloads\DeviceWatch' }
- if (-not $StagingRoot) { $StagingRoot=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'DeviceWatch\staging' }
+ if (-not $StagingRoot) { $StagingRoot=Join-Path $(if ($env:DEVICEWATCH_DATA_ROOT) { $env:DEVICEWATCH_DATA_ROOT } else { [Environment]::GetFolderPath('LocalApplicationData') }) 'DeviceWatch\staging' }
  # Private, unique staging folder: nothing is visible in Downloads until it has been verified.
  $stage=Join-Path $StagingRoot ([guid]::NewGuid().ToString('N')); [void][IO.Directory]::CreateDirectory($stage)
  $partial=Join-Path $stage $name

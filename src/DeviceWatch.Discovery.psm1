@@ -13,7 +13,7 @@ function New-DWManufacturerProvider {
 }
 function Invoke-DWSourceDiscovery {
  [CmdletBinding()]
- param([string]$Maker,[string]$Model,[ValidateSet('Driver','Firmware','MakerApp','Support')][string]$Scope,[string[]]$KnownUrls=@(),$SearchProvider,[scriptblock]$Fetcher,[scriptblock]$Extractor,[scriptblock]$Verifier,[string]$RegistryPath=(Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'DeviceWatch\sources.json'),[string[]]$ExcludedUrls=@())
+ param([string]$Maker,[string]$Model,[ValidateSet('Driver','Firmware','MakerApp','Support')][string]$Scope,[string[]]$KnownUrls=@(),$SearchProvider,[scriptblock]$Fetcher,[scriptblock]$Extractor,[scriptblock]$Verifier,[string]$RegistryPath=(Join-Path $(if ($env:DEVICEWATCH_DATA_ROOT) { $env:DEVICEWATCH_DATA_ROOT } else { [Environment]::GetFolderPath('LocalApplicationData') }) 'DeviceWatch\sources.json'),[string[]]$ExcludedUrls=@())
  # Caller must supply an approved public product label, not a raw PnP/Bluetooth display name.
  $key=Get-DWSourceKey $Maker $Model $Scope
  $state=Read-DWSourceRegistry $RegistryPath;$saved=$state.Records[$key]

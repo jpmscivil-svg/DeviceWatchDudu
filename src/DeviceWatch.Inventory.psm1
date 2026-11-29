@@ -1,5 +1,6 @@
 ﻿# Local inventory and Windows Update metadata only. No collected data is persisted.
 Set-StrictMode -Version 2.0
+Import-Module (Join-Path $PSScriptRoot 'DeviceWatch.Tape.psm1')   # Workstream B: record/replay seam
 function Get-DWValue {
     param($Object,[string]$Name,$Default=$null)
     if ($null -eq $Object) { return $Default }
@@ -77,6 +78,11 @@ function Get-DWCategory {
     return 'Other devices'
 }
 function Get-DeviceWatchInventory {
+    # Workstream B: the inventory is one recorded input (sanitised); in replay nothing is read from this PC.
+    [CmdletBinding()] param([hashtable]$ProgressState,[byte[]]$IdentityKey,[switch]$PreserveComponents)
+    Invoke-DWTapePoint -Kind 'inventory' -Key $(if ($PreserveComponents) { 'physical' } else { 'all' }) -Argument $PSBoundParameters -Live { param($a) Get-DWInventoryLive @a }
+}
+function Get-DWInventoryLive {
     [CmdletBinding()] param([hashtable]$ProgressState,[byte[]]$IdentityKey,[switch]$PreserveComponents)
     if (-not $IdentityKey -or $IdentityKey.Length -ne 32) {
         $IdentityKey=New-Object byte[] 32; $rng=[Security.Cryptography.RandomNumberGenerator]::Create()
@@ -361,6 +367,12 @@ function Get-DWWindowsUpdateDriverPolicy {
     [pscustomobject]@{ Restricted=($reasons.Count -gt 0); Reason=($reasons -join '; ') }
 }
 function Search-DeviceWatchUpdates {
+    [CmdletBinding()]
+    param([hashtable]$ProgressState,[ValidateRange(5,600)][int]$TimeoutSeconds=120,[scriptblock]$SessionFactory,[scriptblock]$PolicyReader)
+    if ($SessionFactory -or $PolicyReader) { return (Search-DWUpdatesLive @PSBoundParameters) }   # unit tests drive the live code directly
+    Invoke-DWTapePoint -Kind 'windows-update' -Key 'search' -Argument $PSBoundParameters -Live { param($a) Search-DWUpdatesLive @a }
+}
+function Search-DWUpdatesLive {
     [CmdletBinding()]
     param([hashtable]$ProgressState,[ValidateRange(5,600)][int]$TimeoutSeconds=120,[scriptblock]$SessionFactory,[scriptblock]$PolicyReader)
     $notices=New-Object 'System.Collections.Generic.List[string]';$updates=New-Object 'System.Collections.Generic.List[object]'
@@ -778,6 +790,12 @@ function Merge-DWIdenticalRows {
 # failure (or a hung search) can only end that process. Results come back on stdout as JSON.
 # ---------------------------------------------------------------------------------------------
 function Invoke-DeviceWatchUpdateSearchIsolated {
+    # The same recorded input as the in-process search: in replay no child process is started.
+    [CmdletBinding()]
+    param([hashtable]$ProgressState,[ValidateRange(5,600)][int]$TimeoutSeconds=120)
+    Invoke-DWTapePoint -Kind 'windows-update' -Key 'search' -Argument $PSBoundParameters -Live { param($a) Invoke-DWUpdateSearchIsolatedLive @a }
+}
+function Invoke-DWUpdateSearchIsolatedLive {
     [CmdletBinding()]
     param([hashtable]$ProgressState,[ValidateRange(5,600)][int]$TimeoutSeconds=120)
     $notices=New-Object 'System.Collections.Generic.List[string]';$checkedAt=[datetime]::UtcNow.ToString('o')

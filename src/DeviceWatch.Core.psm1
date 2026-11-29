@@ -9,7 +9,7 @@ Import-Module (Join-Path $PSScriptRoot 'DeviceWatch.ProviderPipeline.psm1')
 
 # Random local key; never part of an inventory or public source.
 function Get-DWLocalIdentityKey {
-    param([string]$Path = (Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'DeviceWatch\identity.key'))
+    param([string]$Path = (Join-Path $(if ($env:DEVICEWATCH_DATA_ROOT) { $env:DEVICEWATCH_DATA_ROOT } else { [Environment]::GetFolderPath('LocalApplicationData') }) 'DeviceWatch\identity.key'))
     $key=New-Object byte[] 32; $rng=[Security.Cryptography.RandomNumberGenerator]::Create()
     try { $rng.GetBytes($key) } finally { $rng.Dispose() }
     $lock=$null; $temporary=$null
@@ -141,7 +141,7 @@ function Get-DeviceWatchScan {
 }
 
 function Get-DeviceWatchPreferencesPath {
-    Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'DeviceWatch\preferences.json'
+    Join-Path $(if ($env:DEVICEWATCH_DATA_ROOT) { $env:DEVICEWATCH_DATA_ROOT } else { [Environment]::GetFolderPath('LocalApplicationData') }) 'DeviceWatch\preferences.json'
 }
 
 function Read-DeviceWatchPreferences {

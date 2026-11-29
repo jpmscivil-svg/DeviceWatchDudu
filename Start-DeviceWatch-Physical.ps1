@@ -15,7 +15,7 @@ Import-Module (Join-Path $PSScriptRoot 'src\DeviceWatch.SourceMemory.psm1')
 $xr=New-Object Xml.XmlNodeReader $xaml;try {$window=[Windows.Markup.XamlReader]::Load($xr)}finally {$xr.Close()}
 $c=@{};foreach ($name in 'Headline','Summary','Online','Scan','Cancel','Specs','Search','Internal','Ignored','Devices','DetailName','DetailResult','Check','Ignore','Evidence','Open','Download','Remember','Forget','Progress','Status') {$c[$name]=$window.FindName($name);if (-not $c[$name]) {throw ('Missing control: '+$name)}}
 $script:state=@{Rows=@();Makers=@{};Cards=@();Visible=$null;Groups=@{};Ignored=@{};Result=$null;Busy=$false;Async=$null;Worker=$null;Runspace=$null;Progress=$null;Mode='';Target=$null;Closing=$false}
-$script:prefPath=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'DeviceWatch\physical-preferences.json'
+$script:prefPath=Join-Path $(if ($env:DEVICEWATCH_DATA_ROOT) { $env:DEVICEWATCH_DATA_ROOT } else { [Environment]::GetFolderPath('LocalApplicationData') }) 'DeviceWatch\physical-preferences.json'
 if (-not ($Demo -or $SmokeTest)) {foreach ($id in @((Read-DeviceWatchPreferences -Path $script:prefPath).IgnoredIds)) {$script:state.Ignored[$id]=$true}}
 function Value($o,[string]$n,$default='') {if ($null -ne $o) {$p=$o.PSObject.Properties[$n];if ($p -and $null -ne $p.Value) {return $p.Value}};return $default}
 function PreferenceId($card) {# Container/component namespace is included in stable digest; no raw identifier is persisted.

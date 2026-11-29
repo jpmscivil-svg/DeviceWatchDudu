@@ -5,6 +5,7 @@
 # - Discovered pages go through release extraction and deterministic verification before any claim.
 # - Only public model labels reach a search provider; user-defined or identifying names never do.
 Set-StrictMode -Version 2.0
+Import-Module (Join-Path $PSScriptRoot 'DeviceWatch.Tape.psm1')   # Workstream B: record/replay seam
 Import-Module (Join-Path $PSScriptRoot 'DeviceWatch.SourceRegistry.psm1')
 Import-Module (Join-Path $PSScriptRoot 'DeviceWatch.Discovery.psm1')
 Import-Module (Join-Path $PSScriptRoot 'DeviceWatch.SearchTavily.psm1')
@@ -12,7 +13,7 @@ Import-Module (Join-Path $PSScriptRoot 'DeviceWatch.ReleaseFacts.psm1')
 $script:ProfileMaker = @{ RME = 'RME'; FaderPort = 'PreSonus'; StreamDeck = 'Elgato'; Jabra = 'Jabra'; Axiom = 'M-Audio'; TeVirtualMIDI = 'teVirtualMIDI'; 'ASUS board' = 'ASUS' }
 $script:KnownMakers = @('NVIDIA', 'ASUS', 'Samsung', 'RME', 'PreSonus', 'Elgato', 'Jabra', 'M-Audio', 'teVirtualMIDI')
 $script:MaxPageBytes = 8000000
-function Get-DWDefaultRegistryPath { Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'DeviceWatch\sources.json' }
+function Get-DWDefaultRegistryPath { Join-Path $(if ($env:DEVICEWATCH_DATA_ROOT) { $env:DEVICEWATCH_DATA_ROOT } else { [Environment]::GetFolderPath('LocalApplicationData') }) 'DeviceWatch\sources.json' }
 function Get-DWSourceScope([string]$Scope) { switch ($Scope) { 'Driver' { 'Driver' } 'Firmware' { 'Firmware' } 'MakerApp' { 'MakerApp' } default { 'Support' } } }
 function Test-DWSearchSafeLabel {
     # G23: a label may leave the PC only if it looks like a public product name: no possessives, e-mail,
@@ -52,7 +53,7 @@ function Get-DeviceWatchRememberedSource {
     $state = Read-DWSourceRegistry $RegistryPath
     if ($state.Records.ContainsKey($key)) { return $state.Records[$key] } else { return $null }
 }
-function Get-DWSearchSettingsPath { Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'DeviceWatch\search-settings.json' }
+function Get-DWSearchSettingsPath { Join-Path $(if ($env:DEVICEWATCH_DATA_ROOT) { $env:DEVICEWATCH_DATA_ROOT } else { [Environment]::GetFolderPath('LocalApplicationData') }) 'DeviceWatch\search-settings.json' }
 function Get-DeviceWatchSearchProvider {
     # Off unless the user has run tools/Set-DeviceWatchSearchKey.ps1: own Tavily key (DPAPI-protected for this
     # Windows user) and an explicit record that they accepted Tavily's terms.
@@ -68,6 +69,12 @@ function Get-DeviceWatchSearchProvider {
     } catch { return $null }
 }
 function Invoke-DWPublicFetch {
+    param([string]$Url, [string]$Maker, [datetime]$DeadlineUtc = [datetime]::UtcNow.AddSeconds(20), [int]$MaxBytes = $script:MaxPageBytes)
+    # Workstream B: a fetched official page (final address + text) is one recorded input. Domain checks still run first.
+    if (-not (Test-DWOfficialSource $Maker $Url)) { return $null }
+    Invoke-DWTapePoint -Kind 'http-page' -Key $Url -Argument @{ Url = $Url; Maker = $Maker; DeadlineUtc = $DeadlineUtc; MaxBytes = $MaxBytes } -Live { param($a) Invoke-DWPublicFetchLive @a }
+}
+function Invoke-DWPublicFetchLive {
     # G22: each redirect hop is checked against the maker's official domains BEFORE it is requested (at most 3);
     # the body is streamed with a hard byte limit and an overall deadline; the final address is returned.
     param([string]$Url, [string]$Maker, [datetime]$DeadlineUtc = [datetime]::UtcNow.AddSeconds(20), [int]$MaxBytes = $script:MaxPageBytes)

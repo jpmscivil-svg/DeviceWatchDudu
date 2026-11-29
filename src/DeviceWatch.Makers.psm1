@@ -1,5 +1,6 @@
 ﻿# Publisher adapters. No device identifiers, serials or registry data are sent online.
 Set-StrictMode -Version 2.0
+Import-Module (Join-Path $PSScriptRoot 'DeviceWatch.Tape.psm1')   # Workstream B: record/replay seam
 Import-Module (Join-Path $PSScriptRoot 'DeviceWatch.MakerEvidence.psm1')
 # Reuse the existing 0.5.2 publisher implementation, not a second RME parser.
 Import-Module (Join-Path $PSScriptRoot 'DeviceWatch.AsusInfMap.psm1')
@@ -168,9 +169,9 @@ function Invoke-DWMakerPage {
  $timeout=15
  if ($ProgressState -and $ProgressState.ContainsKey('DeadlineUtc')) { $timeout=[int][Math]::Min(15,[Math]::Floor(([datetime]$ProgressState.DeadlineUtc-[datetime]::UtcNow).TotalSeconds));if ($timeout -lt 1) { throw 'Deadline exceeded' } }
  # Redirects are disabled here. A changed publisher endpoint must be verified before adding it.
- $r=Invoke-WebRequest -Uri $Url -UseBasicParsing -MaximumRedirection 0 -TimeoutSec $timeout -Headers @{'User-Agent'='DeviceWatch'} -ErrorAction Stop
- if ([int]$r.StatusCode -ne 200 -or ([string]$r.Content).Length -gt 8000000) { throw 'Unexpected publisher response.' }
- $Cache[$Url]=@{At=[datetime]::UtcNow;Html=[string]$r.Content};return [string]$r.Content
+ $html=[string](Invoke-DWTapePoint -Kind 'http' -Key $Url -Argument @{U=$Url;T=$timeout} -Live { param($a) $r=Invoke-WebRequest -Uri $a.U -UseBasicParsing -MaximumRedirection 0 -TimeoutSec $a.T -Headers @{'User-Agent'='DeviceWatch'} -ErrorAction Stop
+  if ([int]$r.StatusCode -ne 200 -or ([string]$r.Content).Length -gt 8000000) { throw 'Unexpected publisher response.' }; [string]$r.Content })
+ $Cache[$Url]=@{At=[datetime]::UtcNow;Html=$html};return $html
 }
 function Get-DeviceWatchMakerFinding {
  [CmdletBinding()]
@@ -288,8 +289,8 @@ function Get-DeviceWatchAsusBoardPackages {
    if ($ProgressState.ContainsKey('CancelRequested') -and $ProgressState.CancelRequested) {throw 'Cancelled'}
    if ($Fetcher) {return [string](& $Fetcher $url)}
    $t=15;if ($ProgressState.ContainsKey('DeadlineUtc')) {$t=[int][Math]::Min(15,[Math]::Floor(([datetime]$ProgressState.DeadlineUtc-[datetime]::UtcNow).TotalSeconds));if ($t -lt 1) {throw 'Deadline'}}
-   $r=Invoke-WebRequest -Uri $url -UseBasicParsing -MaximumRedirection 0 -TimeoutSec $t -ErrorAction Stop
-   if ([int]$r.StatusCode -ne 200 -or ([string]$r.Content).Length -gt 8000000) {throw 'Unexpected response'};return [string]$r.Content
+   return [string](Invoke-DWTapePoint -Kind 'http' -Key $url -Argument @{U=$url;T=$t} -Live { param($a) $r=Invoke-WebRequest -Uri $a.U -UseBasicParsing -MaximumRedirection 0 -TimeoutSec $a.T -ErrorAction Stop
+    if ([int]$r.StatusCode -ne 200 -or ([string]$r.Content).Length -gt 8000000) {throw 'Unexpected response'};[string]$r.Content })
   }
   $html=& $read $page
   $title=[regex]::Match($html,'(?is)<title>\s*(.*?)\s*</title>').Groups[1].Value

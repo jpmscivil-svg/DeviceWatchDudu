@@ -17,7 +17,9 @@ function Get-DWPPValue($o, [string]$n, $d = $null) { if ($null -ne $o) { $p = $o
 # from it is used; otherwise the package version is used only when exactly one version remains. '' = not established.
 function Select-DWInstalledPackageVersion {
     param([object[]]$Apps = @(), [string[]]$DriverDates = @())
-    $keep = @(foreach ($a in @($Apps)) {
+    # A plain loop: "return" inside @(...) would discard its value and return nothing at all.
+    $keep = New-Object 'System.Collections.Generic.List[object]'
+    foreach ($a in @($Apps)) {
         if ($null -eq $a) { continue }
         $text = ([string](Get-DWPPValue $a 'Name' '')) + ' ' + ([string](Get-DWPPValue $a 'Version' ''))
         $m = [regex]::Match($text, '(\d{1,2})/(\d{1,2})/(\d{4})\s+(\d+(?:\.\d+){1,3})')
@@ -28,8 +30,8 @@ function Select-DWInstalledPackageVersion {
             # dated or not, can be trusted to say what is installed.
             if ($iso -notin @($DriverDates)) { return '' }
         }
-        $a
-    })
+        $keep.Add($a)
+    }
     $v = @($keep | ForEach-Object { $t = [string](Get-DWPPValue $_ 'Version' ''); $mm = [regex]::Match($t, '\d+(?:\.\d+){1,3}$'); if ($mm.Success) { $mm.Value } } | Select-Object -Unique)
     if ($v.Count -eq 1) { return $v[0] }
     return ''
@@ -51,7 +53,7 @@ function New-DeviceWatchCheckContext {
     if (-not $WindowsBuild) { $WindowsBuild = [int]$host0.Build }
     if (-not $Architecture) { $Architecture = [string]$host0.Arch }
     $Architecture = $Architecture.ToUpperInvariant()
-    if (-not $RegistryPath) { $RegistryPath = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'DeviceWatch\sources.json' }
+    if (-not $RegistryPath) { $RegistryPath = Join-Path $(if ($env:DEVICEWATCH_DATA_ROOT) { $env:DEVICEWATCH_DATA_ROOT } else { [Environment]::GetFolderPath('LocalApplicationData') }) 'DeviceWatch\sources.json' }
     [pscustomobject]@{ ProgressState = $ProgressState; BoardMaker = $BoardMaker; BoardProduct = $BoardProduct; WindowsBuild = $WindowsBuild; Architecture = $Architecture; InstalledReader = $InstalledReader; Fetcher = $Fetcher; PageFetcher = $PageFetcher; SearchProvider = $SearchProvider; RegistryPath = $RegistryPath; PreserveComponents = [bool]$PreserveComponents; Refresh = [bool]$Refresh; DiscoveryCards = $DiscoveryCards; PhysicalBudgetSeconds = $PhysicalBudgetSeconds; Cache = @{}; PlatformOverride = $override }
 }
 function Use-DWPlatform($ctx, [scriptblock]$Body) {

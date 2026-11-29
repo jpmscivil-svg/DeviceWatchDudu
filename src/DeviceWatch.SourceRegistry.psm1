@@ -28,7 +28,7 @@ function ConvertTo-DWSourceRecord {
  [pscustomobject]@{Key=$key;Maker=[string]$Record.Maker;Model=[string]$Record.Model;Scope=[string]$Record.Scope;Url=[string]$Record.Url;Recipe=[string]$Record.Recipe;VerifiedAt=$checked.ToUniversalTime().ToString('o');ConfirmedBy=[string]$Record.ConfirmedBy;Failures=$fails}
 }
 function Read-DWSourceRegistry {
- param([string]$Path=(Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'DeviceWatch\sources.json'))
+ param([string]$Path=(Join-Path $(if ($env:DEVICEWATCH_DATA_ROOT) { $env:DEVICEWATCH_DATA_ROOT } else { [Environment]::GetFolderPath('LocalApplicationData') }) 'DeviceWatch\sources.json'))
  $found=$false
  foreach($file in @($Path,($Path+'.bak'))) {
   if (-not [IO.File]::Exists($file)) {continue};$found=$true
@@ -47,7 +47,7 @@ function Read-DWSourceRegistry {
 }
 function Update-DWSourceRegistry {
  [CmdletBinding()]
- param([Parameter(Mandatory=$true)][scriptblock]$Mutate,[string]$Path=(Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'DeviceWatch\sources.json'))
+ param([Parameter(Mandatory=$true)][scriptblock]$Mutate,[string]$Path=(Join-Path $(if ($env:DEVICEWATCH_DATA_ROOT) { $env:DEVICEWATCH_DATA_ROOT } else { [Environment]::GetFolderPath('LocalApplicationData') }) 'DeviceWatch\sources.json'))
  $Path=[IO.Path]::GetFullPath($Path);$dir=[IO.Path]::GetDirectoryName($Path);[void][IO.Directory]::CreateDirectory($dir)
  # Serialize read-modify-write within and across runspaces. Lock file is never a data source.
  $lock=$null;$temp=$null

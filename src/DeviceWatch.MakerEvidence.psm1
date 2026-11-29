@@ -1,6 +1,12 @@
 ﻿# Read-only maker evidence primitives. Not an online adapter; parsers must be validated per vendor.
 Set-StrictMode -Version 2.0
+Import-Module (Join-Path $PSScriptRoot 'DeviceWatch.Tape.psm1')   # Workstream B: record/replay seam
 function Get-DeviceWatchInstalledMakerApps {
+    [CmdletBinding()]
+    param([Parameter(Mandatory=$true)][string[]]$ExactNames,[Parameter(Mandatory=$true)][string[]]$ExactPublishers)
+    Invoke-DWTapePoint -Kind 'installed-apps' -Key (@($ExactNames) -join '|') -Argument $PSBoundParameters -Live { param($a) Get-DWInstalledMakerAppsLive @a }
+}
+function Get-DWInstalledMakerAppsLive {
     [CmdletBinding()]
     param([Parameter(Mandatory=$true)][string[]]$ExactNames,[Parameter(Mandatory=$true)][string[]]$ExactPublishers)
     $results=New-Object 'System.Collections.Generic.List[object]'
