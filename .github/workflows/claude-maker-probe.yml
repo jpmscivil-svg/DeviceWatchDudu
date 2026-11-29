@@ -10,7 +10,7 @@ permissions:
 jobs:
   probe:
     runs-on: windows-latest
-    timeout-minutes: 8
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4   # TODO: pin to a full commit SHA
       - shell: powershell
