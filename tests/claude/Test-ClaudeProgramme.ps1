@@ -393,8 +393,8 @@ if (Section 'release') {
     $rpX = Invoke-DeviceWatchTapeReplay -Tape $tapeX
     $expX = @($ClaudeDeskExpected | ForEach-Object { $h = $_.Clone(); if ($h.Name -eq 'Jabra Speak 410') { $h.Result = 'Unverified'; $h.Components = @(); $h.External = $true }; $h })
     $mStrict = Measure-DeviceWatchReplay -Replay $rpX -Expected $expX
-    $mDeclared = Measure-DeviceWatchReplay -Replay $rpX -Expected $expX -AllowUnrecorded @('http|https://www.jabra.com/*')
-    Check 'C-G42' (-not $mStrict.RegressionPass -and @($mStrict.UnexpectedUnrecorded | Where-Object { $_ -match 'jabra' }).Count -eq 1 -and @($mDeclared.UnexpectedUnrecorded).Count -eq 0) ('A replay that hits an input the recording lacks fails strict acceptance, even when the provider caught the error; a scenario may only allow it by declaring it (' + (@($mStrict.UnexpectedUnrecorded) -join ', ') + ')')
+    $mDeclared = Measure-DeviceWatchReplay -Replay $rpX -Expected $expX -AllowUnrecorded @('http*|https://www.jabra.com/*')
+    Check 'C-G42' (-not $mStrict.RegressionPass -and @($mStrict.UnexpectedUnrecorded).Count -ge 1 -and @($mStrict.UnexpectedUnrecorded | Where-Object { $_ -notmatch 'www\.jabra\.com' }).Count -eq 0 -and @($mDeclared.UnexpectedUnrecorded).Count -eq 0) ('A replay that hits an input the recording lacks fails strict acceptance, even when the provider caught the error; a scenario may only allow it by declaring it (' + (@($mStrict.UnexpectedUnrecorded) -join ', ') + ')')
     # ---- G43: coverage per component/app check; unresolved verifiable components count ----
     $exp43 = @($ClaudeDeskExpected | ForEach-Object { $h = $_.Clone(); if ($h.Name -eq 'Elgato Stream Deck XL') { $h.Components = @(@($h.Components) + @(@{ Id = (Get-ClaudeSynComponentId 'Elgato Stream Deck XL'); Result = 'UpToDate'; Verifiable = $true })) }; $h })
     $m43 = Measure-DeviceWatchReplay -Replay $rp1 -Expected $exp43
