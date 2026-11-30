@@ -43,7 +43,7 @@ All results come from automated Windows CI (Windows PowerShell 5.1). Programme g
 |---|---|
 | Synthetic and recorded-public regressions (all must pass) | **All pass.** Core 193, GPT QA 88 / physical 10 / makers 7 / publisher 28, Claude round 2 81 (gate), recorded makers 9, Phase 1 69, programme 41, both UI smoke tests, UI benchmark, WUA integration, package (with G39), public-source review |
 | Live public probes (informational, external sites) | Catalog and publisher evidence run on every push. A transient RME live failure seen earlier passed on re-run. Dell returns 403 (accepted limitation). |
-| **Private acceptance replay (owner's 0.6 inventory, aggregate only)** | The job **fails by design**, exactly as the approved 0.6 baseline does. Result: 0 false claims, **4 misses, all CI-only** (records 21, 22, 32, 277). Windows Update cannot run on a CI runner, so offers that only Windows Update provides cannot be seen there. The 0.6 baseline run shows the same four misses. Per-record results are identical to the baseline (290/290). |
+| **Private acceptance replay (owner's 0.6 inventory, aggregate only)** | The job **fails by design**, exactly as the approved 0.6 baseline does. Result: 0 false claims and the **4 known CI-only misses** (opaque records 21, 22, 32, 277). On CI the replay cannot run this PC's Windows Update search ("windows-update not run"), so answers that depend on it on the owner's PC cannot be reproduced there. The 0.6 baseline run shows exactly the same four misses. The log prints opaque indexes only, so the cause of each miss is not identified here. Per-record results are identical to the baseline (290/290). |
 
 ## Corrected portable candidate
 
