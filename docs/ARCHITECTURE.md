@@ -1,4 +1,4 @@
-# DeviceWatch architecture (accelerated programme, 0.9 development candidate)
+# DeviceWatch architecture (accelerated programme, release 0.9)
 
 DeviceWatch is a read-only Windows PowerShell 5.1 / WPF application. It reads what is installed, asks official
 sources what is published, and shows a result per physical device. It never installs or flashes anything, and it

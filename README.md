@@ -4,7 +4,7 @@ A local Windows desktop checker for hardware drivers, firmware and selected hard
 
 ## Run
 
-Double-click `Start-DeviceWatch.cmd` on Windows 10 or Windows 11, then start a scan. An elevated launch is not required. Organisation policy may restrict PowerShell or update services.
+Version 0.9: run `DeviceWatch.exe` from the portable release folder. See [docs/RELEASE-0.9.md](docs/RELEASE-0.9.md) for known limitations, including the unsigned-executable warning. From source, double-click `Start-DeviceWatch.cmd` on Windows 10 or Windows 11, then start a scan. An elevated launch is not required. Organisation policy may restrict PowerShell or update services.
 
 ## Coverage
 

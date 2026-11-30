@@ -424,6 +424,20 @@ if (Section 'release') {
     $noSwitch = $false; try { Approve-DWTapeForSharing -Path $tp -ExpectedDigest $sum44.Digest } catch { $noSwitch = $true }
     Approve-DWTapeForSharing -Path $tp -ExpectedDigest $sum44.Digest -IHaveReviewedEveryEntry
     $after44 = Test-DWTapeShareable -Path $tp
+    # G44 (minor): the approval covers the whole document, not only the entries. Only approval fields are exempt.
+    $approvedText = [IO.File]::ReadAllText($tp)
+    $mut = { param($f) $x = $approvedText | ConvertFrom-Json; & $f $x; Test-DWTapeShareable -Tape $x }
+    $meta44 = [ordered]@{
+        'note changed'         = (& $mut { param($x) $x.note = 'edited after review' })
+        'createdAt changed'    = (& $mut { param($x) $x.createdAt = '2020-01-01T00:00:00.0000000Z' })
+        'schema changed'       = (& $mut { param($x) $x.schema = 'devicewatch-tape/1' })
+        'field added'          = (& $mut { param($x) $x | Add-Member NoteProperty hostname 'added-later' })
+        'field removed'        = (& $mut { param($x) $x.PSObject.Properties.Remove('note') })
+        'entry outcome changed' = (& $mut { param($x) $x.entries[0] | Add-Member NoteProperty Outcome 'Withheld' -Force })
+        'entry times changed'  = (& $mut { param($x) $x.entries[0] | Add-Member NoteProperty Times 2 -Force })
+    }
+    $approvalOnly = & $mut { param($x) $x.reviewedAt = '2030-01-01T00:00:00.0000000Z' }
+    Write-Output ('G44 metadata: ' + (($meta44.Keys | ForEach-Object { $_ + '=' + $meta44[$_] }) -join ', ') + '; approval time only=' + $approvalOnly)
     $j44 = [IO.File]::ReadAllText($tp) | ConvertFrom-Json; $j44.entries[0].Key = 'https://maker.example.test/b'; [IO.File]::WriteAllText($tp, ($j44 | ConvertTo-Json -Depth 8 -Compress))
     $tampered = Test-DWTapeShareable -Path $tp
     $inRepoTape = Join-Path $RepoRoot 'tests\claude\unreviewed-check.tape'
@@ -432,6 +446,7 @@ if (Section 'release') {
     $refusedShared = $false; try { [void](Read-DWTape $inRepoTape) } catch { $refusedShared = $_.Exception.Message -match 'not been reviewed' }
     Remove-Item $inRepoTape -Force
     Check 'C-G44' (-not $before44 -and $noSwitch -and $after44 -and -not $tampered -and $refusedShared -and @($sum44.WebHosts) -contains 'maker.example.test') ('Recordings start private and unreviewed; only an explicit review bound to the exact content marks one shareable; any later change voids it; an unreviewed tape is not used from a shared folder')
+    Check 'C-G44b' (@($meta44.Values | Where-Object { $_ }).Count -eq 0 -and $approvalOnly) ('The approval is bound to all substantive document content: changing document metadata (note, date, schema, an added or removed field) or an entry voids it (' + $meta44.Count + ' changes tested); only the approval fields themselves are exempt')
     # ---- G45: one absolute deadline including a slowly streamed body ----
     $port45 = Get-Random -Minimum 50001 -Maximum 60000
     $sh45 = [hashtable]::Synchronized(@{ Done = $false })

@@ -208,9 +208,14 @@ function Read-DWTape {
 # be personalised in ways no rule recognises). Every recording therefore starts private and "unreviewed". Only a person
 # who has read the summary (tools\Review-DeviceWatchTape.ps1) can mark it reviewed, and the mark is bound to the exact
 # content by a digest: any later change makes it unreviewed again.
+# G44: the review covers the whole document. Only the approval's own fields are left out of the digest.
+$script:ApprovalFields = @('reviewStatus', 'reviewDigest', 'reviewedAt')
 function Get-DWTapeDigest($Tape) {
-    $json = ConvertTo-Json -InputObject @($Tape.entries) -Depth 8 -Compress
-    $sha = [Security.Cryptography.SHA256]::Create(); try { -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes([string]$Tape.schema + '|' + $json)) | ForEach-Object { $_.ToString('x2') }) } finally { $sha.Dispose() }
+    $names = if ($Tape -is [Collections.IDictionary]) { @($Tape.Keys | ForEach-Object { [string]$_ }) } else { @($Tape.PSObject.Properties | ForEach-Object { $_.Name }) }
+    $doc = [ordered]@{}
+    foreach ($n in @($names | Sort-Object -CaseSensitive)) { if ($n -notin $script:ApprovalFields) { $doc[$n] = $(if ($Tape -is [Collections.IDictionary]) { $Tape[$n] } else { $Tape.$n }) } }
+    $json = ConvertTo-Json -InputObject $doc -Depth 12 -Compress
+    $sha = [Security.Cryptography.SHA256]::Create(); try { -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes('devicewatch-tape-review/2|' + $json)) | ForEach-Object { $_.ToString('x2') }) } finally { $sha.Dispose() }
 }
 function Test-DWTapeShareable {
     param([string]$Path = '', $Tape = $null)
@@ -235,10 +240,11 @@ function Get-DWTapeReviewSummary {
         NamesKept = @($names.ToArray() | Sort-Object); WebHosts = @($hosts.Keys | Sort-Object); Digest = (Get-DWTapeDigest $t) }
 }
 function Approve-DWTapeForSharing {
-    # Explicit privacy review: only after a person has read Get-DWTapeReviewSummary. Bound to the exact content.
+    # Explicit privacy review. The summary is only an aid: it does not replace inspecting every recorded entry (and the
+    # document's other fields) before sharing. The approval is bound to all substantive content of the document.
     [CmdletBinding()]
     param([Parameter(Mandatory = $true)][string]$Path, [Parameter(Mandatory = $true)][string]$ExpectedDigest, [switch]$IHaveReviewedEveryEntry)
-    if (-not $IHaveReviewedEveryEntry) { throw 'A recording is marked shareable only after someone has reviewed every entry (-IHaveReviewedEveryEntry).' }
+    if (-not $IHaveReviewedEveryEntry) { throw 'A recording is marked shareable only after someone has inspected every recorded entry, not just the summary (-IHaveReviewedEveryEntry).' }
     $t = [IO.File]::ReadAllText($Path) | ConvertFrom-Json
     $d = Get-DWTapeDigest $t
     if ($d -ne $ExpectedDigest) { throw 'The recording changed since it was reviewed; review it again.' }

@@ -69,8 +69,9 @@ foreach ($im in $images) { $w.Write([byte[]]$im[1]) }
 $w.Flush(); $fs.Dispose()
 
 # ---- launcher ----
+$display = if ($Label -eq 'release') { $Version + '+' + $short } else { $Version + '-' + $Label + '+' + $short }
 $gen = Join-Path $build 'BuildInfo.Generated.cs'
-[IO.File]::WriteAllText($gen, ('namespace DeviceWatchLauncher { internal static partial class BuildInfo { public const string NumericVersion = "' + $numeric + '"; public const string DisplayVersion = "' + $Version + '-' + $Label + '+' + $short + '"; } }'))
+[IO.File]::WriteAllText($gen, ('namespace DeviceWatchLauncher { internal static partial class BuildInfo { public const string NumericVersion = "' + $numeric + '"; public const string DisplayVersion = "' + $display + '"; } }'))
 $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 if (-not (Test-Path $csc)) { $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework\v4.0.30319\csc.exe' }
 $exe = Join-Path $stage 'DeviceWatch.exe'
@@ -81,7 +82,7 @@ if ($LASTEXITCODE -ne 0 -or -not (Test-Path $exe)) { throw 'The launcher did not
 foreach ($f in @('Start-DeviceWatch.ps1', 'Start-DeviceWatch-Physical.ps1', 'Start-DeviceWatch.cmd', 'LICENSE', 'README.md', 'PRIVACY.md')) { Copy-Item -LiteralPath (Join-Path $repo $f) -Destination $stage }
 foreach ($d in @('src', 'ui', 'data', 'docs')) { Copy-Item -LiteralPath (Join-Path $repo $d) -Destination (Join-Path $stage $d) -Recurse }
 [void][IO.Directory]::CreateDirectory((Join-Path $stage 'tools'))
-foreach ($t in @('Set-DeviceWatchSearchKey.ps1', 'Set-DeviceWatchAi.ps1', 'Record-DeviceWatchTape.ps1', 'DeviceWatch-Knowledge.ps1')) { $src = Join-Path $repo ('tools\' + $t); if (Test-Path $src) { Copy-Item -LiteralPath $src -Destination (Join-Path $stage 'tools') } }
+foreach ($t in @('Set-DeviceWatchSearchKey.ps1', 'Set-DeviceWatchAi.ps1', 'Record-DeviceWatchTape.ps1', 'Review-DeviceWatchTape.ps1', 'DeviceWatch-Knowledge.ps1')) { $src = Join-Path $repo ('tools\' + $t); if (-not (Test-Path $src)) { throw ('Packaged tool missing: ' + $t) }; Copy-Item -LiteralPath $src -Destination (Join-Path $stage 'tools') }
 $readme = "DeviceWatch Dudu $Version ($Label, commit $short)`r`n`r`nRun DeviceWatch.exe from this folder. Keep the folder together: the program needs the files next to it.`r`nWindows may warn that the publisher is unknown, because this build is not code-signed. That is expected.`r`nDeviceWatch only reads: it never installs drivers, flashes firmware or changes Windows settings.`r`n"
 [IO.File]::WriteAllText((Join-Path $stage 'READ-ME-FIRST.txt'), $readme)
 
@@ -99,5 +100,5 @@ $sum = foreach ($f in @($zip, $exe)) { (Get-FileHash -Algorithm SHA256 -LiteralP
 $sums = Join-Path $OutDir 'SHA256SUMS.txt'
 $fs2 = [IO.File]::Open($sums, [IO.FileMode]::CreateNew); try { $b = [Text.Encoding]::ASCII.GetBytes((($sum -join "`n") + "`n")); $fs2.Write($b, 0, $b.Length) } finally { $fs2.Dispose() }
 Write-Output ('PACKAGE ' + $zip)
-Write-Output ('PACKAGE exe ' + $exe + ' version ' + $numeric + ' (' + $Version + '-' + $Label + '+' + $short + ')')
+Write-Output ('PACKAGE exe ' + $exe + ' version ' + $numeric + ' (' + $display + ')')
 $sum | ForEach-Object { Write-Output ('SHA256 ' + $_) }
