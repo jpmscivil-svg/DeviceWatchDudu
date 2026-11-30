@@ -44,6 +44,10 @@ function New-ClaudeDeskTape {
         (New-DWTapeEntry -Kind 'installed-apps' -Key 'Stream Deck|Elgato Stream Deck' -Value @([pscustomobject]@{ Name = 'Stream Deck'; Publisher = 'Elgato'; Version = '7.6.1.22093'; Scope = 'MakerApp' }))
         (New-DWTapeEntry -Kind 'http' -Key 'https://www.jabra.com/support/release-notes/release-note-jabra-direct' -Value $RecordedJabra)
         (New-DWTapeEntry -Kind 'http' -Key 'https://help.elgato.com/api/v2/help_center/en-us/sections/5162671529357/articles.json?per_page=5&sort_by=created_at&sort_order=desc' -Value $RecordedElgato)
+        # G42: every input the scan reads is in the recording. The catalog was unreachable when this desk was recorded.
+        (New-DWTapeEntry -Kind 'http' -Key 'https://www.catalog.update.microsoft.com/Search.aspx?q=USB%5CVID_ABCD%26PID_1234' -Outcome Error -Message 'synthetic: catalog unreachable')
+        (New-DWTapeEntry -Kind 'http' -Key 'https://www.catalog.update.microsoft.com/Search.aspx?q=USB%5CVID_ABCD%26PID_9999' -Outcome Error -Message 'synthetic: catalog unreachable')
+        (New-DWTapeEntry -Kind 'http' -Key 'https://www.catalog.update.microsoft.com/Search.aspx?q=USB%5CVID_2A39%26PID_FFFF' -Outcome Error -Message 'synthetic: catalog unreachable')
         (New-DWTapeEntry -Kind 'http-page' -Key 'https://www.dell.com/support/home/en-us/product-support/product/dell-u2723qe-monitor/drivers' -Value ([pscustomobject]@{ Url = 'https://www.dell.com/support/home/en-us/product-support/product/dell-u2723qe-monitor/drivers'; Content = $ClaudeDellPage }) -Times 2)   # read by the Dell firmware provider and by discovery for the monitor driver
     )
 }
