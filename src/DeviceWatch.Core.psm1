@@ -279,6 +279,27 @@ function Get-DeviceWatchDemoResult {
 # their stable Id, or by physical device plus hardware IDs when a new driver changed the name or provider. A changed
 # version or provider invalidates the earlier findings for that component (including a Windows Update offer from the
 # previous full scan); unchanged components keep them.
+function Set-DWStaleInstalledState {
+    # G41: when what is installed could not be re-read (the refresh failed, or the component was not found), the
+    # previous scan's result is kept for reference only. Nothing about this component is confirmed until its
+    # installed version has been re-read: no claim, no provenance, no Windows Update offer presented as current.
+    param($Row, [ValidateSet('Failed', 'Missing')][string]$Reason, [string]$Now = ([datetime]::UtcNow.ToString('o')))
+    $copy = $Row.PSObject.Copy()
+    $get = { param($n) $p = $copy.PSObject.Properties[$n]; if ($p -and $null -ne $p.Value) { [string]$p.Value } else { '' } }
+    $prev = (& $get 'StatusLabel'); if (-not $prev) { $prev = (& $get 'Status') }
+    $prevVer = & $get 'AvailableVersion'; $prevOffer = & $get 'WindowsUpdateTitle'
+    foreach ($n in @('PreviousStatus', 'PreviousAvailableVersion', 'PreviousWindowsUpdateTitle')) { if ($copy.PSObject.Properties[$n]) { $copy.PSObject.Properties.Remove($n) } }
+    $copy | Add-Member -NotePropertyName PreviousStatus -NotePropertyValue (& $get 'Status') -Force
+    $copy | Add-Member -NotePropertyName PreviousAvailableVersion -NotePropertyValue $prevVer -Force
+    $copy | Add-Member -NotePropertyName PreviousWindowsUpdateTitle -NotePropertyValue $prevOffer -Force
+    foreach ($n in @('EvidenceKind', 'EvidenceProvider', 'CatalogResult', 'CatalogUnavailable', 'ManufacturerResult', 'WindowsUpdateProof', 'WindowsUpdateProofAt')) { if ($copy.PSObject.Properties[$n]) { $copy.PSObject.Properties.Remove($n) } }
+    $why = if ($Reason -eq 'Missing') { 'This component was not found when its installed version was re-read (disconnected or removed).' } else { 'Its installed version could not be re-read from Windows.' }
+    $ref = if ($prev -or $prevVer -or $prevOffer) { ' Earlier result, kept for reference only: ' + ((@($prev, $(if ($prevVer -and $prevVer -ne 'Not verified') { 'version ' + $prevVer }), $(if ($prevOffer) { 'offer "' + $prevOffer + '"' })) | Where-Object { $_ }) -join ', ') + '.' } else { '' }
+    $set = @{ Status = 'Review'; Evidence = 'Unchecked'; AvailableVersion = 'Not verified'; StatusLabel = 'Installed version not re-read'; WindowsUpdateTitle = ''; LocalRefresh = $Reason; LocalCheckedAt = $Now
+        MatchDetails = ($why + ' Nothing is confirmed for it now.' + $ref + ' Run Check online again, or a full scan, once it is connected.') }
+    foreach ($n in $set.Keys) { $copy | Add-Member -NotePropertyName $n -NotePropertyValue $set[$n] -Force }
+    return $copy
+}
 function Merge-DeviceWatchInstalledState {
     [CmdletBinding()]
     param([object[]]$Rows = @(), [object[]]$Fresh = @(), [string]$Now = ([datetime]::UtcNow.ToString('o')))
@@ -291,7 +312,7 @@ function Merge-DeviceWatchInstalledState {
         if ($null -eq $r -or [string](& $v $r 'Kind') -eq 'utility') { $r; continue }
         $f = $byId[[string](& $v $r 'Id')]
         if ($null -eq $f -and @(& $v $r 'PrivateHardwareIds').Count) { $f = $byHw[(& $hwKey $r)] }
-        if ($null -eq $f) { $missing++; $r; continue }
+        if ($null -eq $f) { $missing++; Set-DWStaleInstalledState -Row $r -Reason Missing -Now $Now; continue }
         $copy = $r.PSObject.Copy()
         $oldV = [string](& $v $r 'InstalledVersion'); $newV = [string](& $v $f 'InstalledVersion')
         $oldP = [string](& $v $r 'Provider'); $newP = [string](& $v $f 'Provider')
@@ -305,6 +326,7 @@ function Merge-DeviceWatchInstalledState {
             foreach ($n in $set.Keys) { $copy | Add-Member -NotePropertyName $n -NotePropertyValue $set[$n] -Force }
         }
         $copy | Add-Member -NotePropertyName LocalCheckedAt -NotePropertyValue $Now -Force
+        $copy | Add-Member -NotePropertyName LocalRefresh -NotePropertyValue 'Fresh' -Force
         $copy
     })
     [pscustomobject]@{ Rows = $out; Changed = $changed; Missing = $missing }
@@ -316,4 +338,4 @@ function Update-DeviceWatchInstalledState {
     $inv = Get-DeviceWatchInventory -ProgressState $ProgressState -IdentityKey $identity.Key -PreserveComponents
     Merge-DeviceWatchInstalledState -Rows $Rows -Fresh @($inv.Items)
 }
-Export-ModuleMember -Function Merge-DeviceWatchInstalledState, Update-DeviceWatchInstalledState, Get-DeviceWatchScan, Get-DeviceWatchPreferencesPath, Read-DeviceWatchPreferences, Write-DeviceWatchPreferences, Get-DeviceWatchDemoResult, Test-DeviceWatchItemCheckable, Invoke-DeviceWatchItemCheck
+Export-ModuleMember -Function Set-DWStaleInstalledState, Merge-DeviceWatchInstalledState, Update-DeviceWatchInstalledState, Get-DeviceWatchScan, Get-DeviceWatchPreferencesPath, Read-DeviceWatchPreferences, Write-DeviceWatchPreferences, Get-DeviceWatchDemoResult, Test-DeviceWatchItemCheckable, Invoke-DeviceWatchItemCheck

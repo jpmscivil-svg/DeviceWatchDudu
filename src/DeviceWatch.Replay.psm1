@@ -59,11 +59,15 @@ function Measure-DeviceWatchReplay {
     # component that makes a claim, by component id, with its Result and (for updates) Version. Every card needs an
     # expectation and every expectation a card; every claiming component needs a component expectation.
     [CmdletBinding()]
-    param([Parameter(Mandatory = $true)]$Replay, [AllowEmptyCollection()][object[]]$Expected = @(), [switch]$AllowUnread)
+    # G42: a strict replay fails on any input the recording does not hold. Only a scenario that declares them
+    # (-AllowUnrecorded 'kind|key' patterns, e.g. a deliberate fault-injection run) may leave inputs unrecorded.
+    # G43: K7 is measured per supported component/app check (component expectations marked Verifiable), and is
+    # reported separately (Met / NotMet / NotMeasured) from whether the regression scenario passed.
+    param([Parameter(Mandatory = $true)]$Replay, [AllowEmptyCollection()][object[]]$Expected = @(), [switch]$AllowUnread, [string[]]$AllowUnrecorded = @())
     $invalid = @(Test-DWReplayExpectations $Expected)
     $cards = @($Replay.Cards); $byId = @{}
     foreach ($c in $cards) { $id = [string]$c.Id; if ($byId.ContainsKey($id)) { $invalid += ('two cards share the id ' + $id) } else { $byId[$id] = $c } }
-    $falseUpdate = @(); $falseCurrent = @(); $missed = @(); $mismatch = @(); $silent = @(); $unexpected = @(); $verifiable = 0; $determinate = 0; $external = @(); $uncovered = @()
+    $unresolved = @(); $falseUpdate = @(); $falseCurrent = @(); $missed = @(); $mismatch = @(); $silent = @(); $unexpected = @(); $verifiable = 0; $determinate = 0; $external = @(); $uncovered = @()
     $seen = @{}
     if (-not $invalid.Count) {
         foreach ($e in @($Expected)) {
@@ -74,7 +78,6 @@ function Measure-DeviceWatchReplay {
             if ($got -eq 'UpdateAvailable' -and $want -ne 'UpdateAvailable') { $falseUpdate += $label }
             if ($got -eq 'UpToDate' -and $want -ne 'UpToDate') { $falseCurrent += $label }
             if ($want -eq 'UpdateAvailable' -and $got -ne 'UpdateAvailable' -and -not $ext) { $missed += $label }
-            if ([bool](Get-DWRV $e 'Verifiable' $false) -and -not $ext -and $want -in @('UpdateAvailable', 'UpToDate')) { $verifiable++; if ($got -eq $want) { $determinate++ } }
             if ($got -ne $want -and -not ($ext -and $got -in @('Unverified', 'Possible'))) { $mismatch += ($label + ': expected ' + $want + ', got ' + $got) }
             if ($got -in @('Unverified', 'Possible', 'Unsupported') -and -not ([string]$card.Reason).Trim()) { $silent += $label }
             # Components: a correct card can still hide a wrong component (a wrong version, an unexpected claim).
@@ -94,6 +97,7 @@ function Measure-DeviceWatchReplay {
                 if ($code -eq 'UpToDate' -and $cw -ne 'UpToDate') { $falseCurrent += ($label + ' / ' + $cid) }
                 if ($cw -eq 'UpdateAvailable' -and $code -ne 'UpdateAvailable' -and -not $ext) { $missed += ($label + ' / ' + $cid) }
                 if ($code -ne $cw -and -not ($ext -and $code -in @('Unverified', 'Possible'))) { $mismatch += ($label + ' / ' + $cid + ': expected ' + $cw + ', got ' + $code) }
+                if ([bool](Get-DWRV $x 'Verifiable' $false) -and -not $ext -and $cw -in @('UpdateAvailable', 'UpToDate')) { $verifiable++; if ($code -eq $cw) { $determinate++ } else { $unresolved += ($label + ' / ' + $cid + ' (' + $code + ')') } }
             }
         }
         foreach ($c in $cards) { if (-not $seen.ContainsKey([string]$c.Id)) { $unexpected += ([string]$c.Name + ' [' + [string]$c.Id + '] (' + (Get-DWReplayCode $c) + ')') } }
@@ -106,15 +110,17 @@ function Measure-DeviceWatchReplay {
     $fail = @(if ($tape) { $tape.Failures | Where-Object { $null -ne $_ } })
     $limits = @($fail | Where-Object { [string]$_.Outcome -ne 'Exhausted' } | Group-Object { [string]$_.Kind + ' ' + [string]$_.Outcome } | ForEach-Object { $_.Name + ' x' + $_.Count })
     $exhausted = @(if ($tape) { $tape.Exhausted }); $unread = @(if ($tape) { $tape.Unread })
+    $unrecorded = @(@(if ($tape) { $tape.Unrecorded }) | Select-Object -Unique | Where-Object { $k = [string]$_; -not @($AllowUnrecorded | Where-Object { $k -like $_ }).Count })
     $coverageStatus = if ($verifiable -eq 0) { 'NotMeasured' } elseif (($determinate / $verifiable) -ge 0.95) { 'Met' } else { 'NotMet' }
+    $regression = (-not $invalid.Count -and -not $Replay.Error -and $falseUpdate.Count -eq 0 -and $falseCurrent.Count -eq 0 -and $missed.Count -eq 0 -and $silent.Count -eq 0 -and $unaccounted.Count -eq 0 -and $mismatch.Count -eq 0 -and $unexpected.Count -eq 0 -and $exhausted.Count -eq 0 -and ($AllowUnread -or $unread.Count -eq 0) -and $unrecorded.Count -eq 0)
     [pscustomobject]@{
         Cards = $cards.Count; Expected = @($Expected).Count; InvalidExpectations = @($invalid)
         FalseUpdateClaims = @($falseUpdate | Select-Object -Unique); FalseCurrentClaims = @($falseCurrent | Select-Object -Unique); MissedUpdates = @($missed); SilentErrors = @($silent)
         Mismatches = @($mismatch); Unexpected = @($unexpected); UncoveredClaims = @($uncovered); Unaccounted = @($unaccounted)
         Verifiable = $verifiable; Determinate = $determinate; Coverage = $(if ($verifiable) { [Math]::Round($determinate / $verifiable, 4) } else { $null }); CoverageStatus = $coverageStatus
-        ExhaustedReads = @($exhausted); UnreadAnswers = @($unread)
+        ExhaustedReads = @($exhausted); UnreadAnswers = @($unread); UnexpectedUnrecorded = @($unrecorded); UnresolvedVerifiable = @($unresolved)
         ExternalCards = @($external); ExternalLimitations = @($limits); Error = [string]$Replay.Error
-        Pass = (-not $invalid.Count -and -not $Replay.Error -and $falseUpdate.Count -eq 0 -and $falseCurrent.Count -eq 0 -and $missed.Count -eq 0 -and $silent.Count -eq 0 -and $unaccounted.Count -eq 0 -and $mismatch.Count -eq 0 -and $unexpected.Count -eq 0 -and $exhausted.Count -eq 0 -and ($AllowUnread -or $unread.Count -eq 0) -and $coverageStatus -ne 'NotMet')
+        RegressionPass = $regression; Pass = $regression
     }
 }
 Export-ModuleMember -Function Invoke-DeviceWatchTapeReplay, Measure-DeviceWatchReplay, Get-DWReplayCode, Test-DWReplayExpectations

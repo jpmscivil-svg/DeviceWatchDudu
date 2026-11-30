@@ -127,6 +127,7 @@ function Invoke-DWClaimGate {
         param($o)
         $kind = [string](Get-DWEV $o 'EvidenceKind' ''); $prov = [string](Get-DWEV $o 'EvidenceProvider' '')
         if ($kind -in $script:CappedKinds) { return $true }
+        if ([string](Get-DWEV $o 'LocalRefresh' '') -in @('Failed', 'Missing')) { return $true }   # G41: installed version not re-read
         if ($kind -and $kind -notin $script:ClaimKinds) { return $true }   # unknown kind
         if ($RequireProvenance -and -not (Test-DWTrustedProvenance $kind $prov)) { return $true }
         if ($kind -and $prov -and -not (Test-DWTrustedProvenance $kind $prov)) { return $true }   # a stated provenance must be valid

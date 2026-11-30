@@ -33,7 +33,7 @@ if (Section 'tape') {
     $p = ConvertTo-DWTapeProjection $st 'inventory' $inv
     $flat = $p | ConvertTo-Json -Depth 6 -Compress
     $r0 = $p.Items[0]; $r1 = $p.Items[1]; $r2 = $p.Items[2]
-    Check 'C-G32a' ($flat -notmatch [regex]::Escape($who) -and $flat -notmatch "Sam" -and $flat -notmatch 'Secrets|Owner|SerialNumber|InstallLocation|NOTHEX|XK55ABQ7|C8D9D2AABBCC|C8:D9:D2|5&2A3B4C5D|abc123|Living Room|Computer name' -and $null -eq $r0.PSObject.Properties['Secrets'] -and $r0.PrivateHardwareIds[0] -eq 'USB\VID_1234&PID_5678&REV_0100' -and $r0.PrivateHardwareIds[1] -match '^HWID-' -and $r0.PrivateHardwareIds[2] -match '^HWID-' -and $r1.Name -match '^Device [0-9a-f]{6}$' -and $r2.Name -eq 'DELL U2723QE' -and $r0.Name -eq 'Widget Audio Interface' -and $r0.PhysicalKey -cmatch '^[0-9a-f]{64}$' -and $r0.PhysicalKey -ne $inv.Items[0].PhysicalKey -and @($p.Specs).Count -eq 1 -and $null -eq $p.PSObject.Properties["Sam's laptop"]) ('G32 explicit projection: unlisted fields and private dictionary keys dropped; Bluetooth name, labelled non-hex serial, MAC address, per-unit IDs and URL credentials removed; maker-reported names and model IDs kept (' + $flat.Length + ' chars)')
+    Check 'C-G32a' ($flat -notmatch [regex]::Escape($who) -and $flat -notmatch "Sam" -and $flat -notmatch 'Secrets|Owner|SerialNumber|InstallLocation|NOTHEX|XK55ABQ7|C8D9D2AABBCC|C8:D9:D2|5&2A3B4C5D|abc123|Living Room|Computer name' -and $null -eq $r0.PSObject.Properties['Secrets'] -and $r0.PrivateHardwareIds[0] -eq 'USB\VID_1234&PID_5678&REV_0100' -and $r0.PrivateHardwareIds[1] -match '^HWID-' -and $r0.PrivateHardwareIds[2] -match '^HWID-' -and $r1.Name -match '^Device [0-9a-f]{6}$' -and $r2.Name -eq 'DELL U2723QE' -and $r0.Name -match '^Device [0-9a-f]{6}$' -and $r0.PhysicalKey -cmatch '^[0-9a-f]{64}$' -and $r0.PhysicalKey -ne $inv.Items[0].PhysicalKey -and @($p.Specs).Count -eq 1 -and $null -eq $p.PSObject.Properties["Sam's laptop"]) ('G32 explicit projection: unlisted fields and private dictionary keys dropped; Bluetooth name, labelled non-hex serial, MAC address, per-unit IDs and URL credentials removed; a name without provenance is not treated as public (G44); maker-reported names and model IDs kept (' + $flat.Length + ' chars)')
     $k1 = Protect-DWTapeKey 'https://user:p4ss@api.example.test/v1/x?model=AB12&api_key=secret123&token=t0k&sessionid=99'
     Check 'C-G32b' ($k1 -eq 'https://api.example.test/v1/x?model=AB12&api_key=<removed>&token=<removed>&sessionid=<removed>') ('Credential-bearing URLs: user info and credential parameters never reach a recording (' + $k1 + ')')
     $tape = Join-Path $tmpRoot 'round.tape'
@@ -244,9 +244,10 @@ if (Section 'replay') {
     $codes = (@($rp1.Cards | Sort-Object Name | ForEach-Object { $_.Name + '=' + (Get-DWReplayCode $_) }) -join '; ')
     Write-Output ('REPLAY desk: ' + $codes + ' | limits: ' + (@($m1.ExternalLimitations) -join ', ') + ' | ' + $rp1.ElapsedMs + ' ms' + $(if ($rp1.Error) { ' | error: ' + $rp1.Error } else { '' }))
     foreach ($k in @($rp1.Tape.ReadsByKey.Keys | Sort-Object)) { Write-Output ('REPLAY reads ' + $k + ' = ' + $rp1.Tape.ReadsByKey[$k]) }
-    foreach ($x in @($m1.InvalidExpectations + $m1.Mismatches + $m1.Unexpected + $m1.UncoveredClaims + $m1.Unaccounted + $m1.ExhaustedReads + $m1.UnreadAnswers + $m1.FalseUpdateClaims + $m1.FalseCurrentClaims)) { Write-Output ('REPLAY detail: ' + $x) }
+    foreach ($x in @($rp1.Tape.Unrecorded | Select-Object -Unique)) { Write-Output ('REPLAY unrecorded ' + $x) }
+    foreach ($x in @($m1.InvalidExpectations + $m1.UnexpectedUnrecorded + $m1.UnresolvedVerifiable + $m1.Mismatches + $m1.Unexpected + $m1.UncoveredClaims + $m1.Unaccounted + $m1.ExhaustedReads + $m1.UnreadAnswers + $m1.FalseUpdateClaims + $m1.FalseCurrentClaims)) { Write-Output ('REPLAY detail: ' + $x) }
     foreach ($c in @($rp1.Cards)) { foreach ($f in @($c.Findings)) { Write-Output ('REPLAY component ' + $c.Name + ' / ' + $f.ComponentId + ' = ' + $f.Result + '/' + $f.Evidence + ' ' + [string]$f.Row.AvailableVersion + ' prov=' + [string]$(if ($f.Row.PSObject.Properties['EvidenceProvider']) { $f.Row.EvidenceProvider } else { '' })) } }
-    Check 'C-PR01' ($m1.Pass -and $m1.CoverageStatus -eq 'Met') ('Offline replay of a synthetic desk through the production scan, provenance enforced: K1 ' + @($m1.FalseUpdateClaims).Count + ', K2 ' + @($m1.FalseCurrentClaims).Count + ', K3 ' + @($m1.SilentErrors).Count + ', K4 unaccounted ' + @($m1.Unaccounted).Count + ', K6 missed ' + @($m1.MissedUpdates).Count + ', K7 ' + $m1.CoverageStatus + ' ' + $m1.Determinate + '/' + $m1.Verifiable + ', exhausted ' + @($m1.ExhaustedReads).Count + ', unread ' + @($m1.UnreadAnswers).Count)
+    Check 'C-PR01' ($m1.RegressionPass -and $m1.CoverageStatus -eq 'Met' -and $m1.Verifiable -eq 4 -and @($m1.UnexpectedUnrecorded).Count -eq 0) ('Offline replay of a synthetic desk through the production scan, provenance enforced: K1 ' + @($m1.FalseUpdateClaims).Count + ', K2 ' + @($m1.FalseCurrentClaims).Count + ', K3 ' + @($m1.SilentErrors).Count + ', K4 unaccounted ' + @($m1.Unaccounted).Count + ', K6 missed ' + @($m1.MissedUpdates).Count + ', K7 ' + $m1.CoverageStatus + ' ' + $m1.Determinate + '/' + $m1.Verifiable + ', exhausted ' + @($m1.ExhaustedReads).Count + ', unread ' + @($m1.UnreadAnswers).Count + ', unrecorded ' + @($m1.UnexpectedUnrecorded).Count + '; K7 over ' + $m1.Verifiable + ' component/app checks')
     $rp2 = Invoke-DeviceWatchTapeReplay -Tape $tapeD
     $codes2 = (@($rp2.Cards | Sort-Object Id | ForEach-Object { $_.Id + '=' + (Get-DWReplayCode $_) + '|' + $_.Reason }) -join '; ')
     $codes1 = (@($rp1.Cards | Sort-Object Id | ForEach-Object { $_.Id + '=' + (Get-DWReplayCode $_) + '|' + $_.Reason }) -join '; ')
@@ -256,8 +257,8 @@ if (Section 'replay') {
     $dupE = @($ClaudeDeskExpected) + @($ClaudeDeskExpected[0]); $eDup = Measure-DeviceWatchReplay -Replay $rp1 -Expected $dupE
     $eMiss = Measure-DeviceWatchReplay -Replay $rp1 -Expected @($ClaudeDeskExpected | Select-Object -Skip 1)
     $eBadC = Measure-DeviceWatchReplay -Replay $rp1 -Expected @($ClaudeDeskExpected | ForEach-Object { $h = $_.Clone(); if ($h.Name -eq 'Fabrikam Sensor Hub') { $h.Components = @(@{ Id = ''; Result = '' }) }; $h })
-    $noVer = Measure-DeviceWatchReplay -Replay $rp1 -Expected @($ClaudeDeskExpected | ForEach-Object { $h = $_.Clone(); $h.Verifiable = $false; $h })
-    Check 'C-G34a' (-not $e0.Pass -and @($e0.InvalidExpectations).Count -and -not $eDup.Pass -and @($eDup.InvalidExpectations | Where-Object { $_ -match 'duplicate' }).Count -and -not $eMiss.Pass -and @($eMiss.Unexpected).Count -eq 1 -and -not $eBadC.Pass -and $noVer.CoverageStatus -eq 'NotMeasured' -and $null -eq $noVer.Coverage) ('Empty, duplicate, incomplete and malformed expectations are rejected; with no verifiable checks coverage is "not measured", never 100% (' + $noVer.CoverageStatus + ')')
+    $noVer = Measure-DeviceWatchReplay -Replay $rp1 -Expected @($ClaudeDeskExpected | ForEach-Object { $h = $_.Clone(); if ($h.ContainsKey('Components')) { $h.Components = @($h.Components | ForEach-Object { $c = $_.Clone(); $c.Verifiable = $false; $c }) }; $h })
+    Check 'C-G34a' (-not $e0.Pass -and @($e0.InvalidExpectations).Count -and -not $eDup.Pass -and @($eDup.InvalidExpectations | Where-Object { $_ -match 'duplicate' }).Count -and -not $eMiss.Pass -and @($eMiss.Unexpected).Count -eq 1 -and -not $eBadC.Pass -and $noVer.CoverageStatus -eq 'NotMeasured' -and $null -eq $noVer.Coverage -and $noVer.RegressionPass) ('Empty, duplicate, incomplete and malformed expectations are rejected; with no verifiable checks coverage is "not measured", never 100% (' + $noVer.CoverageStatus + ')')
     if (-not @($rp1.Cards).Count) { throw ('The desk replay produced no cards: ' + $rp1.Error) }
     $jab = @($rp1.Cards | Where-Object { $_.Id -eq (Get-ClaudeSynCardId 'Jabra Speak 410') })[0]
     $jf = @($jab.Findings | Where-Object { $_.ComponentId -eq 'maker:Jabra:MakerApp' })[0]
@@ -272,7 +273,7 @@ if (Section 'replay') {
     # K12 / K3: injected faults never produce a claim and never leave a device without a reason.
     $adv = @($ClaudeDeskExpected | ForEach-Object { $h = $_.Clone(); if ($h.Name -in @('Jabra Speak 410', 'Contoso Studio Webcam', 'DELL U2723QE', 'Fireface UFX+')) { $h.External = $true; $h.Result = 'Unverified' }; $h })
     $rp3 = Invoke-DeviceWatchTapeReplay -Tape $tapeD -Faults @{ 'http|https://www.jabra.com/support/release-notes/release-note-jabra-direct' = 'Malformed'; 'windows-update|search' = 'Timeout'; 'http-page|*' = 'Error'; 'http|https://www.rme-audio.de/downloads.html' = 'Malformed' }
-    $m3 = Measure-DeviceWatchReplay -Replay $rp3 -Expected $adv -AllowUnread
+    $m3 = Measure-DeviceWatchReplay -Replay $rp3 -Expected $adv -AllowUnread -AllowUnrecorded @('*')   # a declared fault-injection scenario
     $claims3 = @($rp3.Cards | Where-Object { $_.Result -in @('UpdateAvailable', 'UpToDate') })
     Write-Output ('REPLAY faults: ' + (@($rp3.Cards | Sort-Object Name | ForEach-Object { $_.Name + '=' + (Get-DWReplayCode $_) }) -join '; ') + $(if ($rp3.Error) { ' | error: ' + $rp3.Error } else { '' }))
     Check 'C-PR03' (-not $rp3.Error -and $claims3.Count -eq 0 -and @($m3.SilentErrors).Count -eq 0 -and @($m3.FalseUpdateClaims).Count -eq 0 -and @($m3.ExternalLimitations).Count -ge 2 -and @($rp3.Tape.Faults).Count -ge 2) ('Malformed, timed-out and refused sources produce no claim and no silent error; ' + @($m3.ExternalLimitations).Count + ' external limitations reported separately (' + (@($m3.ExternalLimitations) -join ', ') + ')')
@@ -384,6 +385,64 @@ if (Section 'budget') {
         $t0 = [datetime]::UtcNow; while (-not $sh.Done -and ([datetime]::UtcNow - $t0).TotalSeconds -lt 12) { Start-Sleep -Milliseconds 100 }; $pw.Dispose(); $port++
     }
     Check 'C-G40b' ($results.big.Msg -match 'larger than' -and $results.slow.Msg -match 'did not (finish )?answer|timed out' -and $results.slow.Ms -lt 5000) ('Replies are size-bounded and requests end at the remaining budget (oversized: ' + $results.big.Msg + '; slow: ' + $results.slow.Ms + ' ms, ' + $results.slow.Msg + ')')
+}
+
+if (Section 'release') {
+    # ---- G42: strict replay fails on unexpected unrecorded inputs ----
+    $tapeX = New-DWTape -Note 'missing one input' -Entries @($tapeD.entries | Where-Object { -not ($_.Kind -eq 'http' -and $_.Key -eq 'https://www.jabra.com/support/release-notes/release-note-jabra-direct') })
+    $rpX = Invoke-DeviceWatchTapeReplay -Tape $tapeX
+    $expX = @($ClaudeDeskExpected | ForEach-Object { $h = $_.Clone(); if ($h.Name -eq 'Jabra Speak 410') { $h.Result = 'Unverified'; $h.Components = @(); $h.External = $true }; $h })
+    $mStrict = Measure-DeviceWatchReplay -Replay $rpX -Expected $expX
+    $mDeclared = Measure-DeviceWatchReplay -Replay $rpX -Expected $expX -AllowUnrecorded @('http|https://www.jabra.com/*')
+    Check 'C-G42' (-not $mStrict.RegressionPass -and @($mStrict.UnexpectedUnrecorded | Where-Object { $_ -match 'jabra' }).Count -eq 1 -and @($mDeclared.UnexpectedUnrecorded).Count -eq 0) ('A replay that hits an input the recording lacks fails strict acceptance, even when the provider caught the error; a scenario may only allow it by declaring it (' + (@($mStrict.UnexpectedUnrecorded) -join ', ') + ')')
+    # ---- G43: coverage per component/app check; unresolved verifiable components count ----
+    $exp43 = @($ClaudeDeskExpected | ForEach-Object { $h = $_.Clone(); if ($h.Name -eq 'Elgato Stream Deck XL') { $h.Components = @(@($h.Components) + @(@{ Id = (Get-ClaudeSynComponentId 'Elgato Stream Deck XL'); Result = 'UpToDate'; Verifiable = $true })) }; $h })
+    $m43 = Measure-DeviceWatchReplay -Replay $rp1 -Expected $exp43
+    Check 'C-G43' ($m1.Verifiable -eq 4 -and $m1.CoverageStatus -eq 'Met' -and $m43.Verifiable -eq 5 -and $m43.Determinate -eq 4 -and $m43.CoverageStatus -eq 'NotMet' -and @($m43.UnresolvedVerifiable).Count -eq 1 -and $null -ne $m43.PSObject.Properties['RegressionPass']) ('K7 counts each supported component/app check: a device with one confirmed check and one unresolved verifiable check lowers coverage (' + $m43.Determinate + '/' + $m43.Verifiable + ', ' + $m43.CoverageStatus + '); regression result and coverage criterion are reported separately')
+    # ---- G41: no claim against a stale installed version ----
+    $row41 = { [pscustomobject]@{ Id = 'syn-g41'; Name = 'Contoso Studio Webcam'; PhysicalName = 'Contoso Studio Webcam'; Kind = 'driver'; Provider = 'Contoso'; InstalledVersion = '2.1.0.0'; AvailableVersion = 'Not supplied by Windows'; Status = 'Available'; Evidence = 'Confirmed'; StatusLabel = 'Update available'; WindowsUpdateTitle = 'Contoso - Camera - 2.4.0.1'; EvidenceKind = 'WindowsUpdate'; EvidenceProvider = 'windows-update'; Category = 'Cameras'; PnpClass = 'Camera'; Enumerator = 'USB'; PhysicalKey = (Get-ClaudeSynKey 'g41'); PrivateHardwareIds = @(); ConnectionState = 'Connected'; MatchDetails = '' } }
+    $card41 = { $r = & $row41; [pscustomobject]@{ Id = ('container:' + $r.PhysicalKey); Name = $r.Name; ConnectionState = 'Connected'; Components = @($r); Internal = $false } }
+    $runCheck = { param($inventoryEntry)
+        $t = New-DWTape -Note 'g41' -Entries @($inventoryEntry, (New-DWTapeEntry -Kind 'platform' -Key 'host' -Value ([pscustomobject]@{ Build = 26100; Arch = 'AMD64' }) -Times 20))
+        $prevRoot = $env:DEVICEWATCH_DATA_ROOT; $env:DEVICEWATCH_DATA_ROOT = Join-Path $tmpRoot ('g41-' + [guid]::NewGuid().ToString('N'))
+        Start-DWTapeReplay -Tape $t
+        try { $res = Invoke-DeviceWatchPhysicalCardCheck -Card (& $card41) -ProgressState @{ CancelRequested = $false } } finally { [void](Stop-DWTape); $env:DEVICEWATCH_DATA_ROOT = $prevRoot }
+        $cards = @(Get-DeviceWatchPhysicalCards -Rows @($res.Rows) -ShowInternal -EnforceProvenance)
+        [pscustomobject]@{ Result = $res; Card = $cards[0]; Row = @($res.Rows)[0] }
+    }
+    Import-Module (Join-Path $RepoRoot 'src\DeviceWatch.PhysicalApp.psm1')
+    $failed = & $runCheck (New-DWTapeEntry -Kind 'inventory' -Key 'physical' -Outcome Error -Message 'synthetic: inventory could not be read')
+    $gone = & $runCheck (New-DWTapeEntry -Kind 'inventory' -Key 'physical' -Value ([pscustomobject]@{ Items = @(); SystemModel = 'Example PC' }))
+    $same = & $runCheck (New-DWTapeEntry -Kind 'inventory' -Key 'physical' -Value ([pscustomobject]@{ Items = @((& $row41)); SystemModel = 'Example PC' }))
+    Write-Output ('G41 failed=' + $failed.Card.Result + ' (' + $failed.Row.LocalRefresh + ') missing=' + $gone.Card.Result + ' (' + $gone.Row.LocalRefresh + ') refreshed=' + $same.Card.Result + ' (' + $same.Row.LocalRefresh + ')')
+    Check 'C-G41' ($failed.Card.Result -ne 'UpdateAvailable' -and $failed.Row.LocalRefresh -eq 'Failed' -and $failed.Row.PreviousWindowsUpdateTitle -eq 'Contoso - Camera - 2.4.0.1' -and $failed.Row.MatchDetails -match 'kept for reference only' -and $gone.Card.Result -ne 'UpdateAvailable' -and $gone.Row.LocalRefresh -eq 'Missing' -and $same.Card.Result -eq 'UpdateAvailable' -and $same.Row.LocalRefresh -eq 'Fresh' -and @($failed.Result.Notices | Where-Object { $_ -match 'could not be re-read' }).Count -eq 1) ('When the installed version cannot be re-read (refresh failed or component missing), Check online does not recommend the update again; the earlier result is kept for reference only. With a successful re-read the offer still shows (' + $failed.Card.Result + '/' + $gone.Card.Result + '/' + $same.Card.Result + ')')
+    # ---- G44: private local tapes need an explicit privacy review before sharing ----
+    $tp = Join-Path $tmpRoot 'share.tape'
+    Start-DWTapeRecording -Path $tp; Invoke-DWTapePoint -Kind 'http' -Key 'https://maker.example.test/a' -Live { param($a) '<p>public</p>' } | Out-Null; [void](Stop-DWTape)
+    $before44 = Test-DWTapeShareable -Path $tp
+    $sum44 = Get-DWTapeReviewSummary -Path $tp
+    $noSwitch = $false; try { Approve-DWTapeForSharing -Path $tp -ExpectedDigest $sum44.Digest } catch { $noSwitch = $true }
+    Approve-DWTapeForSharing -Path $tp -ExpectedDigest $sum44.Digest -IHaveReviewedEveryEntry
+    $after44 = Test-DWTapeShareable -Path $tp
+    $j44 = [IO.File]::ReadAllText($tp) | ConvertFrom-Json; $j44.entries[0].Key = 'https://maker.example.test/b'; [IO.File]::WriteAllText($tp, ($j44 | ConvertTo-Json -Depth 8 -Compress))
+    $tampered = Test-DWTapeShareable -Path $tp
+    $inRepoTape = Join-Path $RepoRoot 'tests\claude\unreviewed-check.tape'
+    Start-DWTapeRecording -Path (Join-Path $tmpRoot 'u.tape'); Invoke-DWTapePoint -Kind 'http' -Key 'https://maker.example.test/c' -Live { param($a) 'x' } | Out-Null; [void](Stop-DWTape)
+    Copy-Item (Join-Path $tmpRoot 'u.tape') $inRepoTape
+    $refusedShared = $false; try { [void](Read-DWTape $inRepoTape) } catch { $refusedShared = $_.Exception.Message -match 'not been reviewed' }
+    Remove-Item $inRepoTape -Force
+    Check 'C-G44' (-not $before44 -and $noSwitch -and $after44 -and -not $tampered -and $refusedShared -and @($sum44.WebHosts) -contains 'maker.example.test') ('Recordings start private and unreviewed; only an explicit review bound to the exact content marks one shareable; any later change voids it; an unreviewed tape is not used from a shared folder')
+    # ---- G45: one absolute deadline including a slowly streamed body ----
+    $port45 = Get-Random -Minimum 50001 -Maximum 60000
+    $sh45 = [hashtable]::Synchronized(@{ Done = $false })
+    $pw45 = [powershell]::Create()
+    [void]$pw45.AddScript({ param($port, $shared) $l = New-Object Net.HttpListener; $l.Prefixes.Add('http://127.0.0.1:' + $port + '/'); $l.Start(); try { $c = $l.GetContext(); $sr = New-Object IO.StreamReader ($c.Request.InputStream); [void]$sr.ReadToEnd(); Start-Sleep -Milliseconds 1500; $c.Response.ContentLength64 = 4000; $o = $c.Response.OutputStream; for ($i = 0; $i -lt 40; $i++) { try { $b = [Text.Encoding]::ASCII.GetBytes('x' * 100); $o.Write($b, 0, $b.Length); $o.Flush() } catch { break }; Start-Sleep -Milliseconds 400 } ; try { $c.Response.Close() } catch {} } finally { $l.Stop(); $shared.Done = $true } }).AddArgument($port45).AddArgument($sh45)
+    $hh = $pw45.BeginInvoke(); Start-Sleep -Milliseconds 800
+    $sw45 = [Diagnostics.Stopwatch]::StartNew(); $msg45 = ''
+    try { [void](Invoke-DWBoundedPost -Url ('http://127.0.0.1:' + $port45 + '/') -Body '{}' -TimeoutSec 3 -MaxBytes 65536) } catch { $msg45 = [string]$_.Exception.Message }
+    $ms45 = [int]$sw45.ElapsedMilliseconds
+    $t0 = [datetime]::UtcNow; while (-not $sh45.Done -and ([datetime]::UtcNow - $t0).TotalSeconds -lt 25) { Start-Sleep -Milliseconds 200 }; $pw45.Dispose()
+    Check 'C-G45' ($msg45 -match 'did not finish answering within 3 s' -and $ms45 -lt 4000 -and $ms45 -ge 2500) ('A server that answers just before the limit and then trickles its body is cut off at the one absolute deadline (' + $ms45 + ' ms for a 3 s limit; the body alone would take 16 s)')
 }
 
 Remove-Item -LiteralPath $tmpRoot -Recurse -Force -ErrorAction SilentlyContinue

@@ -47,15 +47,16 @@ function New-ClaudeDeskTape {
         (New-DWTapeEntry -Kind 'http-page' -Key 'https://www.dell.com/support/home/en-us/product-support/product/dell-u2723qe-monitor/drivers' -Value ([pscustomobject]@{ Url = 'https://www.dell.com/support/home/en-us/product-support/product/dell-u2723qe-monitor/drivers'; Content = $ClaudeDellPage }) -Times 2)   # read by the Dell firmware provider and by discovery for the monitor driver
     )
 }
-# Hand-written expectations (Verifiable: an independently known answer for a supported check). Every card is listed by
+# Hand-written expectations. Verifiable (on a component): an independently known answer for a supported check; K7 is
+# measured over these component/app checks (G43). Every card is listed by
 # its stable id, and every component that makes a claim is listed with its result (and version for updates).
 $ClaudeDeskExpected = @(
-    @{ Id = (Get-ClaudeSynCardId 'Jabra Speak 410'); Name = 'Jabra Speak 410'; Result = 'UpdateAvailable'; Verifiable = $true; Components = @(@{ Id = 'maker:Jabra:MakerApp'; Result = 'UpdateAvailable'; Version = '8.5.32302' }) }   # Jabra Direct 8.4.30601 installed, 8.5.32302 published
-    @{ Id = (Get-ClaudeSynCardId 'Elgato Stream Deck XL'); Name = 'Elgato Stream Deck XL'; Result = 'Unverified'; Components = @(@{ Id = 'maker:StreamDeck:MakerApp'; Result = 'UpToDate' }) }   # app current; device firmware not checkable
-    @{ Id = (Get-ClaudeSynCardId 'Contoso Studio Webcam'); Name = 'Contoso Studio Webcam'; Result = 'UpdateAvailable'; Verifiable = $true; Components = @(@{ Id = (Get-ClaudeSynComponentId 'Contoso Studio Webcam'); Result = 'UpdateAvailable' }) }   # exact-ID Windows Update offer
+    @{ Id = (Get-ClaudeSynCardId 'Jabra Speak 410'); Name = 'Jabra Speak 410'; Result = 'UpdateAvailable'; Verifiable = $true; Components = @(@{ Id = 'maker:Jabra:MakerApp'; Result = 'UpdateAvailable'; Version = '8.5.32302'; Verifiable = $true }) }   # Jabra Direct 8.4.30601 installed, 8.5.32302 published
+    @{ Id = (Get-ClaudeSynCardId 'Elgato Stream Deck XL'); Name = 'Elgato Stream Deck XL'; Result = 'Unverified'; Components = @(@{ Id = 'maker:StreamDeck:MakerApp'; Result = 'UpToDate'; Verifiable = $true }) }   # app current; device firmware not checkable
+    @{ Id = (Get-ClaudeSynCardId 'Contoso Studio Webcam'); Name = 'Contoso Studio Webcam'; Result = 'UpdateAvailable'; Verifiable = $true; Components = @(@{ Id = (Get-ClaudeSynComponentId 'Contoso Studio Webcam'); Result = 'UpdateAvailable'; Verifiable = $true }) }   # exact-ID Windows Update offer
     @{ Id = (Get-ClaudeSynCardId 'Fabrikam Sensor Hub'); Name = 'Fabrikam Sensor Hub'; Result = 'Unverified' }   # unknown maker, no offer
     @{ Id = (Get-ClaudeSynCardId 'DELL U2723QE'); Name = 'DELL U2723QE'; Result = 'Possible' }   # firmware M3T105 published; installed firmware unreadable
     @{ Id = (Get-ClaudeSynCardId 'Northwind Travel Headset'); Name = 'Northwind Travel Headset'; Result = 'NotConnected' }
-    @{ Id = (Get-ClaudeSynCardId 'Fireface UFX+'); Name = 'Fireface UFX+'; Result = 'UpToDate'; Verifiable = $true; Components = @(@{ Id = (Get-ClaudeSynComponentId 'Fireface UFX+'); Result = 'UpToDate' }) }   # RME driver package 1.0.37 = newest listed
+    @{ Id = (Get-ClaudeSynCardId 'Fireface UFX+'); Name = 'Fireface UFX+'; Result = 'UpToDate'; Verifiable = $true; Components = @(@{ Id = (Get-ClaudeSynComponentId 'Fireface UFX+'); Result = 'UpToDate'; Verifiable = $true }) }   # RME driver package 1.0.37 = newest listed
     @{ Id = (Get-ClaudeSynCardId 'PCI Express Root Port'); Name = 'PCI Express Root Port'; Result = 'Internal' }
 )

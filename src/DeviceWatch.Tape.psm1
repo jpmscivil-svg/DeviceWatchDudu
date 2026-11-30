@@ -88,7 +88,7 @@ function Test-DWTapeKeptName($Row, [string]$Name) {
     # A device name is kept only when Windows or the maker reported it, and it cannot be one the user typed.
     $enum = [string](Get-DWTV $Row 'Enumerator' ''); $cat = [string](Get-DWTV $Row 'Category' ''); $src = [string](Get-DWTV $Row 'NameSource' '')
     if ($enum -match '^(?i)(BTH|SWD)' -or $cat -match '(?i)bluetooth') { return $false }
-    if ($src -and $src -notin $script:TrustedNameSources) { return $false }
+    if ($src -notin $script:TrustedNameSources) { return $false }   # G44: no provenance is not proof that a name is public
     if ($Name -match "(?i)'s\b|\u2019s\b|@|\d{7,}|[0-9A-F]{8,}|(?:[0-9A-F]{2}[:-]){3,}" -or $Name.Length -gt 120) { return $false }
     return $true
 }
@@ -183,7 +183,7 @@ function Stop-DWTape {
     Set-DWTapeState $null
     if ($null -eq $s) { return $null }
     if ($s.Mode -eq 'Record') {
-        $doc = [ordered]@{ schema = $script:TapeSchema; review = 'unreviewed'; createdAt = $s.StartedAt; note = [string]$s.Note; entries = @($s.Entries.ToArray()) }
+        $doc = [ordered]@{ schema = $script:TapeSchema; review = 'unreviewed'; reviewStatus = 'unreviewed'; reviewDigest = ''; createdAt = $s.StartedAt; note = [string]$s.Note; entries = @($s.Entries.ToArray()) }
         $json = ConvertTo-Json -InputObject ([pscustomobject]$doc) -Depth 6 -Compress
         $bad = @(Test-DWTapePrivacy $json)
         if ($bad.Count) { throw ('The recording was not written because it would contain ' + ($bad -join ', ') + '.') }
@@ -199,7 +199,51 @@ function Read-DWTape {
     param([Parameter(Mandatory = $true)][string]$Path)
     $t = [IO.File]::ReadAllText($Path) | ConvertFrom-Json
     if ([string]$t.schema -ne $script:TapeSchema) { throw 'Not a DeviceWatch recording, or an unsupported version.' }
+    # G44: a tape kept anywhere that is shared (a source repository) must have passed an explicit privacy review.
+    if ((Test-DWInsideRepository $Path) -and -not (Test-DWTapeShareable -Tape $t)) { throw 'This recording has not been reviewed for sharing, so it is not used from a shared folder.' }
     return $t
+}
+# ---------------- G44: private local recordings vs explicitly reviewed recordings ----------------
+# Automatic sanitisation reduces what a recording holds; it is not a guarantee of anonymity (a public page can still
+# be personalised in ways no rule recognises). Every recording therefore starts private and "unreviewed". Only a person
+# who has read the summary (tools\Review-DeviceWatchTape.ps1) can mark it reviewed, and the mark is bound to the exact
+# content by a digest: any later change makes it unreviewed again.
+function Get-DWTapeDigest($Tape) {
+    $json = ConvertTo-Json -InputObject @($Tape.entries) -Depth 8 -Compress
+    $sha = [Security.Cryptography.SHA256]::Create(); try { -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes([string]$Tape.schema + '|' + $json)) | ForEach-Object { $_.ToString('x2') }) } finally { $sha.Dispose() }
+}
+function Test-DWTapeShareable {
+    param([string]$Path = '', $Tape = $null)
+    if ($null -eq $Tape) { $Tape = [IO.File]::ReadAllText($Path) | ConvertFrom-Json }
+    $rv = Get-DWTV $Tape 'review' ''
+    if ([string]$rv -eq 'synthetic') { return $false }
+    if ([string](Get-DWTV $Tape 'reviewStatus' '') -ne 'reviewed') { return $false }
+    return ([string](Get-DWTV $Tape 'reviewDigest' '') -eq (Get-DWTapeDigest $Tape))
+}
+function Get-DWTapeReviewSummary {
+    # What a reviewer must read before approving: every input, every name kept, every web host, every withheld answer.
+    param([Parameter(Mandatory = $true)][string]$Path)
+    $t = [IO.File]::ReadAllText($Path) | ConvertFrom-Json
+    $names = New-Object 'System.Collections.Generic.List[string]'; $hosts = @{}
+    foreach ($e in @($t.entries)) {
+        if ([string]$e.Key -match '^https?://([^/]+)') { $hosts[$matches[1].ToLowerInvariant()] = $true }
+        if ([string]$e.Kind -in @('inventory', 'utilities') -and $e.Json) { foreach ($m in [regex]::Matches([string]$e.Json, '"(?:Name|PhysicalName|SystemModel|BoardModel)":"([^"]*)"')) { if (-not $names.Contains($m.Groups[1].Value)) { $names.Add($m.Groups[1].Value) } } }
+    }
+    [pscustomobject]@{ Review = [string](Get-DWTV $t 'reviewStatus' 'unreviewed'); Entries = @($t.entries).Count
+        Kinds = @(@($t.entries) | Group-Object Kind | ForEach-Object { $_.Name + ' x' + $_.Count })
+        Withheld = @(@($t.entries) | Where-Object { $_.Outcome -eq 'Withheld' } | ForEach-Object { [string]$_.Kind + ' ' + [string]$_.Key })
+        NamesKept = @($names.ToArray() | Sort-Object); WebHosts = @($hosts.Keys | Sort-Object); Digest = (Get-DWTapeDigest $t) }
+}
+function Approve-DWTapeForSharing {
+    # Explicit privacy review: only after a person has read Get-DWTapeReviewSummary. Bound to the exact content.
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)][string]$Path, [Parameter(Mandatory = $true)][string]$ExpectedDigest, [switch]$IHaveReviewedEveryEntry)
+    if (-not $IHaveReviewedEveryEntry) { throw 'A recording is marked shareable only after someone has reviewed every entry (-IHaveReviewedEveryEntry).' }
+    $t = [IO.File]::ReadAllText($Path) | ConvertFrom-Json
+    $d = Get-DWTapeDigest $t
+    if ($d -ne $ExpectedDigest) { throw 'The recording changed since it was reviewed; review it again.' }
+    $t | Add-Member NoteProperty reviewStatus 'reviewed' -Force; $t | Add-Member NoteProperty reviewedAt ([datetime]::UtcNow.ToString('o')) -Force; $t | Add-Member NoteProperty reviewDigest $d -Force
+    [IO.File]::WriteAllText($Path, (ConvertTo-Json -InputObject $t -Depth 8 -Compress), (New-Object Text.UTF8Encoding $false))
 }
 function Start-DWTapeReplay {
     # Faults: @{ 'kind|key' = 'Timeout'|'Error'|'Malformed'|'Empty' } (key may be '*'); applied instead of the recording.
@@ -308,26 +352,37 @@ function Invoke-DWTapePoint {
     }
 }
 function Invoke-DWBoundedPost {
-    # G40: one bounded HTTP POST for optional services (AI, web search): a hard timeout from the caller's remaining
-    # budget, a hard response-size limit, no redirects. Returns the response text; throws with a plain reason otherwise.
+    # G40/G45: one bounded HTTP POST for optional services (AI, web search). ONE absolute deadline covers the whole
+    # operation (connecting, sending, waiting for headers and streaming the body): every step waits only for the time
+    # still left, and the request is aborted when it runs out. Response size is capped; redirects are not followed.
     param([Parameter(Mandatory = $true)][string]$Url, [Parameter(Mandatory = $true)][string]$Body, [hashtable]$Headers = @{}, [ValidateRange(1, 120)][int]$TimeoutSec = 30, [ValidateRange(1024, 4194304)][int]$MaxBytes = 262144)
+    $deadline = [datetime]::UtcNow.AddSeconds($TimeoutSec)
+    $left = { $ms = [int][Math]::Floor(($deadline - [datetime]::UtcNow).TotalMilliseconds); if ($ms -lt 0) { 0 } else { $ms } }
+    $late = { param($q) try { $q.Abort() } catch {}; throw (New-Object TimeoutException ('The service did not finish answering within ' + $TimeoutSec + ' s.')) }
     $q = [Net.HttpWebRequest]::Create($Url); $q.Method = 'POST'; $q.ContentType = 'application/json'; $q.AllowAutoRedirect = $false; $q.UserAgent = 'DeviceWatch'
     $q.Timeout = $TimeoutSec * 1000; $q.ReadWriteTimeout = $TimeoutSec * 1000
     foreach ($k in @($Headers.Keys)) { $q.Headers[[string]$k] = [string]$Headers[$k] }
     $bytes = [Text.Encoding]::UTF8.GetBytes($Body); $q.ContentLength = $bytes.Length
-    $sw = [Diagnostics.Stopwatch]::StartNew()
-    $rs = $q.GetRequestStream(); try { $rs.Write($bytes, 0, $bytes.Length) } finally { $rs.Dispose() }
+    $ar = $q.BeginGetRequestStream($null, $null)
+    if (-not $ar.AsyncWaitHandle.WaitOne((& $left))) { & $late $q }
+    $rs = $q.EndGetRequestStream($ar)
+    try { $w = $rs.BeginWrite($bytes, 0, $bytes.Length, $null, $null); if (-not $w.AsyncWaitHandle.WaitOne((& $left))) { & $late $q }; $rs.EndWrite($w) } finally { $rs.Dispose() }
     $r = $null
     try {
-        try { $r = $q.GetResponse() } catch [Net.WebException] { if ($_.Exception.Status -eq [Net.WebExceptionStatus]::Timeout) { throw (New-Object TimeoutException ('The service did not answer within ' + $TimeoutSec + ' s.')) }; $r = $_.Exception.Response; if ($null -eq $r) { throw } }
+        $ar = $q.BeginGetResponse($null, $null)
+        if (-not $ar.AsyncWaitHandle.WaitOne((& $left))) { & $late $q }
+        try { $r = $q.EndGetResponse($ar) } catch [Net.WebException] { $r = $_.Exception.Response; if ($null -eq $r) { if ($_.Exception.Status -in @([Net.WebExceptionStatus]::Timeout, [Net.WebExceptionStatus]::RequestCanceled)) { & $late $q }; throw } }
         $code = [int]$r.StatusCode
         if ($code -lt 200 -or $code -ge 300) { throw ('The service answered HTTP ' + $code + '.') }
         if ($r.ContentLength -gt $MaxBytes) { throw ('The answer was larger than DeviceWatch accepts (' + $MaxBytes + ' bytes).') }
         $st = $r.GetResponseStream(); $ms = New-Object IO.MemoryStream; $buf = New-Object byte[] 16384
         try {
-            while (($n = $st.Read($buf, 0, $buf.Length)) -gt 0) {
-                if ($ms.Length + $n -gt $MaxBytes) { throw ('The answer was larger than DeviceWatch accepts (' + $MaxBytes + ' bytes).') }
-                if ($sw.Elapsed.TotalSeconds -gt $TimeoutSec) { throw (New-Object TimeoutException ('The service did not finish answering within ' + $TimeoutSec + ' s.')) }
+            while ($true) {
+                $rd = $st.BeginRead($buf, 0, $buf.Length, $null, $null)
+                if (-not $rd.AsyncWaitHandle.WaitOne((& $left))) { & $late $q }   # a slowly trickling body cannot outlive the deadline
+                $n = $st.EndRead($rd)
+                if ($n -le 0) { break }
+                if ($ms.Length + $n -gt $MaxBytes) { try { $q.Abort() } catch {}; throw ('The answer was larger than DeviceWatch accepts (' + $MaxBytes + ' bytes).') }
                 $ms.Write($buf, 0, $n)
             }
             return [Text.Encoding]::UTF8.GetString($ms.ToArray())
@@ -346,4 +401,4 @@ function New-DWTape {
     param([object[]]$Entries = @(), [string]$Note = 'synthetic')
     [pscustomobject]@{ schema = $script:TapeSchema; review = 'synthetic'; createdAt = [datetime]::UtcNow.ToString('o'); note = $Note; entries = @($Entries) }
 }
-Export-ModuleMember -Function Invoke-DWBoundedPost, Test-DWTapeHasKind, Invoke-DWTapePoint, Start-DWTapeRecording, Start-DWTapeReplay, Stop-DWTape, Read-DWTape, Get-DWTapeMode, Test-DWTapeReplay, Protect-DWTapeValue, Protect-DWTapeText, Protect-DWTapeKey, Test-DWTapePrivacy, New-DWTapeEntry, New-DWTape, New-DWTapeSalt, ConvertTo-DWTapeProjection
+Export-ModuleMember -Function Get-DWTapeDigest, Test-DWTapeShareable, Get-DWTapeReviewSummary, Approve-DWTapeForSharing, Invoke-DWBoundedPost, Test-DWTapeHasKind, Invoke-DWTapePoint, Start-DWTapeRecording, Start-DWTapeReplay, Stop-DWTape, Read-DWTape, Get-DWTapeMode, Test-DWTapeReplay, Protect-DWTapeValue, Protect-DWTapeText, Protect-DWTapeKey, Test-DWTapePrivacy, New-DWTapeEntry, New-DWTape, New-DWTapeSalt, ConvertTo-DWTapeProjection

@@ -97,8 +97,12 @@ function Invoke-DeviceWatchPhysicalCardCheck {
  if (-not $SkipLocalRefresh) {
   try {$ProgressState.Phase='Reading what is installed on this device...';$fresh=Update-DeviceWatchInstalledState -Rows $rows -ProgressState $ProgressState;$rows=@($fresh.Rows)
    if ($fresh.Changed) {$notices+=@([string]$fresh.Changed+' component(s) changed since the last scan; their installed versions were re-read.')} else {$notices+=@('Installed versions re-read from Windows; unchanged since the last scan.')}
-   if ($fresh.Missing) {$notices+=@([string]$fresh.Missing+' component(s) were not found now (disconnected or removed); their previous details are kept.')}
-  } catch {$notices+=@('Installed versions could not be re-read; the previous scan''s versions were used.')}
+   if ($fresh.Missing) {$notices+=@([string]$fresh.Missing+' component(s) were not found now (disconnected or removed); their earlier results are kept for reference only and nothing is confirmed for them.')}
+  } catch {
+   # G41: never compare against versions that could not be re-read.
+   $rows=@($rows | ForEach-Object {if ($null -ne $_ -and [string](Get-DWPV $_ 'Kind' '') -ne 'utility') {Set-DWStaleInstalledState -Row $_ -Reason Failed} else {$_}})
+   $notices+=@('Installed versions could not be re-read from Windows, so nothing is confirmed for this device''s drivers and firmware; earlier results are kept for reference only.')
+  }
  }
  if (-not $profile -or $profile -eq 'RME') {
   # Per-component checks with the 0.5.2 item check (Windows Update evidence kept from the full scan).
@@ -106,6 +110,7 @@ function Invoke-DeviceWatchPhysicalCardCheck {
   for ($i=0;$i -lt $rows.Count;$i++) {
    if ($ProgressState.CancelRequested -or [datetime]::UtcNow -ge $end) {break}
    if (Test-DWInternalComponent $rows[$i]) {continue}
+   if ([string](Get-DWPV $rows[$i] 'LocalRefresh' '') -in @('Failed','Missing')) {continue}   # G41: no comparison against a stale installed version
    $check=Test-DeviceWatchItemCheckable $rows[$i] $BoardMaker
    if (-not $check.Supported) {$notices+=@($check.Reason);continue}
    $before=Get-DWClaimSnapshot @($rows[$i])
