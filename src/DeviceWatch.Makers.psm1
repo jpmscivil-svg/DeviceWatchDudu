@@ -195,7 +195,7 @@ function Get-DeviceWatchMakerFinding {
  if ($profile -eq 'TeVirtualMIDI') { return Get-DWTeVirtualMidiFinding -Cache $Cache -ProgressState $ProgressState -Refresh:$Refresh -Fetcher $Fetcher -InstalledReader $InstalledReader -WindowsBuild $WindowsBuild }
  $scope=if ($profile -eq 'RME') {'Driver'} else {'MakerApp'}
  $evidence='Unavailable'
- $appNames=@();$publishers=@();$method='';$reason='';$latest=$null;$installed='';$source=$script:Pages[$profile]
+ $appNames=@();$publishers=@();$method='';$reason='';$lookupFault='';$latest=$null;$installed='';$source=$script:Pages[$profile]
  switch ($profile) {
   RME { $appNames=@($script:AppCatalog.RME.Names);$publishers=@($script:AppCatalog.RME.Publishers);$method='Open RME downloads. Firmware: use RME Flash Update Tool; installed firmware is not established.' }
   FaderPort { $appNames=@($script:AppCatalog.FaderPort.Names);$publishers=@($script:AppCatalog.FaderPort.Publishers);$method='Update Universal Control, then open it to check FaderPort firmware.' }
@@ -246,8 +246,10 @@ function Get-DeviceWatchMakerFinding {
     $reason=if ($versions.Count -gt 1) {'More than one '+$appLabel+' version is registered; no comparison made.'} elseif ($versions.Count -eq 0) {$appLabel+' is not installed (or registers no version). Published Windows release: '+$latest.Version+'.'} elseif (-not $applicable) {'Publisher lists a release; Windows x64 applicability is not established.'} else {$f.Reason}
    } else { $reason='Publisher response did not contain a recognizable applicable release.' }
   }
- } catch { $reason='Publisher lookup unavailable or malformed; no currency claim made.' }
- [pscustomobject]@{Product=$profile;Scope=$scope;Installed=$installed;Published=$(if ($latest) {$latest.Version} else {''});Result='CantCheck';Evidence=$evidence;Reason=$reason;SourceUrl=$source;SourceDate=$(if ($latest) {$latest.Date} else {''});UpdateMethod=$method}
+ } catch { $reason='Publisher lookup unavailable or malformed; no currency claim made.'
+  # Shape of the failure only (exception type and HTTP code), for diagnostics; never shown as the reason.
+  $lookupFault=$_.Exception.GetType().Name+$(if ([string]$_.Exception.Message -match 'HTTP (\d{3})|\((\d{3})\)') {' HTTP '+$(if ($Matches[1]) {$Matches[1]} else {$Matches[2]})} else {''}) }
+ [pscustomobject]@{Product=$profile;Scope=$scope;Installed=$installed;Published=$(if ($latest) {$latest.Version} else {''});Result='CantCheck';Evidence=$evidence;Reason=$reason;SourceUrl=$source;SourceDate=$(if ($latest) {$latest.Date} else {''});UpdateMethod=$method;LookupFault=$lookupFault}
 }
 Export-ModuleMember -Function Get-DeviceWatchMakerFinding,Get-DWMakerProfile,Get-DWRmeRelease,Get-DWUniversalControlRelease,Get-DWStreamDeckRelease,Get-DWJabraRelease,Test-DeviceWatchMakerLink
 # ASUS's board-specific endpoint is a preview adapter. Exact page identity is checked first.

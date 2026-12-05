@@ -151,6 +151,8 @@ for ($ai = 0; $ai -lt $apps.Count; $ai++) {
     if ($codes.Count -gt 1) { $fails.Add('A2 companion app ' + $ai + ' has conflicting results'); continue }
     if (-not $codes.Count) { $appResult[$ai] = [pscustomobject]@{ Result = 'NONE'; Evidence = ''; Version = '' }; continue }
     $h = $hits[0]
+    # Shape of a failed publisher lookup (exception type and HTTP code only; no names or text).
+    if ($h.PSObject.Properties['LookupFault'] -and [string]$h.LookupFault) { Say ('app ' + $ai + ' lookup fault: ' + ([string]$h.LookupFault -replace '[^A-Za-z0-9 ]', '')) }
     if (-not $codes[0]) { $fails.Add('A2 companion app ' + $ai + ' without one of the four results'); continue }
     if ($codes[0] -eq 'UNV' -and ([string]$h.Reason -match $generic)) { $fails.Add('A3 companion app ' + $ai + ' "unable to verify" without a specific reason') }
     if ($codes[0] -in @('UPD', 'CUR') -and [string]$h.Evidence -notin @('Confirmed', 'Current')) { $fails.Add('A4 companion app ' + $ai + ' claim without Confirmed/Current evidence') }
