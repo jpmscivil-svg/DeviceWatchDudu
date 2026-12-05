@@ -1,1 +1,1 @@
-Round 19b: candidate with the owner feedback fixes (packages, Not identified, collapse redraw, winget links, Jabra redirects).
+Round 19b: candidate replay after the test fix.
