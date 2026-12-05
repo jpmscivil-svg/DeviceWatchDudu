@@ -50,12 +50,22 @@ function Test-DWOnboardAudio($Row) {
 }
 function Get-DWCardCategory($Card) {
     # One category for the whole card, from its components (all of them must agree; otherwise it is a device).
-    $parts = @(@(Get-DWCV $Card 'Components' @()) | Where-Object { $null -ne $_ })
-    if (-not $parts.Count) { return 'Device' }
-    if (@($parts | Where-Object { -not (Test-DWWindowsBuiltin $_) }).Count -eq 0) { return 'WindowsBuiltin' }
-    if (@($parts | Where-Object { -not (Test-DWVirtualDriver $_) }).Count -eq 0) { return 'Virtual' }
-    if (@($parts | Where-Object { -not (Test-DWIncludedDriver $_) }).Count -eq 0) { return 'Included' }
-    if (@($parts | Where-Object { Test-DWOnboardAudio $_ }).Count -gt 0) { return 'OnboardAudio' }
+    # Plain loops: this runs for every card on every scan, and pipelines cost a millisecond each at 1,000 cards.
+    $parts = @(Get-DWCV $Card 'Components' @())
+    $n = 0; $builtin = 0; $virtual = 0; $included = 0; $onboard = 0
+    foreach ($p in $parts) {
+        if ($null -eq $p) { continue }
+        $n++
+        if (Test-DWWindowsBuiltin $p) { $builtin++ }
+        if (Test-DWVirtualDriver $p) { $virtual++ }
+        if (Test-DWIncludedDriver $p) { $included++ }
+        if (Test-DWOnboardAudio $p) { $onboard++ }
+    }
+    if ($n -eq 0) { return 'Device' }
+    if ($builtin -eq $n) { return 'WindowsBuiltin' }
+    if ($virtual -eq $n) { return 'Virtual' }
+    if ($included -eq $n) { return 'Included' }
+    if ($onboard -gt 0) { return 'OnboardAudio' }
     return 'Device'
 }
 Export-ModuleMember -Function Test-DWWindowsBuiltin, Test-DWVirtualDriver, Test-DWIncludedDriver, Test-DWOnboardAudio, Get-DWCardCategory

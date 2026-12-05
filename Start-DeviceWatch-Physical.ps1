@@ -62,17 +62,22 @@ function PreferenceId($card) {# Container/component namespace is included in sta
 }
 function IsIgnored($card) {return $script:state.Ignored.ContainsKey([string]$card.PreferenceKey)}
 function StatusFilter {if ($c.FilterUpdates.IsChecked) {'Updates'} elseif ($c.FilterUnverified.IsChecked) {'Unverified'} elseif ($c.FilterUpToDate.IsChecked) {'UpToDate'} else {'All'}}
-function IsVisible($card) {
- if ((IsIgnored $card) -ne [bool]$c.Ignored.IsChecked) {return $false}
- if ($card.Internal -and -not $c.Internal.IsChecked -and $card.Result -ne 'UpdateAvailable') {return $false}
+function ViewFilter {@{Ignored=[bool]$c.Ignored.IsChecked;Internal=[bool]$c.Internal.IsChecked;Status=(StatusFilter);Hide=[bool]$c.HideCurrent.IsChecked;Query=$c.Search.Text.Trim()}}
+function IsVisible($card,$flt=$null) {
+ # 0.10: the filter settings are read once per rebuild (passed in), not once per card.
+ if ($null -eq $flt) {$flt=ViewFilter}
+ if ((IsIgnored $card) -ne $flt.Ignored) {return $false}
+ if ($card.Internal -and -not $flt.Internal -and $card.Result -ne 'UpdateAvailable') {return $false}
  # 0.10: virtual drivers live in the Software tab; a confirmed update for one still shows here.
- if ([string](Value $card 'Category' '') -eq 'Virtual' -and $card.Result -ne 'UpdateAvailable') {return $false}
- $f=StatusFilter
- if ($f -eq 'Updates' -and $card.Result -ne 'UpdateAvailable') {return $false}
- if ($f -eq 'UpToDate' -and $card.Result -ne 'UpToDate') {return $false}
- if ($f -eq 'Unverified' -and ($card.Result -ne 'CantCheck' -or $card.ConnectionState -eq 'Disconnected' -or -not $card.Counted)) {return $false}
- if ($c.HideCurrent.IsChecked -and $f -ne 'UpToDate' -and $card.Result -eq 'UpToDate') {return $false}
- $q=$c.Search.Text.Trim();return (-not $q -or $card.SearchText.IndexOf($q,[StringComparison]::OrdinalIgnoreCase) -ge 0)
+ $cat=$card.PSObject.Properties['Category'];if ($cat -and $cat.Value -eq 'Virtual' -and $card.Result -ne 'UpdateAvailable') {return $false}
+ $f=$flt.Status
+ if ($f -ne 'All') {
+  if ($f -eq 'Updates' -and $card.Result -ne 'UpdateAvailable') {return $false}
+  if ($f -eq 'UpToDate' -and $card.Result -ne 'UpToDate') {return $false}
+  if ($f -eq 'Unverified' -and ($card.Result -ne 'CantCheck' -or $card.ConnectionState -eq 'Disconnected' -or -not $card.Counted)) {return $false}
+ }
+ if ($flt.Hide -and $f -ne 'UpToDate' -and $card.Result -eq 'UpToDate') {return $false}
+ $q=$flt.Query;return (-not $q -or $card.SearchText.IndexOf($q,[StringComparison]::OrdinalIgnoreCase) -ge 0)
 }
 function SetNote($o,[string]$n,$v) {$p=$o.PSObject.Properties[$n];if ($p) {$p.Value=$v} else {$o.PSObject.Properties.Add([Management.Automation.PSNoteProperty]::new($n,$v))}}
 function Decorate($card) {
@@ -143,19 +148,19 @@ function RebuildView {
  # Workstream A: group by result (default) or by device type; within a type, results keep their order.
  $byType=[bool]$c.ByType.IsChecked
  $sorted=if ($byType) {@($script:state.Cards | Sort-Object TypeLabel,GroupOrder,Name)} else {@($script:state.Cards | Sort-Object GroupOrder,Name)}
- foreach ($card in $sorted) {if (IsVisible $card) {$visible.Add($card)}}
+ $flt=ViewFilter;foreach ($card in $sorted) {if (IsVisible $card $flt) {$visible.Add($card)}}
  $script:state.Visible=$visible;$view=[Windows.Data.ListCollectionView]::new($visible);$view.GroupDescriptions.Add([Windows.Data.PropertyGroupDescription]::new($(if ($byType) {'TypeKey'} else {'GroupKey'})));$c.Devices.ItemsSource=$view
  $match=@($visible | Where-Object Id -eq $id | Select-Object -First 1);if ($match.Count) {$c.Devices.SelectedItem=$match[0]} elseif ($visible.Count) {$c.Devices.SelectedIndex=0}
  if ($scroll -and $offset -gt 0) {$restore={$scroll.ScrollToVerticalOffset($offset)}.GetNewClosure();[void]$c.Devices.Dispatcher.BeginInvoke([Action]$restore,[Windows.Threading.DispatcherPriority]::Loaded)}
- UpdateCounters;Detail;RebuildVirtual
+ UpdateCounters;Detail
 }
 function SetResult($r) {
- $script:state.Result=$r;$script:state.Rows=@($r.Items);$script:state.Makers=Value $r 'MakerFindings' @{};$script:state.Cards=@(Get-DeviceWatchPhysicalCards -Rows $script:state.Rows -MakerFindings $script:state.Makers -ShowInternal -EnforceProvenance);foreach ($card in $script:state.Cards) {Decorate $card};RebuildView
+ $script:state.Result=$r;$script:state.Rows=@($r.Items);$script:state.Makers=Value $r 'MakerFindings' @{};$script:state.Cards=@(Get-DeviceWatchPhysicalCards -Rows $script:state.Rows -MakerFindings $script:state.Makers -ShowInternal -EnforceProvenance);foreach ($card in $script:state.Cards) {Decorate $card};RebuildView;RebuildVirtual
 }
 function RebuildCardsFromRows {
  # After a device added by hand changes: rebuild every card from the current rows (no rescan).
  if ($null -eq $script:state.Result) {$script:state.Result=[pscustomobject]@{Items=@();MakerFindings=@{};Specs=@();BoardMaker='';BoardProduct=''}}
- $script:state.Cards=@(Get-DeviceWatchPhysicalCards -Rows $script:state.Rows -MakerFindings $script:state.Makers -ShowInternal -EnforceProvenance);foreach ($card in $script:state.Cards) {Decorate $card};RebuildView
+ $script:state.Cards=@(Get-DeviceWatchPhysicalCards -Rows $script:state.Rows -MakerFindings $script:state.Makers -ShowInternal -EnforceProvenance);foreach ($card in $script:state.Cards) {Decorate $card};RebuildView;RebuildVirtual
 }
 function OpenEvidence { $e=SourceEvidence;if ($null -ne $e -and (AllowedEvidence $e)) {Write-DWActivity -Area 'ui' -Message ('Opened '+$(if ([string]$e.Url -like 'http*') {([Uri][string]$e.Url).Host} else {[string]$e.Url}));Start-Process -FilePath ([string]$e.Url)} }
 function RememberEvidence([switch]$Forget) { $e=$c.Evidence.SelectedItem;$p=Value $e 'Record' $null;if ($null -eq $p) {return}
@@ -223,7 +228,7 @@ function RebuildSoftware {
  $wg=switch ([string]$sw.WingetStatus) {'NotAsked' {'Updates not checked yet: press "Check for program updates".'};'Ok' {'' + $upd + ' update(s) listed by Windows Package Manager.'};default {[string]$sw.WingetMessage}}
  $c.SoftwareSummary.Text=('' + $all.Count + ' programs · ' + $run + ' running now · ' + $wg + $(if ($q -or $c.SoftwareOnlyUpdates.IsChecked -or $c.SoftwareOnlyRunning.IsChecked) {' Showing ' + $items.Count + '.'} else {''}))
 }
-function RebuildVirtual {$v=@($script:state.Cards | Where-Object {[string](Value $_ 'Category' '') -eq 'Virtual'} | Sort-Object Name);$c.VirtualList.ItemsSource=$v;$c.VirtualHeader.Text=('Virtual drivers installed by programs ('+$v.Count+')'+$(if (-not $v.Count) {' - scan first'} else {''}))}
+function RebuildVirtual {$v=@(foreach ($vc in $script:state.Cards) {$p=$vc.PSObject.Properties['Category'];if ($p -and $p.Value -eq 'Virtual') {$vc}}) | Sort-Object Name;$v=@($v);$c.VirtualList.ItemsSource=$v;$c.VirtualHeader.Text=('Virtual drivers installed by programs ('+$v.Count+')'+$(if (-not $v.Count) {' - scan first'} else {''}))}
 $c.SoftwareRefresh.Add_Click({if (-not $script:synthetic) {LoadSoftware $false}});$c.SoftwareCheck.Add_Click({if (-not $script:synthetic) {LoadSoftware $true}})
 $swTimer=New-Object Windows.Threading.DispatcherTimer;$swTimer.Interval=[TimeSpan]::FromMilliseconds(200);$swTimer.Add_Tick({$swTimer.Stop();RebuildSoftware});$c.SoftwareSearch.Add_TextChanged({$swTimer.Stop();$swTimer.Start()})
 $c.SoftwareOnlyUpdates.Add_Checked({RebuildSoftware});$c.SoftwareOnlyUpdates.Add_Unchecked({RebuildSoftware});$c.SoftwareOnlyRunning.Add_Checked({RebuildSoftware});$c.SoftwareOnlyRunning.Add_Unchecked({RebuildSoftware})
