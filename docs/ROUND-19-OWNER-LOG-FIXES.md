@@ -152,3 +152,14 @@ The owner showed a leftover scheduled task, "P508PowerAgent_sdk": an ASUS Armour
   - each line starts with its kind (Running, Starts with Windows, Service, Driver);
   - "Group by maker" unticked gives the type grouping, and the choice is saved (`RunningGroupBy`).
 - Test C-010-27.
+
+## 9. Round 19e: services Windows hides, and "what is it" for services
+
+- On the owner's PC, LSM, McmSvc, NetSetupSvc and PlutonQcService showed with no file and start mode "Unknown", flagged "Unsigned". Windows hides some of its own services' details from a normal user. The service's registry entry is now read instead (`ImagePath`, `Start`, `Parameters\ServiceDll`):
+  - a service hosted by svchost is judged by its DLL, and one in System32 is Windows' own and hidden by default;
+  - a service whose file still cannot be found is listed as "Not shown by Windows", never "Unsigned".
+- **Windows' own description of each service** (from WMI, or the registry text, resolved with `SHLoadIndirectString`) is shown first in the panel: "Windows describes it as: …". This answers "what is it" without leaving the app.
+- **"Look it up online"** works for items without a file, using the name and service name plus "Windows service".
+- **Store app aliases** (`%LOCALAPPDATA%\Microsoft\WindowsApps\<family>\x.exe`, for example Teams) are named from the package found through `Get-AppxPackage`, so they no longer land under "Unknown maker".
+- **Maker grouping** also merges "PBC", "S.p.A.", "N.V.", "SAS" and "s.r.o." suffixes ("Anthropic" / "Anthropic, PBC").
+- Test C-010-28; C-010-20c also checks the runner's LSM / NetSetupSvc / McmSvc are not listed, and that no file-less service is called unsigned.

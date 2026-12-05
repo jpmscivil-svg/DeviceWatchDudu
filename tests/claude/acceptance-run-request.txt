@@ -1,1 +1,1 @@
-Round 19d: candidate replay (syntax fix).
+Round 19e: candidate replay.

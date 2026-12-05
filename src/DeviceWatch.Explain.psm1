@@ -150,6 +150,8 @@ function Get-DWRunningDetail {
     if ($flags -contains 'Not identified') { $what += 'Watch Dudu could not identify this item (see "Who made it").' }
     $pkName = [string](Get-DWXValue $Item 'PackageName')
     if ($pkName) { $what += ($(if ([string](Get-DWXValue $Item 'PackageKind') -eq 'System') { 'Part of the Windows app ' } else { 'Part of the Microsoft Store app ' }) + $pkName + $(if ([string](Get-DWXValue $Item 'PackageVersion')) { ' (package version ' + [string]$Item.PackageVersion + ')' } else { '' }) + '.') }
+    $sdesc = [string](Get-DWXValue $Item 'ServiceDescription')
+    if ($sdesc) { $what += ('Windows describes it as: "' + $sdesc + '"') }
     $what += [string]$script:KindText[$kind]
     $desc = [string](Get-DWXValue $Item 'Description'); $prod = [string](Get-DWXValue $Item 'Product'); $pv = [string](Get-DWXValue $Item 'ProductVersion')
     if ($desc -or $prod) { $what += ('The file describes itself as: ' + (@($desc, $prod | Where-Object { $_ } | Select-Object -Unique) -join ' - ') + $(if ($pv) { ' (version ' + $pv + ')' } else { '' }) + '.') }
@@ -168,6 +170,7 @@ function Get-DWRunningDetail {
         'Package' { 'Installed as an app package published by ' + ($maker -replace ' \((Microsoft Store app|Windows app package)\)$', '') + '. Windows checks the package''s signature when it installs or updates it; the program files inside a package are not signed one by one, which is normal.' }
         'NotSigned' { 'Not digitally signed. ' + $(if ($maker -and $maker -ne 'Unknown maker') { 'The file names its maker as ' + ($maker -replace ' \(not signed\)$', '') + ', but without a signature that cannot be checked.' } else { 'The file does not name its maker.' }) }
         'Missing' { 'The file is not there any more.' }
+        'Hidden' { 'Windows does not show a normal user which file this service runs, so its maker cannot be checked here. Windows does this for some of its own protected services. To see the file, open Services as administrator, or look it up online.' }
         default { 'Signature status: ' + $(if ($sig) { $sig } else { 'unknown' }) + '. ' + $(if ($sig -match 'HashMismatch') { 'The file was changed after it was signed. Run a Microsoft Defender scan.' } elseif ($sig -match 'NotTrusted|UnknownError') { 'Windows does not trust the signature.' } else { '' }) }
     })
     foreach ($f in @(Get-DWXValue $Item 'Flags' @())) { if ($script:FlagText.ContainsKey([string]$f)) { $trust += $script:FlagText[[string]$f] } }
@@ -192,13 +195,14 @@ function Get-DWRunningDetail {
 function Get-DWLookupUrl($Item) {
     # A web search for the file and its maker, opened only when the owner presses "Look it up online".
     $name = [string](Get-DWXValue $Item 'Name'); $path = [string](Get-DWXValue $Item 'Path'); $file = if ($path) { [IO.Path]::GetFileName($path) } else { '' }
-    $maker = ([string](Get-DWXValue $Item 'Maker')) -replace ' \((not signed|driver signed by Microsoft|Microsoft Store app|Windows app package)\)$', '' -replace '^Unknown (maker|publisher)$', ''
+    $maker = ([string](Get-DWXValue $Item 'Maker')) -replace ' \((not signed|driver signed by Microsoft|Microsoft Store app|Windows app package)\)$', '' -replace '^(Unknown (maker|publisher)|Not shown by Windows)$', ''
     if (-not $maker) { $maker = [string](Get-DWXValue $Item 'Publisher') }
     # The file name, the maker (or the maker's folder) and the device the path names make the best search.
     $parts = @(Get-DWXPathParts $path); $vendor = if ($parts.Count) { $parts[0] } else { '' }
     $dev = (Get-DWXDeviceHint $path) -replace '^[^>]+>\s*', ''
     $who = if ($maker) { $maker } else { $vendor }
-    $q = (@($file, $(if ($name -and $file -and $name -ne [IO.Path]::GetFileNameWithoutExtension($file)) { $name } else { '' }), $who, $dev | Where-Object { $_ } | Select-Object -Unique) -join ' ').Trim()
+    $sn = [string](Get-DWXValue $Item 'ServiceName'); $isSvc = [string](Get-DWXValue $Item 'Kind') -eq 'Service'
+    $q = (@($file, $(if ($name -and (-not $file -or $name -ne [IO.Path]::GetFileNameWithoutExtension($file))) { $name } else { '' }), $(if ($isSvc -and $sn -and $sn -ne $name) { $sn } else { '' }), $(if ($who -ne 'Not shown by Windows') { $who } else { '' }), $dev, $(if ($isSvc -and -not $file) { 'Windows service' } else { '' }) | Where-Object { $_ } | Select-Object -Unique) -join ' ').Trim()
     if (-not $q) { return '' }
     return 'https://www.bing.com/search?q=' + [Uri]::EscapeDataString($q)
 }

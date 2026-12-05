@@ -298,7 +298,7 @@ function MakerKey([string]$m) {
  # One group per maker: "ASUSTeK COMPUTER INC." and "ASUSTeK Computer Inc." are the same maker.
  $d=($m -replace ' \((not signed|driver signed by Microsoft|Microsoft Store app|Windows app package)\)$','').Trim();if (-not $d -or $d -match '^(?i)Unknown (maker|publisher)$') {return @('~unknown','Unknown maker')}
  if ($d -match '^(?i)Windows or another user') {return @('~windows','Windows or another user')}
- $k=($d.ToLowerInvariant() -replace '[.,]',' ' -replace '\s+(inc|incorporated|corp|corporation|co|company|ltd|limited|llc|gmbh|ag|as|a/s|sa|s a|bv|b v|pty|plc|srl|oy|ab|kk)\b',' ' -replace '\s+',' ').Trim()
+ $k=($d.ToLowerInvariant() -replace '[.,]',' ' -replace '\s+(inc|incorporated|corp|corporation|co|company|ltd|limited|llc|gmbh|ag|as|a/s|sa|s a|bv|b v|pty|plc|srl|oy|ab|kk|pbc|s r o|spa|nv|sas)\b',' ' -replace '\s+',' ').Trim()
  return @($k,$d)
 }
 $script:runningKindLabel=@{Program='Running';Startup='Starts with Windows';Service='Service';Driver='Driver'}
