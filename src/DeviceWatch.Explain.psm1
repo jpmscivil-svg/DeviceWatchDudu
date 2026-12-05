@@ -9,7 +9,26 @@ function Get-DWXValue($Object, [string]$Name, $Default = '') {
 }
 function New-DWXSection([string]$Title, [string[]]$Lines) {
     $l = @($Lines | Where-Object { $_ }); if (-not $l.Count) { return $null }
-    [pscustomobject]@{ Title = $Title; Body = ($l -join [Environment]::NewLine) }
+    [pscustomobject]@{ Title = $Title; Body = ($l -join [Environment]::NewLine); ActionLabel = ''; ActionVisibility = 'Collapsed'; Action = $null }
+}
+function Get-DWXFixAction($Item) {
+    # 0.10 (owner request): the one place to go for this item, opened by a button under "How to stop or remove it".
+    # Kind is one of a fixed list the app knows how to open; Hint says what to do once it is open.
+    $kind = [string](Get-DWXValue $Item 'Kind'); $name = [string](Get-DWXValue $Item 'Name'); $missing = @(Get-DWXValue $Item 'Flags' @()) -contains 'Missing file'
+    $a = { param($k, $label, $target, $hint) [pscustomobject]@{ Kind = $k; Label = $label; Target = $target; Hint = $hint } }
+    switch ($kind) {
+        'Startup' {
+            $tn = [string](Get-DWXValue $Item 'TaskName'); $rk = [string](Get-DWXValue $Item 'Registry'); $sc = [string](Get-DWXValue $Item 'Shortcut')
+            if ($tn) { $folder = (@(([string](Get-DWXValue $Item 'TaskPath') -split '\\') | Where-Object { $_ }) -join ' > '); return (& $a 'taskschd' 'Open Task Scheduler' '' ('In Task Scheduler: expand "Task Scheduler Library"' + $(if ($folder) { ', open ' + $folder } else { '' }) + $(if ([bool](Get-DWXValue $Item 'TaskHidden' $false)) { ' (turn on View > Show Hidden Tasks)' } else { '' }) + ', then right-click "' + $tn + '".')) }
+            if ($rk -and $missing) { return (& $a 'regedit' 'Open Registry Editor at this entry' ('Computer\' + $rk) ('In Registry Editor: delete the value "' + [string](Get-DWXValue $Item 'ValueName' $name) + '" on the right.')) }
+            if ($rk) { return (& $a 'startupapps' 'Open Startup apps' '' ('In Startup apps: switch off "' + $name + '".')) }
+            if ($sc) { return (& $a 'startupfolder' 'Show the shortcut' $sc ('The Startup folder is open with "' + $sc + '" selected: delete it to stop it starting.')) }
+        }
+        'Service' { return (& $a 'services' 'Open Services' '' ('In Services: double-click "' + $name + '" and set Startup type to Disabled.')) }
+        'Driver' { return (& $a 'devmgmt' 'Open Device Manager' '' 'In Device Manager: find the device this driver belongs to; or uninstall its program in Settings > Apps.') }
+        'Program' { return (& $a 'taskmgr' 'Open Task Manager' '' ('In Task Manager: find "' + $name + '" under Processes to close it.')) }
+    }
+    return $null
 }
 function Test-DWXUnder([string]$Path, [string]$Folder) {
     if (-not $Path -or -not $Folder -or $Folder.Length -lt 4) { return $false }
@@ -188,7 +207,7 @@ function Get-DWRunningDetail {
         $out.Add((New-DWXSection 'Installed program' $belongs))
     } elseif ($null -eq $Software -and -not $pkName) { $out.Add((New-DWXSection 'Installed program' @('Open the Software tab once to see which installed program this belongs to and whether it has an update.'))) }
     $why = @(Get-DWXWhy $Item $ownerName); if ($why.Count) { $out.Add((New-DWXSection 'Why it may be like this' $why)) }
-    $how = @(Get-DWXHowTo $Item); if ($how.Count) { $out.Add((New-DWXSection 'How to stop or remove it' $how)) }
+    $how = @(Get-DWXHowTo $Item); if ($how.Count) { $hs = New-DWXSection 'How to stop or remove it' $how; $fx = Get-DWXFixAction $Item; if ($null -ne $fx -and $null -ne $hs) { $hs.ActionLabel = $fx.Label; $hs.ActionVisibility = 'Visible'; $hs.Action = $fx }; $out.Add($hs) }
     if ($path) { $out.Add((New-DWXSection 'Where it is' @($path))) }
     return @($out | Where-Object { $_ })
 }
@@ -206,4 +225,4 @@ function Get-DWLookupUrl($Item) {
     if (-not $q) { return '' }
     return 'https://www.bing.com/search?q=' + [Uri]::EscapeDataString($q)
 }
-Export-ModuleMember -Function Get-DWSoftwareDetail, Get-DWRunningDetail, Get-DWLookupUrl
+Export-ModuleMember -Function Get-DWXFixAction, Get-DWSoftwareDetail, Get-DWRunningDetail, Get-DWLookupUrl

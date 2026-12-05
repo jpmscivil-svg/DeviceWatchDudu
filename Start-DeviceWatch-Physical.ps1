@@ -371,6 +371,25 @@ function RunningReport {
 }
 $c.RunningCopy.Add_Click({try {$t=RunningReport;if ($t) {[Windows.Clipboard]::SetText($t);$c.Status.Text='What''s running: list copied. Paste it into the chat.';Write-DWActivity -Area 'running' -Message ('List copied ('+$t.Length+' chars)')}} catch {$c.Status.Text='The list could not be copied: '+$_.Exception.Message}})
 $c.RunningSave.Add_Click({try {$t=RunningReport;if (-not $t) {return};$d=New-Object Microsoft.Win32.SaveFileDialog;$d.FileName=('WatchDudu-running-'+(Get-Date -Format 'yyyy-MM-dd-HHmm')+'.txt');$d.Filter='Text file (*.txt)|*.txt';$d.DefaultExt='.txt';if ($d.ShowDialog($window)) {[IO.File]::WriteAllText($d.FileName,$t,(New-Object Text.UTF8Encoding($true)));$c.Status.Text='What''s running: list saved.';Write-DWActivity -Area 'running' -Message 'List saved to a file'}} catch {$c.Status.Text='The list could not be saved: '+$_.Exception.Message}})
+# 0.10 (owner request): the button under "How to stop or remove it" opens the place to do it. Only these fixed
+# destinations are opened; the Registry Editor one sets only Registry Editor's own "last key" so it opens at the entry.
+function OpenFix($fx) {
+ if ($null -eq $fx) {return};$k=[string]$fx.Kind
+ try {
+  switch ($k) {
+   'taskschd' {Start-Process -FilePath 'taskschd.msc'}
+   'startupapps' {Start-Process -FilePath 'ms-settings:startupapps'}
+   'services' {Start-Process -FilePath 'services.msc'}
+   'devmgmt' {Start-Process -FilePath 'devmgmt.msc'}
+   'taskmgr' {Start-Process -FilePath 'taskmgr.exe'}
+   'regedit' {$t=[string]$fx.Target;if ($t -notmatch '^Computer\\HKEY_(CURRENT_USER|LOCAL_MACHINE)\\Software\\(WOW6432Node\\)?Microsoft\\Windows\\CurrentVersion\\Run(Once)?$') {return};$rk='HKCU:\Software\Microsoft\Windows\CurrentVersion\Applets\Regedit';if (-not (Test-Path $rk)) {[void](New-Item -Path $rk -Force)};Set-ItemProperty -Path $rk -Name 'LastKey' -Value $t;Start-Process -FilePath 'regedit.exe'}
+   'startupfolder' {$n=[string]$fx.Target;if ($n -match '[\\/]|\.\.') {return};$f=$null;foreach ($d in @([Environment]::GetFolderPath('Startup'),[Environment]::GetFolderPath('CommonStartup'))) {$p=Join-Path $d $n;if (Test-Path -LiteralPath $p) {$f=$p;break}};if ($f) {Start-Process -FilePath 'explorer.exe' -ArgumentList ('/select,"'+$f+'"')} else {Start-Process -FilePath 'explorer.exe' -ArgumentList 'shell:startup'}}
+   default {return}
+  }
+  $c.Status.Text=[string]$fx.Hint;Write-DWActivity -Area 'running' -Message ('Opened '+$k+' for a What''s running item')
+ } catch {$c.Status.Text='Could not open it: '+$_.Exception.Message}
+}
+$c.RunningDetail.AddHandler([Windows.Controls.Primitives.ButtonBase]::ClickEvent,[Windows.RoutedEventHandler]{param($sender,$e) $b=$e.OriginalSource;if ($b -is [Windows.Controls.Button] -and [string]$b.Tag -eq 'fix') {$sec=$b.DataContext;if ($null -ne $sec -and $sec.PSObject.Properties['Action']) {OpenFix $sec.Action}}})
 $c.RunningTaskScheduler.Add_Click({Start-Process -FilePath 'taskschd.msc'});$c.RunningStartupFolder.Add_Click({Start-Process -FilePath 'explorer.exe' -ArgumentList 'shell:startup'})
 $c.RunningTaskManager.Add_Click({Start-Process -FilePath 'taskmgr.exe'});$c.RunningStartupApps.Add_Click({Start-Process -FilePath 'ms-settings:startupapps'});$c.RunningServices.Add_Click({Start-Process -FilePath 'services.msc'});$c.RunningDefender.Add_Click({Start-Process -FilePath 'windowsdefender://threat'})
 # ---------------- 0.10 small dialogs ----------------

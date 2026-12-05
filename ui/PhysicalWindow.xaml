@@ -93,7 +93,7 @@
             <DockPanel>
               <TextBlock DockPanel.Dock="Top" x:Name="RunningDetailName" Text="Select an item" FontSize="17" FontWeight="SemiBold" TextWrapping="Wrap" Foreground="{DynamicResource TextBrush}"/>
               <WrapPanel DockPanel.Dock="Bottom" Margin="0,8,0,0"><Button x:Name="RunningLookup" Content="Look it up online" IsEnabled="False" ToolTip="Opens a web search for this name and maker in your browser"/></WrapPanel>
-              <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"><ItemsControl x:Name="RunningDetail"><ItemsControl.ItemTemplate><DataTemplate><StackPanel Margin="0,10,0,0"><TextBlock Text="{Binding Title}" FontWeight="SemiBold" Foreground="{DynamicResource TextBrush}"/><TextBlock Text="{Binding Body}" TextWrapping="Wrap" Foreground="{DynamicResource SubTextBrush}" Margin="0,3,0,0"/></StackPanel></DataTemplate></ItemsControl.ItemTemplate></ItemsControl></ScrollViewer>
+              <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"><ItemsControl x:Name="RunningDetail"><ItemsControl.ItemTemplate><DataTemplate><StackPanel Margin="0,10,0,0"><TextBlock Text="{Binding Title}" FontWeight="SemiBold" Foreground="{DynamicResource TextBrush}"/><TextBlock Text="{Binding Body}" TextWrapping="Wrap" Foreground="{DynamicResource SubTextBrush}" Margin="0,3,0,0"/><Button Content="{Binding ActionLabel}" Visibility="{Binding ActionVisibility}" Tag="fix" Style="{DynamicResource Primary}" HorizontalAlignment="Left" Margin="0,8,0,0"/></StackPanel></DataTemplate></ItemsControl.ItemTemplate></ItemsControl></ScrollViewer>
             </DockPanel>
           </Border>
         </Grid>
