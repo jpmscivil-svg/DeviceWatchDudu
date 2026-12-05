@@ -455,7 +455,11 @@ function Get-DWCatalogSearch {
  # Round 13: pauses are bounded - at most 30 s in total per catalog stage (PauseLedger), and never past the deadline,
  # so waiting for a paused catalog cannot use up the time the remaining devices need. Retries after the cap are immediate.
  if ($null -eq $PauseLedger) { $PauseLedger=@{} }; if (-not $PauseLedger.ContainsKey('spent')) { $PauseLedger['spent']=0 }
+ # 0.10 (owner's log: about 100 identical "no results" answers in a row): while the catalog is known to be pausing
+ # (the check device failed in the last minute), an empty answer is not asked again twice more.
+ $pausedNow=($PauseLedger -and $PauseLedger.ContainsKey('pausedAt') -and ([datetime]::UtcNow - [datetime]$PauseLedger['pausedAt']).TotalSeconds -lt 60)
  foreach ($pause in @(5, 20)) {
+  if ($pausedNow) { break }
   if ((Get-DWCatalogPaging $html).Total -ne 0) { break }
   $wait=[Math]::Max(0,[Math]::Min($pause, 30-[int]$PauseLedger['spent'])); $left=if ($null -ne $Deadline) { ([datetime]$Deadline - [datetime]::UtcNow).TotalSeconds } else { [double]::MaxValue }; if ($left -le $wait + 1) { break }
   if ($wait -gt 0) { $PauseLedger['spent']=[int]$PauseLedger['spent']+$wait; if ($null -ne $script:DWCatalogSleep) { & $script:DWCatalogSleep $wait } elseif ($null -eq $script:DWCatalogFetcher -and -not (Test-DWTapeReplay)) { Start-Sleep -Seconds $wait } }
@@ -517,7 +521,7 @@ function Find-DeviceWatchCatalogDriver {
    $now=[datetime]::UtcNow
    if ($Cache.ContainsKey('canaryFailAt') -and ($now - [datetime]$Cache['canaryFailAt']).TotalSeconds -lt 60) { return [pscustomobject]@{ Status='Error'; Key=$key; Unavailable=$true } }
    $c=$null; try { $c=Get-DWCatalogSearch 'PCI\VEN_8086&DEV_2723' $TimeoutSec 1 $ProgressState $Deadline -Fresh -PauseLedger (Get-DWPauseLedger $Cache) } catch {}
-   if ($null -eq $c -or [int]$c.Total -le 0) { $Cache['canaryFailAt']=[datetime]::UtcNow; return [pscustomobject]@{ Status='Error'; Key=$key; Unavailable=$true } }
+   if ($null -eq $c -or [int]$c.Total -le 0) { $Cache['canaryFailAt']=[datetime]::UtcNow; (Get-DWPauseLedger $Cache)['pausedAt']=[datetime]::UtcNow; return [pscustomobject]@{ Status='Error'; Key=$key; Unavailable=$true } }
    $again=Get-DWCatalogSearch $key $TimeoutSec $MaxPages $ProgressState $Deadline -Fresh -PauseLedger (Get-DWPauseLedger $Cache); $Cache[$searchKey]=$again; $search=$again; $rows=@($search.Rows); $complete=[bool]$search.Complete
   }
   if ($rows.Count -eq 0) { if ($complete) { return [pscustomobject]@{ Status='NotFound'; Key=$key } } else { return [pscustomobject]@{ Status='Unverified'; Key=$key; Complete=$false; Total=$search.Total; Checked=0 } } }

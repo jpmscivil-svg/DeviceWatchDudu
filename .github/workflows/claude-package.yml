@@ -20,10 +20,10 @@ jobs:
       - name: Verify the executable (version info, no console, no elevation, icon) and the package contents
         shell: powershell
         run: |
-          $exe = Resolve-Path 'dist\DeviceWatch\DeviceWatch.exe'
+          $exe = Resolve-Path 'dist\WatchDudu\WatchDudu.exe'
           $vi = (Get-Item $exe).VersionInfo
           'PACKAGE-CHECK product=' + $vi.ProductName + ' file=' + $vi.FileVersion + ' info=' + $vi.ProductVersion
-          if ($vi.ProductName -ne 'DeviceWatch Dudu' -or $vi.FileVersion -ne '0.10.0.0' -or $vi.ProductVersion -notmatch '^0\.10\.0-development\+[0-9a-f]{7}$') { throw 'Version information missing or wrong.' }
+          if ($vi.ProductName -ne 'Watch Dudu' -or $vi.FileVersion -ne '0.10.0.0' -or $vi.ProductVersion -notmatch '^0\.10\.0-development\+[0-9a-f]{7}$') { throw 'Version information missing or wrong.' }
           $b = [IO.File]::ReadAllBytes($exe); $pe = [BitConverter]::ToInt32($b, 0x3C); $sub = [BitConverter]::ToUInt16($b, $pe + 0x5C)
           'PACKAGE-CHECK subsystem=' + $sub + ' (2 = Windows GUI, no console)'
           if ($sub -ne 2) { throw 'The launcher is not a GUI-subsystem executable.' }
@@ -34,28 +34,28 @@ jobs:
           $icon = [Drawing.Icon]::ExtractAssociatedIcon($exe); if ($null -eq $icon -or $icon.Width -lt 16) { throw 'No icon.' }
           'PACKAGE-CHECK icon=' + $icon.Width + 'x' + $icon.Height + ' manifest=asInvoker'
           Add-Type -AssemblyName System.IO.Compression.FileSystem
-          $zip = Get-ChildItem dist -Filter 'DeviceWatch-0.10.0-*-portable.zip' | Select-Object -First 1
+          $zip = Get-ChildItem dist -Filter 'WatchDudu-0.10.0-*-portable.zip' | Select-Object -First 1
           $entries = @([IO.Compression.ZipFile]::OpenRead($zip.FullName).Entries | ForEach-Object { $_.FullName -replace '\\', '/' })
-          foreach ($must in @('DeviceWatch/DeviceWatch.exe', 'DeviceWatch/Start-DeviceWatch.ps1', 'DeviceWatch/src/DeviceWatch.Core.psm1', 'DeviceWatch/data/DeviceWatch.Knowledge.psd1', 'DeviceWatch/ui/PhysicalWindow.xaml', 'DeviceWatch/READ-ME-FIRST.txt', 'DeviceWatch/tools/Record-DeviceWatchTape.ps1', 'DeviceWatch/tools/Review-DeviceWatchTape.ps1', 'DeviceWatch/docs/RELEASE-0.9.md', 'DeviceWatch/ui/Theme.xaml', 'DeviceWatch/ui/ManualDeviceDialog.xaml', 'DeviceWatch/build-info.txt', 'DeviceWatch/src/DeviceWatch.ActivityLog.psm1', 'DeviceWatch/src/DeviceWatch.Software.psm1', 'DeviceWatch/src/DeviceWatch.Classify.psm1', 'DeviceWatch/src/DeviceWatch.Settings.psm1', 'DeviceWatch/src/DeviceWatch.Version.psm1')) { if ($entries -notcontains $must) { throw ('Missing from package: ' + $must) } }
+          foreach ($must in @('WatchDudu/WatchDudu.exe', 'WatchDudu/Start-DeviceWatch.ps1', 'WatchDudu/src/DeviceWatch.Core.psm1', 'WatchDudu/data/DeviceWatch.Knowledge.psd1', 'WatchDudu/ui/PhysicalWindow.xaml', 'WatchDudu/READ-ME-FIRST.txt', 'WatchDudu/tools/Record-DeviceWatchTape.ps1', 'WatchDudu/tools/Review-DeviceWatchTape.ps1', 'WatchDudu/docs/RELEASE-0.9.md', 'WatchDudu/ui/Theme.xaml', 'WatchDudu/ui/ManualDeviceDialog.xaml', 'WatchDudu/build-info.txt', 'WatchDudu/src/DeviceWatch.ActivityLog.psm1', 'WatchDudu/src/DeviceWatch.Software.psm1', 'WatchDudu/src/DeviceWatch.Classify.psm1', 'WatchDudu/src/DeviceWatch.Settings.psm1', 'WatchDudu/src/DeviceWatch.Version.psm1', 'WatchDudu/src/DeviceWatch.Labels.psm1', 'WatchDudu/src/DeviceWatch.Running.psm1', 'WatchDudu/ui/LabelDialog.xaml', 'WatchDudu/ui/ChoiceDialog.xaml')) { if ($entries -notcontains $must) { throw ('Missing from package: ' + $must) } }
           if (@($entries | Where-Object { $_ -match '(?i)/tests/|\.tape$|private|identity\.key|preferences\.json|knowledge\.json' }).Count) { throw 'The package contains tests or local data.' }
           'PACKAGE-CHECK zip=' + $zip.Name + ' entries=' + $entries.Count
           Get-Content dist\SHA256SUMS.txt | ForEach-Object { 'PACKAGE-CHECK sha256 ' + $_ }
           $line = @(Get-Content dist\SHA256SUMS.txt | Where-Object { $_ -match 'portable\.zip$' })[0]; if ($line.Split(' ')[0] -ne (Get-FileHash -Algorithm SHA256 $zip.FullName).Hash.ToLowerInvariant()) { throw 'Checksum does not match.' }
-      - name: Launch through DeviceWatch.exe (hidden PowerShell, synthetic smoke test) and check start-up error handling
+      - name: Launch through WatchDudu.exe (hidden PowerShell, synthetic smoke test) and check start-up error handling
         shell: powershell
         timeout-minutes: 6
         run: |
-          $p = Start-Process -FilePath 'dist\DeviceWatch\DeviceWatch.exe' -ArgumentList '--self-test' -Wait -PassThru
+          $p = Start-Process -FilePath 'dist\WatchDudu\WatchDudu.exe' -ArgumentList '--self-test' -Wait -PassThru
           'PACKAGE-CHECK self-test exit=' + $p.ExitCode
-          if ($p.ExitCode -ne 0) { throw 'DeviceWatch.exe could not run the application.' }
-          $lone = Join-Path $env:RUNNER_TEMP 'lone'; New-Item -ItemType Directory $lone -Force | Out-Null; Copy-Item 'dist\DeviceWatch\DeviceWatch.exe' $lone
-          $q = Start-Process -FilePath (Join-Path $lone 'DeviceWatch.exe') -ArgumentList '--self-test' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw 'WatchDudu.exe could not run the application.' }
+          $lone = Join-Path $env:RUNNER_TEMP 'lone'; New-Item -ItemType Directory $lone -Force | Out-Null; Copy-Item 'dist\WatchDudu\WatchDudu.exe' $lone
+          $q = Start-Process -FilePath (Join-Path $lone 'WatchDudu.exe') -ArgumentList '--self-test' -Wait -PassThru
           'PACKAGE-CHECK missing-files exit=' + $q.ExitCode + ' (2 = clear message instead of a crash)'
           if ($q.ExitCode -ne 2) { throw 'Missing application files were not reported.' }
       - name: G44 - the packaged review tool runs from the distribution on a synthetic recording
         shell: powershell
         run: |
-          $pkg = Resolve-Path 'dist\DeviceWatch'
+          $pkg = Resolve-Path 'dist\WatchDudu'
           Import-Module (Join-Path $pkg 'src\DeviceWatch.Tape.psm1')
           $t = Join-Path $env:RUNNER_TEMP 'synthetic-review.tape'
           Start-DWTapeRecording -Path $t; Invoke-DWTapePoint -Kind 'http' -Key 'https://maker.example.test/a' -Live { param($a) '<p>public</p>' } | Out-Null; [void](Stop-DWTape)

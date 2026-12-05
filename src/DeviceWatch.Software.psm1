@@ -113,12 +113,34 @@ function Invoke-DeviceWatchWingetUpgradeList {
     Write-DWActivity -Area 'software' -Message ('winget listed ' + $rows.Count + ' upgrade(s) in ' + $sw.ElapsedMilliseconds + ' ms.')
     [pscustomobject]@{ Status = 'Ok'; Rows = $rows; Message = '' }
 }
+# 0.10: program groups. Windows records no type for a program, so it is worked out from the name and publisher; the
+# owner can move a program to another group and that choice wins (settings, by program name).
+$script:GroupRules = @(
+    @{ G = 'Runtimes & components'; N = '(?i)^(Microsoft )?(Visual C\+\+|\.NET|ASP\.NET|Windows Desktop Runtime|DirectX|Edge WebView2|VCRedist|Microsoft Windows Desktop Runtime|Microsoft Update Health|Windows SDK|Universal CRT|vs_|Microsoft Web Deploy|Java\(TM\)|Java \d|OpenJDK|Python \d|Node\.js|Git$|PowerShell \d|Windows Subsystem|Microsoft GameInput|Microsoft XNA|OpenAL|PhysX)'; P = '' },
+    @{ G = 'Drivers & hardware tools'; N = '(?i)(driver|firmware|chipset|NVIDIA|GeForce|Realtek|Intel\(R\)|Intel®|AMD Software|Radeon|Logitech|Corsair|iCUE|Razer|SteelSeries|Elgato|Stream Deck|ASUS|Armoury|AI Suite|Aura|MSI |Gigabyte|Samsung Magician|Crucial|Western Digital|Fan Control|HWiNFO|Libre ?Hardware|Thunderbolt|Jabra|Universal Control|Dolby)'; P = '(?i)^(NVIDIA|Intel|Realtek|AMD|Advanced Micro Devices|ASUSTeK|Logitech|Corsair|Razer|SteelSeries|Elgato|Samsung Electronics|Micron|Western Digital|Synaptics|Broadcom|Marvell|Qualcomm)' },
+    @{ G = 'Audio & music'; N = '(?i)(REAPER|Ableton|Cubase|Pro Tools|FL Studio|Studio One|Logic|Bitwig|Reason|Audacity|Native Instruments|Kontakt|Komplete|iZotope|Waves|FabFilter|Spitfire|Arturia|Serum|Xfer|Toontrack|EZdrummer|Superior Drummer|Melodyne|Celemony|Antares|Auto-Tune|Soundtoys|Plugin Alliance|Universal Audio|UAD|Slate Digital|Valhalla|Output |Kilohearts|RME|TotalMix|Fireface|MADIface|ASIO|loopMIDI|rtpMIDI|Voicemeeter|VB-Audio|M-Audio|Focusrite|Steinberg|PreSonus|Spotify|foobar2000|MusicBee|Tidal)'; P = '(?i)^(Cockos|Ableton|Steinberg|Native Instruments|iZotope|Waves|FabFilter|Spitfire|Arturia|Toontrack|Celemony|Antares|Universal Audio|Slate|Plugin Alliance|RME|Tobias Erichsen|Focusrite|PreSonus|Image-Line|Avid)' },
+    @{ G = 'Browsers'; N = '(?i)^(Google Chrome|Mozilla Firefox|Microsoft Edge|Brave|Opera|Vivaldi|Arc|Tor Browser|Chromium)\b'; P = '' },
+    @{ G = 'Games & launchers'; N = '(?i)(Steam|Epic Games|GOG Galaxy|Ubisoft Connect|EA app|Origin|Battle\.net|Riot|Xbox|Minecraft|Rockstar Games|Bethesda)'; P = '(?i)^(Valve|Epic Games|GOG|Ubisoft|Electronic Arts|Blizzard|Riot Games)' },
+    @{ G = 'Development tools'; N = '(?i)(Visual Studio|VS Code|JetBrains|IntelliJ|PyCharm|Android Studio|Docker|GitHub Desktop|Git for Windows|Postman|WinSCP|PuTTY|Notepad\+\+|Sublime|Windows Terminal|WSL|CMake|Anaconda|Miniconda|R for Windows|RStudio)'; P = '(?i)^(JetBrains|Docker|GitHub|Postman)' },
+    @{ G = 'Office & productivity'; N = '(?i)(Microsoft 365|Microsoft Office|Office 16|OneNote|Outlook|Teams|LibreOffice|Adobe Acrobat|Acrobat Reader|Foxit|PDF|Notion|Evernote|Obsidian|Dropbox|Google Drive|OneDrive|Box Drive|Zoom|Slack|1Password|Bitwarden|LastPass|KeePass|Calendar)'; P = '' },
+    @{ G = 'Security'; N = '(?i)(antivirus|anti-virus|Defender|Malwarebytes|Norton|McAfee|Kaspersky|Bitdefender|ESET|Avast|AVG|Sophos|Trend Micro|VPN|NordVPN|ExpressVPN|ProtonVPN|Surfshark|WireGuard|OpenVPN|GlassWire)'; P = '' },
+    @{ G = 'Media & creativity'; N = '(?i)(Adobe|Photoshop|Lightroom|Premiere|After Effects|Illustrator|DaVinci|Resolve|Blender|GIMP|Inkscape|Affinity|Capture One|OBS Studio|VLC|HandBrake|PotPlayer|MPC-|Plex|Kodi|Shotcut|Kdenlive|Audition|Topaz|Canva)'; P = '(?i)^(Adobe|Blackmagic|Serif|Blender)' },
+    @{ G = 'Communication'; N = '(?i)(Discord|WhatsApp|Telegram|Signal|Skype|Messenger|Webex|Thunderbird)'; P = '' },
+    @{ G = 'Utilities'; N = '(?i)(7-Zip|WinRAR|PeaZip|Everything|PowerToys|Revo|CCleaner|TreeSize|WinDirStat|CPU-Z|GPU-Z|CrystalDisk|Rufus|Ventoy|Macrium|Acronis|Veeam|AutoHotkey|ShareX|Greenshot|Snagit|TeamViewer|AnyDesk|Parsec|RustDesk|f\.lux|Wallpaper Engine|BUSY)'; P = '' }
+)
+function Get-DWSoftwareGroup([string]$Name, [string]$Publisher, [hashtable]$Overrides = @{}) {
+    if ($Overrides.ContainsKey($Name)) { return [string]$Overrides[$Name] }
+    foreach ($r in $script:GroupRules) { if ($Name -match $r.N) { return $r.G } }
+    foreach ($r in $script:GroupRules) { if ($r.P -and $Publisher -match $r.P) { return $r.G } }
+    if ($Publisher -match '^(?i)Microsoft' -and $Name -match '(?i)runtime|redistributable|framework|library|component|SDK|update for') { return 'Runtimes & components' }
+    return 'Other'
+}
 function Get-DWSoftwareKey([string]$Name) { (([string]$Name) -replace '[…]|\.\.\.$', '' -replace '[^A-Za-z0-9]', '').ToLowerInvariant() }
 function Get-DeviceWatchSoftwareList {
     # Joins Windows' list of installed programs with winget's answer. A winget name cut short ("Microsoft Visual C++…")
     # matches a program only when exactly one installed program starts with it.
     [CmdletBinding()]
-    param([object[]]$Installed = @(), $Winget = $null, [hashtable]$RunningFolders = @{})
+    param([object[]]$Installed = @(), $Winget = $null, [hashtable]$RunningFolders = @{}, [hashtable]$GroupOverrides = @{})
     $wrows = @(if ($null -ne $Winget) { @($Winget.Rows) })
     $used = @{}
     $list = foreach ($app in $Installed) {
@@ -132,22 +154,23 @@ function Get-DeviceWatchSoftwareList {
             Name = $app.Name; Publisher = $app.Publisher; Installed = $(if ($app.Version) { $app.Version } else { 'Unknown' })
             Available = $(if ($w -and $w.Available) { $w.Available } else { '' }); WingetId = $(if ($w) { $w.Id } else { '' })
             Status = $status; Running = (Test-DWRunning $app.InstallLocation $RunningFolders); Scope = $app.Scope
+            Group = (Get-DWSoftwareGroup $app.Name $app.Publisher $GroupOverrides)
         }
     }
     # Upgrades winget lists for programs Windows' list did not match (other names, Store apps) are still shown.
-    $extra = foreach ($w in $wrows) { if (-not $used.ContainsKey($w.Id)) { [pscustomobject]@{ Name = ($w.Name -replace '…$', '...'); Publisher = ''; Installed = $w.Installed; Available = $w.Available; WingetId = $w.Id; Status = 'Update available'; Running = $false; Scope = 'winget' } } }
+    $extra = foreach ($w in $wrows) { if (-not $used.ContainsKey($w.Id)) { [pscustomobject]@{ Name = ($w.Name -replace '…$', '...'); Publisher = ''; Installed = $w.Installed; Available = $w.Available; WingetId = $w.Id; Status = 'Update available'; Running = $false; Scope = 'winget'; Group = (Get-DWSoftwareGroup $w.Name '' $GroupOverrides) } } }
     @(@($list) + @($extra) | Sort-Object @{ Expression = { if ($_.Status -eq 'Update available') { 0 } else { 1 } } }, Name)
 }
 function Get-DeviceWatchSoftware {
     # Everything the Software tab shows. -CheckUpdates asks winget (takes up to a minute or two).
     [CmdletBinding()]
-    param([switch]$CheckUpdates, [hashtable]$ProgressState = @{})
+    param([switch]$CheckUpdates, [hashtable]$ProgressState = @{}, [hashtable]$GroupOverrides = @{})
     $sw = [Diagnostics.Stopwatch]::StartNew()
     $installed = @(Get-DeviceWatchInstalledSoftware)
     $running = Get-DWRunningFolders
     $wg = if ($CheckUpdates) { if ($ProgressState) { $ProgressState['Phase'] = 'Asking Windows Package Manager (winget) for program updates...' }; Invoke-DeviceWatchWingetUpgradeList -ProgressState $ProgressState } else { $null }
-    $list = @(Get-DeviceWatchSoftwareList -Installed $installed -Winget $wg -RunningFolders $running)
+    $list = @(Get-DeviceWatchSoftwareList -Installed $installed -Winget $wg -RunningFolders $running -GroupOverrides $GroupOverrides)
     Write-DWActivity -Area 'software' -Message ('Software list: ' + $installed.Count + ' installed program(s), ' + @($list | Where-Object Running).Count + ' running, ' + @($list | Where-Object Status -eq 'Update available').Count + ' update(s) listed by winget' + $(if ($null -ne $wg) { ' (winget: ' + $wg.Status + ')' } else { ' (winget not asked)' }) + ' in ' + $sw.ElapsedMilliseconds + ' ms.')
     [pscustomobject]@{ Items = $list; WingetStatus = $(if ($null -ne $wg) { $wg.Status } else { 'NotAsked' }); WingetMessage = $(if ($null -ne $wg) { $wg.Message } else { '' }); CheckedAt = [datetime]::Now }
 }
-Export-ModuleMember -Function Get-DeviceWatchInstalledSoftware, ConvertFrom-DWWingetTable, Invoke-DeviceWatchWingetUpgradeList, Get-DeviceWatchSoftwareList, Get-DeviceWatchSoftware, Test-DWRunning
+Export-ModuleMember -Function Get-DWSoftwareGroup, Get-DeviceWatchInstalledSoftware, ConvertFrom-DWWingetTable, Invoke-DeviceWatchWingetUpgradeList, Get-DeviceWatchSoftwareList, Get-DeviceWatchSoftware, Test-DWRunning

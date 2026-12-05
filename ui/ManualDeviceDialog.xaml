@@ -3,7 +3,7 @@
     <!--THEME-->
   </Window.Resources>
   <StackPanel Margin="20">
-    <TextBlock x:Name="Intro" Text="For a device Windows cannot see, such as an RME network unit (M-series, 12Mic). DeviceWatch checks the maker's downloads page for newer firmware than the version you enter." Foreground="{DynamicResource SubTextBrush}" Margin="0,0,0,14"/>
+    <TextBlock x:Name="Intro" Text="For a device Windows cannot see, such as an RME network unit (M-series, 12Mic). Watch Dudu checks the maker's downloads page for newer firmware than the version you enter." Foreground="{DynamicResource SubTextBrush}" Margin="0,0,0,14"/>
     <TextBlock Text="Maker" Margin="0,0,0,4"/>
     <StackPanel x:Name="Makers" Orientation="Horizontal" Margin="0,0,0,12"/>
     <TextBlock Text="Product name, exactly as the maker writes it (for example M-1620 Pro)" Margin="0,0,0,4"/>

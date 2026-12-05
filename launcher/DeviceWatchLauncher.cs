@@ -11,10 +11,10 @@ using System.Reflection;
 using System.Text;
 using System.Windows.Forms;
 
-[assembly: AssemblyTitle("DeviceWatch Dudu")]
+[assembly: AssemblyTitle("Watch Dudu")]
 [assembly: AssemblyDescription("Checks drivers, firmware and maker utilities for updates (read-only).")]
 [assembly: AssemblyCompany("DeviceWatch contributors")]
-[assembly: AssemblyProduct("DeviceWatch Dudu")]
+[assembly: AssemblyProduct("Watch Dudu")]
 [assembly: AssemblyCopyright("DeviceWatch contributors. MIT License.")]
 [assembly: AssemblyVersion(DeviceWatchLauncher.BuildInfo.NumericVersion)]
 [assembly: AssemblyFileVersion(DeviceWatchLauncher.BuildInfo.NumericVersion)]
@@ -26,7 +26,7 @@ namespace DeviceWatchLauncher
 
     internal static class Program
     {
-        private const string Title = "DeviceWatch Dudu";
+        private const string Title = "Watch Dudu";
 
         [STAThread]
         private static int Main(string[] args)
@@ -38,7 +38,7 @@ namespace DeviceWatchLauncher
                 string script = Path.Combine(dir, "Start-DeviceWatch.ps1");
                 if (!File.Exists(script) || !Directory.Exists(Path.Combine(dir, "src")))
                 {
-                    return Fail(selfTest, 2, "DeviceWatch's files are missing next to DeviceWatch.exe.\n\nExtract the whole folder from the zip file (not just the .exe) and run DeviceWatch.exe from there.", null);
+                    return Fail(selfTest, 2, "Watch Dudu's files are missing next to WatchDudu.exe.\n\nExtract the whole folder from the zip file (not just the .exe) and run WatchDudu.exe from there.", null);
                 }
                 string ps = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), @"WindowsPowerShell\v1.0\powershell.exe");
                 if (!File.Exists(ps))
@@ -69,14 +69,14 @@ namespace DeviceWatchLauncher
                     {
                         string detail = File.Exists(log) ? File.ReadAllText(log) : "";
                         if (detail.Length > 900) { detail = detail.Substring(0, 900) + "..."; }
-                        return Fail(false, 5, "DeviceWatch could not start.\n\n" + detail + "\n\nDetails were saved to:\n" + log, log);
+                        return Fail(false, 5, "Watch Dudu could not start.\n\n" + detail + "\n\nDetails were saved to:\n" + log, log);
                     }
                 }
                 return 0;
             }
             catch (Exception e)
             {
-                return Fail(selfTest, 6, "DeviceWatch could not start: " + e.Message, null);
+                return Fail(selfTest, 6, "Watch Dudu could not start: " + e.Message, null);
             }
         }
 

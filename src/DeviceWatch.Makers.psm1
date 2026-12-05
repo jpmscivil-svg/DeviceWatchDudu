@@ -161,6 +161,15 @@ function Test-DeviceWatchMakerLink([string]$Url) {
  if ($Url -cmatch '^https://help\.elgato\.com/hc/en-us/articles/[0-9]+(?:-[A-Za-z0-9-]+)?$') { return $true }
  return $false
 }
+function Resolve-DWMakerRedirect([string]$From,[string]$Location) {
+ # The redirect target, if it is https, on the same host, and ends with the same page name; otherwise ''.
+ if (-not $Location) { return '' }
+ try { $base=[Uri]$From; $to=New-Object Uri($base,$Location) } catch { return '' }
+ if ($to.Scheme -ne 'https' -or $to.Host -ne $base.Host -or $to.UserInfo) { return '' }
+ $leaf={param($u) ($u.AbsolutePath.TrimEnd('/') -split '/')[-1].ToLowerInvariant()}
+ if ((& $leaf $to) -ne (& $leaf $base)) { return '' }
+ return $to.AbsoluteUri
+}
 function Invoke-DWMakerPage {
  param([string]$Url,[hashtable]$Cache,[hashtable]$ProgressState,[switch]$Refresh,[scriptblock]$Fetcher)
  if (-not (Test-DeviceWatchMakerLink $Url)) { throw 'Unapproved publisher URL.' }
@@ -170,8 +179,12 @@ function Invoke-DWMakerPage {
  $timeout=15
  if ($ProgressState -and $ProgressState.ContainsKey('DeadlineUtc')) { $timeout=[int][Math]::Min(15,[Math]::Floor(([datetime]$ProgressState.DeadlineUtc-[datetime]::UtcNow).TotalSeconds));if ($timeout -lt 1) { throw 'Deadline exceeded' } }
  # Redirects are disabled here. A changed publisher endpoint must be verified before adding it.
- $html=[string](Invoke-DWTapePoint -Kind 'http' -Key $Url -Argument @{U=$Url;T=$timeout} -Live { param($a) $r=Invoke-WebRequest -Uri $a.U -UseBasicParsing -MaximumRedirection 0 -TimeoutSec $a.T -Headers @{'User-Agent'='DeviceWatch'} -ErrorAction Stop
-  if ([int]$r.StatusCode -ne 200 -or ([string]$r.Content).Length -gt 8000000) { throw 'Unexpected publisher response.' }; [string]$r.Content })
+ $html=[string](Invoke-DWTapePoint -Kind 'http' -Key $Url -Argument @{U=$Url;T=$timeout} -Live { param($a) $r=Invoke-WebRequest -Uri $a.U -UseBasicParsing -MaximumRedirection 0 -TimeoutSec $a.T -Headers @{'User-Agent'='DeviceWatch'} -ErrorAction SilentlyContinue -ErrorVariable rerr
+  # 0.10: one redirect is followed only when it stays on the same host and ends in the same page name (Jabra sends
+  # visitors to a regional copy of the same release notes). Anything else is still refused.
+  if ($null -ne $r -and [int]$r.StatusCode -in @(301,302,303,307,308)) { $to=Resolve-DWMakerRedirect $a.U ([string]$r.Headers['Location']); if (-not $to) { throw ('Unexpected publisher response (redirect to another place, HTTP '+[int]$r.StatusCode+').') }; $r=Invoke-WebRequest -Uri $to -UseBasicParsing -MaximumRedirection 0 -TimeoutSec $a.T -Headers @{'User-Agent'='DeviceWatch'} -ErrorAction Stop }
+  elseif ($null -eq $r) { throw $(if (@($rerr).Count) { $rerr[0].Exception } else { 'Publisher page could not be read.' }) }
+  if ([int]$r.StatusCode -ne 200 -or ([string]$r.Content).Length -gt 8000000) { throw ('Unexpected publisher response (HTTP '+[int]$r.StatusCode+').') }; [string]$r.Content })
  $Cache[$Url]=@{At=[datetime]::UtcNow;Html=$html};return $html
 }
 function Get-DeviceWatchMakerFinding {
@@ -350,6 +363,11 @@ function Compare-DeviceWatchAsusBoardDrivers {
  foreach ($row in $Rows) {
   if ($null -eq $row -or [string](Get-DWAsusRowValue $row 'Kind' '') -ne 'driver') {continue}
   $hits=@(foreach ($h in @(Get-DWAsusRowValue $row 'PrivateHardwareIds' @())) {$k=([string]$h).ToUpperInvariant();if ($index.ContainsKey($k)) {$index[$k].ToArray()}})
+  # 0.10 (owner's log: Intel I226-V and Marvell AQtion never matched): some ASUS INFs name a chip only by its bare
+  # PCI vendor and device ID (PCI\VEN_1D6A&DEV_04C0). Windows lists that form among the device's compatible IDs, not its
+  # hardware IDs. Only that exact bare PCI form is used, and only when no hardware ID matched.
+  $byChip=$false
+  if (-not $hits.Count) {$hits=@(foreach ($h in @(Get-DWAsusRowValue $row 'PrivateCompatibleIds' @())) {$k=([string]$h).ToUpperInvariant();if ($k -cmatch '^PCI\\VEN_[0-9A-F]{4}&DEV_[0-9A-F]{4}$' -and $index.ContainsKey($k)) {$index[$k].ToArray()}});$byChip=($hits.Count -gt 0)}
   if (-not $hits.Count) {continue}
   $vendor=([string]$hits[0].Package.Name -split '\s+')[0] -replace '\(R\)$',''
   # Round 12: whose driver it is comes from the INF's own provider when the map has it; an Intel Thunderbolt package
@@ -357,7 +375,7 @@ function Compare-DeviceWatchAsusBoardDrivers {
   $infVendors=@($hits | Where-Object {$_.InfProvider} | ForEach-Object {(([string]$_.InfProvider -split '[\s,]+')[0]) -replace '\(R\)$',''} | Select-Object -Unique)
   if ($infVendors.Count -eq 1 -and $infVendors[0]) {$vendor=$infVendors[0]}
   $provider=[string](Get-DWAsusRowValue $row 'Provider' '');$installedText=[string](Get-DWAsusRowValue $row 'InstalledVersion' '');$installed=ConvertTo-DWAsusVersion $installedText
-  $base=[ordered]@{RowId=[string](Get-DWAsusRowValue $row 'Id' '');Installed=$installedText;Published='';Package='';PackageDate='';Result='CantCheck';Evidence='Unavailable';Reason=''}
+  $base=[ordered]@{RowId=[string](Get-DWAsusRowValue $row 'Id' '');Installed=$installedText;Published='';Package='';PackageDate='';Result='CantCheck';Evidence='Unavailable';Reason='';MatchedBy=$(if ($byChip) {'chip'} else {'hardware'})}
   if ($provider -notmatch ('^(?i)'+[regex]::Escape($vendor))) {
    $best=@($hits | Sort-Object DriverVer -Descending)[0]
    $base.Published=$best.DriverText;$base.Package=$best.Package.Name;$base.PackageDate=$best.Package.Date
@@ -386,6 +404,7 @@ function Compare-DeviceWatchAsusBoardDrivers {
   else {$base.Result='UpToDate';$base.Evidence='Current';$base.Reason=('Installed '+$installedText+' matches or is newer than the newest driver ASUS publishes for this exact device on this board ('+$best.DriverText+', '+$best.Package.Name+').')}
   $out.Add([pscustomobject]$base)
  }
+ foreach ($f in $out) {if ($f.MatchedBy -eq 'chip') {$f.Reason=($f.Reason+' (Matched by the chip ID that ASUS''s driver package lists for this device.)').Trim()}}
  [pscustomobject]@{Findings=@($out.ToArray());Unmapped=$unmapped;Mapped=$mapped}
 }
 function Set-DeviceWatchAsusBoardFindings {
@@ -419,6 +438,7 @@ function Set-DeviceWatchAsusBoardFindings {
    $wuWhy=switch ($wp) { 'NoOffer' {' Windows Update (complete scan of this PC, optional drivers included, hidden offers not searched) offered no driver for this device; it offers only drivers targeted at this PC, so that does not show the driver is the newest.'} 'HiddenOffer' {' Windows Update has a driver offer for this device that was hidden on this PC.'} 'Restricted' {' Windows Update on this PC is restricted ('+[string](Get-DWAsusRowValue $row 'WindowsUpdatePolicy' '')+'), so a missing offer shows nothing.'} 'NotProof' {' The Windows Update scan did not complete, so a missing offer shows nothing.'} default {''} }
    $row | Add-Member NoteProperty MatchDetails ((([string](Get-DWAsusRowValue $row 'MatchDetails' ''))+' '+$summary+$catWhy+$wuWhy).Trim()) -Force
    $row | Add-Member NoteProperty StatusLabel ('Latest ASUS driver installed ('+$f.Published+'); not confirmed as the newest') -Force
+   $row | Add-Member NoteProperty BoardLatest $true -Force   # 0.10: presentation only ("Latest from your board maker"); not a claim
    continue
   }
   if ($f.Result -eq 'UpToDate' -and ($prevEv -eq 'Possible' -or ($prevSt -eq 'Current' -and $prevEv -eq 'Current'))) {
@@ -634,6 +654,6 @@ function Get-DeviceWatchManualDeviceRows {
  }
  @(foreach ($d in $list) { New-DeviceWatchManualDeviceRow -Device $d -Html $html -Why $why })
 }
-Export-ModuleMember -Function Get-DWRmeFirmwareRelease,New-DeviceWatchManualDeviceRow,Get-DeviceWatchManualDeviceRows
+Export-ModuleMember -Function Resolve-DWMakerRedirect,Get-DWRmeFirmwareRelease,New-DeviceWatchManualDeviceRow,Get-DeviceWatchManualDeviceRows
 Export-ModuleMember -Function Get-DWIntelWifiAdapter,Get-DWIntelWifiRelease,Update-DeviceWatchIntelWifiDrivers,Test-DWIntelBluetoothRow,Get-DWIntelBluetoothRelease,Update-DeviceWatchIntelBluetoothDrivers
 Export-ModuleMember -Function Get-DWMakerProfileLabel,Get-DeviceWatchMakerAppCatalog,Get-DeviceWatchAsusBoardPackages,Compare-DeviceWatchAsusBoardDrivers,Set-DeviceWatchAsusBoardFindings,Get-DWAsusInfMap,Test-DeviceWatchMakerLink

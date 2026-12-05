@@ -41,6 +41,11 @@ function Test-DWVirtualDriver($Row) {
     if ($enum -in @('ROOT', 'SWD')) { return $true }
     return ([string](Get-DWCV $Row 'Name' '') -match $script:VirtualNames)
 }
+function Test-DWUsbNetworkLink($Row) {
+    # A network link over USB that Windows' own RNDIS driver runs (an RME M-series unit's USB connection, a phone
+    # sharing its connection): there is nothing separate to update.
+    return ([string](Get-DWCV $Row 'Kind' 'driver') -eq 'driver' -and [string](Get-DWCV $Row 'Provider' '') -match '^(?i)Microsoft' -and [string](Get-DWCV $Row 'Name' '') -match '^(?i)Remote NDIS (Compatible|based Internet Sharing) Device')
+}
 function Test-DWIncludedDriver($Row) {
     # NVIDIA HDMI/DisplayPort audio is installed by, and only updated through, the NVIDIA graphics driver package.
     return ([string](Get-DWCV $Row 'Kind' 'driver') -eq 'driver' -and [string](Get-DWCV $Row 'Provider' '') -match '^(?i)NVIDIA' -and [string](Get-DWCV $Row 'Name' '') -match '^(?i)NVIDIA High Definition Audio')
@@ -52,7 +57,7 @@ function Get-DWCardCategory($Card) {
     # One category for the whole card, from its components (all of them must agree; otherwise it is a device).
     # Plain loops: this runs for every card on every scan, and pipelines cost a millisecond each at 1,000 cards.
     $parts = @(Get-DWCV $Card 'Components' @())
-    $n = 0; $builtin = 0; $virtual = 0; $included = 0; $onboard = 0
+    $n = 0; $builtin = 0; $virtual = 0; $included = 0; $onboard = 0; $rndis = 0
     foreach ($p in $parts) {
         if ($null -eq $p) { continue }
         $n++
@@ -60,12 +65,14 @@ function Get-DWCardCategory($Card) {
         if (Test-DWVirtualDriver $p) { $virtual++ }
         if (Test-DWIncludedDriver $p) { $included++ }
         if (Test-DWOnboardAudio $p) { $onboard++ }
+        if (Test-DWUsbNetworkLink $p) { $rndis++ }
     }
     if ($n -eq 0) { return 'Device' }
     if ($builtin -eq $n) { return 'WindowsBuiltin' }
     if ($virtual -eq $n) { return 'Virtual' }
     if ($included -eq $n) { return 'Included' }
+    if ($rndis -eq $n) { return 'UsbNetworkLink' }
     if ($onboard -gt 0) { return 'OnboardAudio' }
     return 'Device'
 }
-Export-ModuleMember -Function Test-DWWindowsBuiltin, Test-DWVirtualDriver, Test-DWIncludedDriver, Test-DWOnboardAudio, Get-DWCardCategory
+Export-ModuleMember -Function Test-DWUsbNetworkLink, Test-DWWindowsBuiltin, Test-DWVirtualDriver, Test-DWIncludedDriver, Test-DWOnboardAudio, Get-DWCardCategory

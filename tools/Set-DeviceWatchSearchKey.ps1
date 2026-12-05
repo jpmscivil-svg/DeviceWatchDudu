@@ -24,5 +24,5 @@ if ($plain -notmatch '^tvly-[A-Za-z0-9_-]{10,200}$') { throw 'That does not look
 [void][IO.Directory]::CreateDirectory($dir)
 $settings = [ordered]@{ schemaVersion = 1; Provider = 'Tavily'; TermsAccepted = $true; TermsCheckedAt = [datetime]::UtcNow.ToString('o'); ProtectedKey = (ConvertFrom-SecureString $key) }
 $tmp = $path + '.' + [guid]::NewGuid().ToString('N') + '.tmp'
-[IO.File]::WriteAllText($tmp, ($settings | ConvertTo-Json)); if ([IO.File]::Exists($path)) { [IO.File]::Replace($tmp, $path, $null) } else { [IO.File]::Move($tmp, $path) }
+[IO.File]::WriteAllText($tmp, ($settings | ConvertTo-Json)); if ([IO.File]::Exists($path)) { [IO.File]::Replace($tmp, $path, [NullString]::Value) } else { [IO.File]::Move($tmp, $path) }
 Write-Host 'Web search turned on for this Windows user. Use a device''s "Check online" to look for its official page.'

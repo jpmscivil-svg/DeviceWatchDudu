@@ -53,7 +53,42 @@ function Get-DeviceWatchPairedBluetooth {
     $records.Add([pscustomobject]@{ContainerId=[string]$container;Connected=$connected;Paired=$paired;Name=[string]$e.Name})
    }
   }
-  return [pscustomobject]@{Complete=$true;States=@(ConvertTo-DWBluetoothStates -Endpoints $records.ToArray() -IdentityKey $IdentityKey)}
+  return [pscustomobject]@{Complete=$true;Endpoints=$records.Count;States=@(ConvertTo-DWBluetoothStates -Endpoints $records.ToArray() -IdentityKey $IdentityKey)}
  } catch {return [pscustomobject]@{Complete=$false;States=@()}}
 }
-Export-ModuleMember -Function Get-DeviceWatchPairedBluetooth,ConvertTo-DWBluetoothStates
+function ConvertTo-DWBluetoothPnpStates {
+ # 0.10 second source (owner's PC: the Windows pairing query returned nothing). Each paired device's own Plug and Play
+ # node carries its container and the time it was last connected. Only a device not connected for $StaleDays days is
+ # marked "not connected"; anything more recent, or without that time, stays "unknown" (never guessed).
+ param([object[]]$Devices=@(),[byte[]]$IdentityKey,[int]$StaleDays=14,[datetime]$Now=[datetime]::UtcNow)
+ $groups=@{}
+ foreach ($d in $Devices) {
+  $key=Get-DWBluetoothContainerKey ([string]$d.ContainerId) $IdentityKey;if (-not $key) {continue}
+  if (-not $groups.ContainsKey($key)) {$groups[$key]=New-Object 'System.Collections.Generic.List[object]'}
+  $groups[$key].Add($d)
+ }
+ foreach ($key in $groups.Keys) {
+  $entries=$groups[$key];$times=@($entries | ForEach-Object {$_.LastConnected} | Where-Object {$_ -is [datetime]} | Sort-Object -Descending)
+  $last=if ($times.Count) {[datetime]$times[0]} else {$null}
+  $days=if ($null -ne $last) {[int][Math]::Floor(($Now-$last.ToUniversalTime()).TotalDays)} else {$null}
+  $state=if ($null -ne $days -and $days -ge $StaleDays) {'Disconnected'} else {'Unknown'}
+  $names=@($entries | ForEach-Object {[string]$_.Name} | Where-Object {$_} | Select-Object -Unique)
+  [pscustomobject]@{PhysicalKey=$key;Name=$(if ($names.Count -eq 1) {$names[0]} else {'Paired Bluetooth device'});ConnectionState=$state;LastConnectedDays=$days;LastConnected=$(if ($null -ne $last) {$last.ToString('yyyy-MM-dd')} else {''})}
+ }
+}
+function Get-DeviceWatchBluetoothFromPnp {
+ [CmdletBinding()]
+ param([byte[]]$IdentityKey,[int]$StaleDays=14)
+ try {
+  $devs=@(Get-PnpDevice -Class Bluetooth -ErrorAction Stop | Where-Object {[string]$_.InstanceId -match '^(?i)(BTHENUM|BTHLE)\\DEV_'})
+  $records=foreach ($d in $devs) {
+   $props=@(Get-PnpDeviceProperty -InstanceId $d.InstanceId -KeyName @('DEVPKEY_Device_ContainerId','{2BD67D8B-8BEB-48D5-87E0-6CDA3428040A} 11') -ErrorAction SilentlyContinue)
+   $cont=@($props | Where-Object {[string]$_.KeyName -eq 'DEVPKEY_Device_ContainerId'} | ForEach-Object {[string]$_.Data})
+   $lastp=@($props | Where-Object {[string]$_.KeyName -match '(?i)2BD67D8B|LastConnected'} | ForEach-Object {$_.Data} | Where-Object {$_ -is [datetime]})
+   [pscustomobject]@{ContainerId=$(if ($cont.Count) {$cont[0]} else {''});Name=[string]$d.FriendlyName;LastConnected=$(if ($lastp.Count) {$lastp[0]} else {$null})}
+  }
+  $recs=@($records)
+  return [pscustomobject]@{Complete=$true;Devices=$devs.Count;WithTime=@($recs | Where-Object {$null -ne $_.LastConnected}).Count;States=@(ConvertTo-DWBluetoothPnpStates -Devices $recs -IdentityKey $IdentityKey -StaleDays $StaleDays)}
+ } catch {return [pscustomobject]@{Complete=$false;Devices=0;WithTime=0;States=@()}}
+}
+Export-ModuleMember -Function Get-DeviceWatchPairedBluetooth,ConvertTo-DWBluetoothStates,ConvertTo-DWBluetoothPnpStates,Get-DeviceWatchBluetoothFromPnp

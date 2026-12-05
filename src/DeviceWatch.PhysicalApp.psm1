@@ -10,6 +10,7 @@ Import-Module (Join-Path $PSScriptRoot 'DeviceWatch.ProviderPipeline.psm1')
 Import-Module (Join-Path $PSScriptRoot 'DeviceWatch.Evidence.psm1')   # Workstream F: final claim gate
 Import-Module (Join-Path $PSScriptRoot 'DeviceWatch.Classify.psm1')   # 0.10: Windows parts, virtual drivers, included drivers
 Import-Module (Join-Path $PSScriptRoot 'DeviceWatch.Settings.psm1')   # 0.10: devices added by hand
+Import-Module (Join-Path $PSScriptRoot 'DeviceWatch.Labels.psm1')   # 0.10: "This is..." labels
 Import-Module (Join-Path $PSScriptRoot 'DeviceWatch.ActivityLog.psm1')
 function Get-DWPV($Object,[string]$Name,$Default=$null) {
  if ($null -ne $Object) { $p=$Object.PSObject.Properties[$Name];if ($p -and $null -ne $p.Value) {return $p.Value} };return $Default
@@ -32,17 +33,27 @@ function Get-DWPhysicalLabels($Card) {
    'WindowsBuiltin' {$Card.Internal=$true;$Card.Counted=$false;$group='Windows internal components';$label='Part of Windows';$Card.Reason='Part of Windows itself, with no separate hardware or maker. Windows Update keeps it current, so there is nothing separate to check.'}
    'Virtual' {$Card.Counted=$false;$group='Virtual drivers';$label='Installed by a program';$Card.Reason='A virtual driver that a program installed; there is no hardware behind it. It is updated together with the program that installed it (see the Software tab). '+[string]$Card.Reason}
    'Included' {$Card.Counted=$false;$group='Included with another driver';$label='Included with the graphics driver';$Card.Reason='Installed and updated together with the NVIDIA graphics driver: updating the graphics driver updates this too, so it has no separate check. See the graphics card for the driver result.'}
+   'UsbNetworkLink' {$Card.Internal=$true;$Card.Counted=$false;$group='Windows internal components';$label='USB network link';$Card.Reason='A network connection over USB, made by a device such as an RME M-series unit or a phone sharing its connection. It runs on Windows'' own driver, so there is nothing separate to update.'}
    'OnboardAudio' {if ($Card.Result -eq 'CantCheck') {$Card.Reason=('Motherboard sound chip. Realtek does not publish this driver for home users: your motherboard or PC maker supplies it, so their support page is the source to check. '+[string]$Card.Reason).Trim()}}
   }
  }
- if ($isOffline) {$group='Old or disconnected devices'}
- $order=switch ($group) {'Updates available' {0};'Up to date' {1};'Possible updates' {2};'Unable to verify' {3};'Not supported' {4};'Included with another driver' {5};'Old or disconnected devices' {6};'Virtual drivers' {7};default {8}}
+ # 0.10: a card whose drivers are all the newest the board maker publishes (ASUS), but which the 0.6 rule (B1) does not
+ # call "up to date" because the Microsoft Update Catalog could not rule out a newer one. Shown as such; not a claim.
+ if (-not $isOffline -and $Card.Result -eq 'CantCheck' -and $category -in @('Device','OnboardAudio')) {
+  $rel=@(@($Card.Components) | Where-Object { $null -ne $_ -and -not (Test-DWInternalComponent $_) -and [string](Get-DWPV $_ 'Kind' '') -ne 'utility' })
+  if ($rel.Count -and @($rel | Where-Object { -not [bool](Get-DWPV $_ 'BoardLatest' $false) }).Count -eq 0) {$group='Latest from your board maker';$label='Latest from your board maker';$Card.Reason=('The installed driver is the newest your board maker publishes for this exact device. It is not called "up to date" because the Microsoft Update Catalog could not show that nothing newer exists elsewhere. '+[string]$Card.Reason).Trim()}
+ }
+ if ($isOffline) {$group='Old or disconnected devices'
+  $days=@(@($Card.Components) | ForEach-Object { Get-DWPV $_ 'LastConnectedDays' $null } | Where-Object { $null -ne $_ } | Sort-Object)
+  if ($days.Count) {$lastDate=@(@($Card.Components) | ForEach-Object { [string](Get-DWPV $_ 'LastConnected' '') } | Where-Object { $_ } | Sort-Object -Descending)[0];$Card.Reason=('Not connected for '+$days[0]+' days (last connected '+$lastDate+'). If you no longer have it, remove the pairing in Windows Bluetooth settings.')}
+ }
+ $order=switch ($group) {'Updates available' {0};'Up to date' {1};'Possible updates' {2};'Unable to verify' {3};'Not supported' {4};'Latest from your board maker' {3};'Included with another driver' {5};'Old or disconnected devices' {6};'Virtual drivers' {7};default {8}}
  # Workstream A: optional grouping by device type, from the lead component's Windows device class.
  $lead=@(@($Card.Components) | Where-Object { $null -ne $_ -and -not (Test-DWInternalComponent $_) } | Select-Object -First 1);if (-not $lead.Count) {$lead=@(@($Card.Components) | Select-Object -First 1)}
  $cls=if ($lead.Count) {[string](Get-DWPV $lead[0] 'PnpClass' '')} else {''};$kind=if ($lead.Count) {[string](Get-DWPV $lead[0] 'Kind' '')} else {''}
  $type=if ($kind -eq 'utility') {'Software'} else {switch -Regex ($cls) {'^Monitor$' {'Monitors'};'^Display$' {'Graphics'};'^(Media|AudioEndpoint|MEDIA)$' {'Audio and media'};'^(Camera|Image)$' {'Cameras'};'^(Keyboard|Mouse|HIDClass)$' {'Keyboards, mice and controllers'};'^Net' {'Network'};'^(DiskDrive|SCSIAdapter|HDC|Storage|Volume)' {'Storage'};'^Bluetooth$' {'Bluetooth'};'^USB' {'USB devices'};'^(Firmware|System|Processor|Computer|SoftwareComponent|SoftwareDevice)$' {'System and firmware'};'^Printer' {'Printers'};default {'Other devices'}}}
  # Direct note properties: Add-Member costs about a millisecond per call, which matters at 1,000 cards.
- foreach ($pair in @(@('TypeLabel',$type),@('ResultLabel',$label),@('GroupLabel',$group),@('GroupOrder',$order),@('Category',$category),@('SearchText',((@($Card.Name,$Card.Reason)+@($Card.Components | ForEach-Object { $_.Name })) -join ' ')))) {
+ foreach ($pair in @(@('TypeLabel',$type),@('ResultLabel',$label),@('GroupLabel',$group),@('GroupOrder',$order),@('Category',$category),@('SearchText',((@($Card.Name,$Card.Reason,[string](Get-DWPV $Card 'OriginalName' ''))+@($Card.Components | ForEach-Object { $_.Name })) -join ' ')))) {
   $p=$Card.PSObject.Properties[$pair[0]];if ($p) {$p.Value=$pair[1]} else {$Card.PSObject.Properties.Add([Management.Automation.PSNoteProperty]::new($pair[0],$pair[1]))}
  }
  return $Card
@@ -72,14 +83,20 @@ function Add-DWPhysicalMakerFinding {
  }
  return $Card
 }
+function Get-DWLabelTable {
+ # 0.10: the owner's "This is..." labels by local device key (none in tests and replays: no settings file there).
+ $t=@{};try {foreach ($l in @((Get-DeviceWatchSettings).Labels)) {$t[[string]$l.Key]=$l}} catch {};return $t
+}
 function Get-DeviceWatchPhysicalCards {
  [CmdletBinding()]
- param([object[]]$Rows=@(),[hashtable]$MakerFindings=@{},[switch]$ShowInternal,[switch]$EnforceProvenance)   # @{}: an @() default cannot bind to [hashtable] (found by the replay)
+ param([object[]]$Rows=@(),[hashtable]$MakerFindings=@{},[switch]$ShowInternal,[switch]$EnforceProvenance,[hashtable]$Labels=$null)
+ if ($null -eq $Labels) {$Labels=Get-DWLabelTable}   # @{}: an @() default cannot bind to [hashtable] (found by the replay)
  # Workstream F / G35: no row or finding may carry a claim its evidence cannot support. Every production path passes
  # -EnforceProvenance, so a claim also needs a validated provenance from a registered 0.6 provider or Windows Update.
  [void](Invoke-DWClaimGate -Rows $Rows -Findings $MakerFindings -RequireProvenance:$EnforceProvenance)
  foreach ($card in @(ConvertTo-DeviceWatchPhysicalView -Rows $Rows -ShowInternal:$ShowInternal)) {
   if ($MakerFindings.ContainsKey($card.Id)) {$card=Add-DWPhysicalMakerFinding $card $MakerFindings[$card.Id]}
+  if ($Labels.Count) {Set-DWCardLabel $card $Labels}
   Get-DWPhysicalLabels $card
  }
 }
@@ -92,7 +109,7 @@ function Get-DeviceWatchPhysicalScan {
  $cards=@(Get-DeviceWatchPhysicalCards -Rows @($base.Items) -ShowInternal)
  if ($Online -and -not $ProgressState.CancelRequested) {
   # CLAUDE: the same physical-stage pipeline the acceptance replay runs (makers, ASUS board drivers, discovery).
-  $ctx=New-DeviceWatchCheckContext -ProgressState $ProgressState -BoardMaker ([string](Get-DWPV $base 'BoardMaker' '')) -BoardProduct ([string](Get-DWPV $base 'BoardProduct' '')) -SearchProvider (Get-DeviceWatchSearchProvider) -PreserveComponents
+  $ctx=New-DeviceWatchCheckContext -ProgressState $ProgressState -BoardMaker ([string](Get-DWPV $base 'BoardMaker' '')) -BoardProduct ([string](Get-DWPV $base 'BoardProduct' '')) -SearchProvider (Get-DeviceWatchSearchProvider) -PreserveComponents -Labels (Get-DWLabelTable)
   $makers=Invoke-DeviceWatchPhysicalProviders -Rows @($base.Items) -Cards $cards -Context $ctx
  }
  # 0.10: devices the owner added by hand (Windows cannot see them); checked against the maker's page when online.
@@ -152,7 +169,7 @@ function Invoke-DeviceWatchPhysicalCardCheck {
  $maker=$null
  if (-not $ProgressState.CancelRequested) {
   # Then the same physical-stage providers as a full scan, for this one device.
-  $ctx=New-DeviceWatchCheckContext -ProgressState $ProgressState -BoardMaker $BoardMaker -BoardProduct $BoardProduct -SearchProvider (Get-DeviceWatchSearchProvider) -PreserveComponents -Refresh -DiscoveryCards 1 -PhysicalBudgetSeconds 90
+  $ctx=New-DeviceWatchCheckContext -ProgressState $ProgressState -BoardMaker $BoardMaker -BoardProduct $BoardProduct -SearchProvider (Get-DeviceWatchSearchProvider) -PreserveComponents -Refresh -DiscoveryCards 1 -PhysicalBudgetSeconds 90 -Labels (Get-DWLabelTable)
   $cards=@(Get-DeviceWatchPhysicalCards -Rows $rows -ShowInternal)
   $found=Invoke-DeviceWatchPhysicalProviders -Rows $rows -Cards $cards -Context $ctx -SkipBoard:(-not ($BoardMaker -and $BoardProduct))
   foreach ($c in $cards) {if ($found.ContainsKey($c.Id) -and [string]$found[$c.Id].Product -ne 'ASUS board') {$maker=$found[$c.Id];break}}

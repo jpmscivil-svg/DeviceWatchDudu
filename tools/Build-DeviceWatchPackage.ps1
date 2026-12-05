@@ -1,6 +1,6 @@
 ﻿#requires -Version 5.1
 # CLAUDE-AUTHORED (Workstream H): builds the portable Windows distribution on a Windows machine or CI runner.
-#   DeviceWatch.exe  native launcher (C#, .NET Framework 4.x compiler that ships with Windows), icon, version info,
+#   WatchDudu.exe  native launcher (C#, .NET Framework 4.x compiler that ships with Windows), icon, version info,
 #                    asInvoker manifest, GUI subsystem (no console)
 #   DeviceWatch-<version>-portable.zip  the launcher plus the application files (no tests, no local data)
 #   SHA256SUMS.txt   checksums of the zip and the executable
@@ -26,11 +26,11 @@ $OutDir = [IO.Path]::GetFullPath($OutDir)
 $root = [IO.Path]::GetPathRoot($OutDir)
 if ($OutDir.TrimEnd('\') -eq $root.TrimEnd('\') -or $OutDir.TrimEnd('\') -ieq ([IO.Path]::GetFullPath($repo)).TrimEnd('\')) { throw 'Choose a dedicated output folder (not a drive root or the repository itself).' }
 [void][IO.Directory]::CreateDirectory($OutDir)
-$zipName = 'DeviceWatch-' + $Version + '-' + $short + '-portable.zip'
-foreach ($final in @((Join-Path $OutDir 'DeviceWatch'), (Join-Path $OutDir $zipName), (Join-Path $OutDir 'SHA256SUMS.txt'))) { if (Test-Path -LiteralPath $final) { throw ('Refusing to overwrite an existing output: ' + $final + '. Choose an empty output folder.') } }
+$zipName = 'WatchDudu-' + $Version + '-' + $short + '-portable.zip'
+foreach ($final in @((Join-Path $OutDir 'WatchDudu'), (Join-Path $OutDir $zipName), (Join-Path $OutDir 'SHA256SUMS.txt'))) { if (Test-Path -LiteralPath $final) { throw ('Refusing to overwrite an existing output: ' + $final + '. Choose an empty output folder.') } }
 $work = Join-Path $OutDir ('.build-' + [guid]::NewGuid().ToString('N'))
 [void][IO.Directory]::CreateDirectory($work)
-$build = Join-Path $work 'build'; $stage = Join-Path $work 'DeviceWatch'
+$build = Join-Path $work 'build'; $stage = Join-Path $work 'WatchDudu'
 [void][IO.Directory]::CreateDirectory($build); [void][IO.Directory]::CreateDirectory($stage)
 
 # ---- icon (drawn here; no binary files live in the repository) ----
@@ -80,7 +80,7 @@ $gen = Join-Path $build 'BuildInfo.Generated.cs'
 [IO.File]::WriteAllText($gen, ('namespace DeviceWatchLauncher { internal static partial class BuildInfo { public const string NumericVersion = "' + $numeric + '"; public const string DisplayVersion = "' + $display + '"; } }'))
 $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 if (-not (Test-Path $csc)) { $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework\v4.0.30319\csc.exe' }
-$exe = Join-Path $stage 'DeviceWatch.exe'
+$exe = Join-Path $stage 'WatchDudu.exe'
 & $csc /nologo /target:winexe /optimize+ /platform:anycpu ('/out:' + $exe) ('/win32icon:' + $ico) ('/win32manifest:' + (Join-Path $repo 'launcher\DeviceWatchLauncher.manifest')) /reference:System.Windows.Forms.dll (Join-Path $repo 'launcher\DeviceWatchLauncher.cs') $gen
 if ($LASTEXITCODE -ne 0 -or -not (Test-Path $exe)) { throw 'The launcher did not compile.' }
 
@@ -89,7 +89,7 @@ foreach ($f in @('Start-DeviceWatch.ps1', 'Start-DeviceWatch-Physical.ps1', 'Sta
 foreach ($d in @('src', 'ui', 'data', 'docs')) { Copy-Item -LiteralPath (Join-Path $repo $d) -Destination (Join-Path $stage $d) -Recurse }
 [void][IO.Directory]::CreateDirectory((Join-Path $stage 'tools'))
 foreach ($t in @('Set-DeviceWatchSearchKey.ps1', 'Set-DeviceWatchAi.ps1', 'Record-DeviceWatchTape.ps1', 'Review-DeviceWatchTape.ps1', 'DeviceWatch-Knowledge.ps1')) { $src = Join-Path $repo ('tools\' + $t); if (-not (Test-Path $src)) { throw ('Packaged tool missing: ' + $t) }; Copy-Item -LiteralPath $src -Destination (Join-Path $stage 'tools') }
-$readme = "DeviceWatch Dudu $Version ($Label, commit $short)`r`n`r`nRun DeviceWatch.exe from this folder. Keep the folder together: the program needs the files next to it.`r`nWindows may warn that the publisher is unknown, because this build is not code-signed. That is expected.`r`nDeviceWatch only reads: it never installs drivers, flashes firmware or changes Windows settings.`r`n"
+$readme = "Watch Dudu $Version ($Label, commit $short)`r`n`r`nRun WatchDudu.exe from this folder. Keep the folder together: the program needs the files next to it.`r`nWindows may warn that the publisher is unknown, because this build is not code-signed. That is expected.`r`nDeviceWatch only reads: it never installs drivers, flashes firmware or changes Windows settings.`r`n"
 [IO.File]::WriteAllText((Join-Path $stage 'READ-ME-FIRST.txt'), $readme)
 # 0.10: what the window and the diagnostics show as the version (read by src\DeviceWatch.Version.psm1).
 [IO.File]::WriteAllText((Join-Path $stage 'build-info.txt'), ($Version + '|' + $Label + '|' + $(if ($Commit -match '^[0-9a-f]{7,40}$') { $Commit } else { '0000000' })))
@@ -101,10 +101,10 @@ $zipWork = Join-Path $work $zipName
 # Move the finished outputs out of the work folder (fails rather than replace anything), then remove only our own work folder.
 $zip = Join-Path $OutDir $zipName
 [IO.File]::Move($zipWork, $zip)
-[IO.Directory]::Move($stage, (Join-Path $OutDir 'DeviceWatch'))
-$stage = Join-Path $OutDir 'DeviceWatch'; $exe = Join-Path $stage 'DeviceWatch.exe'
+[IO.Directory]::Move($stage, (Join-Path $OutDir 'WatchDudu'))
+$stage = Join-Path $OutDir 'WatchDudu'; $exe = Join-Path $stage 'WatchDudu.exe'
 if ((Split-Path -Leaf $work) -match '^\.build-[0-9a-f]{32}$' -and (Split-Path -Parent $work) -eq $OutDir) { Remove-Item -LiteralPath $work -Recurse -Force }
-$sum = foreach ($f in @($zip, $exe)) { (Get-FileHash -Algorithm SHA256 -LiteralPath $f).Hash.ToLowerInvariant() + '  ' + $(if ($f -eq $exe) { 'DeviceWatch/DeviceWatch.exe' } else { Split-Path -Leaf $f }) }
+$sum = foreach ($f in @($zip, $exe)) { (Get-FileHash -Algorithm SHA256 -LiteralPath $f).Hash.ToLowerInvariant() + '  ' + $(if ($f -eq $exe) { 'WatchDudu/WatchDudu.exe' } else { Split-Path -Leaf $f }) }
 $sums = Join-Path $OutDir 'SHA256SUMS.txt'
 $fs2 = [IO.File]::Open($sums, [IO.FileMode]::CreateNew); try { $b = [Text.Encoding]::ASCII.GetBytes((($sum -join "`n") + "`n")); $fs2.Write($b, 0, $b.Length) } finally { $fs2.Dispose() }
 Write-Output ('PACKAGE ' + $zip)

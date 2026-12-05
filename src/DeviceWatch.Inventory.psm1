@@ -276,12 +276,18 @@ function Get-DWInventoryLive {
         try {
             Import-Module (Join-Path $PSScriptRoot 'DeviceWatch.Bluetooth.psm1')
             $bt=Get-DeviceWatchPairedBluetooth -IdentityKey $IdentityKey -ProgressState $ProgressState
+            if ($bt.Complete -and @($bt.States).Count -eq 0) {
+                # 0.10: the Windows pairing query answered with nothing (owner's PC); ask each paired device's own node.
+                $pnp=Get-DeviceWatchBluetoothFromPnp -IdentityKey $IdentityKey
+                Write-DWActivity -Area 'bluetooth' -Message ('Pairing query returned '+[int](Get-DWValue $bt 'Endpoints' 0)+' endpoint(s); second source (device nodes): '+[int]$pnp.Devices+' paired device node(s), '+[int]$pnp.WithTime+' with a last-connected time, complete='+$pnp.Complete+'.')
+                if ($pnp.Complete) { $bt=$pnp }
+            }
             if ($bt.Complete) {
                 $btStates=@($bt.States);$btMatched=@($btStates | Where-Object { $k=$_.PhysicalKey; @($items | Where-Object { $_.PhysicalKey -eq $k }).Count }).Count
                 Write-DWActivity -Area 'bluetooth' -Message ('Paired devices: '+$btStates.Count+' ('+@($btStates | Where-Object ConnectionState -eq 'Connected').Count+' connected, '+@($btStates | Where-Object ConnectionState -eq 'Disconnected').Count+' not connected, '+@($btStates | Where-Object ConnectionState -eq 'Unknown').Count+' unknown); '+$btMatched+' matched to devices found by the scan.')
                 foreach ($state in @($bt.States)) {
                     $matches=@($items | Where-Object { $_.PhysicalKey -eq $state.PhysicalKey })
-                    if ($matches.Count) { foreach ($item in $matches) { $item.ConnectionState=$state.ConnectionState; if ($state.Name -ne 'Paired Bluetooth device') { $item.PhysicalName=$state.Name } } }
+                    if ($matches.Count) { foreach ($item in $matches) { $item.ConnectionState=$state.ConnectionState; if ($state.Name -ne 'Paired Bluetooth device') { $item.PhysicalName=$state.Name }; if ($state.PSObject.Properties['LastConnectedDays'] -and $null -ne $state.LastConnectedDays) { $item | Add-Member NoteProperty LastConnectedDays $state.LastConnectedDays -Force; $item | Add-Member NoteProperty LastConnected $state.LastConnected -Force } } }
                     else { $items.Add((New-DWItem @{Id=(Get-DWPublicId 'bluetooth' '' '' $state.PhysicalKey $IdentityKey);Name=$state.Name;Kind='driver';Provider='Bluetooth device';Category='Bluetooth';PhysicalKey=$state.PhysicalKey;PhysicalName=$state.Name;ConnectionState=$state.ConnectionState;InstalledVersion='Not exposed';MatchDetails='Paired Bluetooth endpoint; device firmware version is not exposed.'})) }
                 }
             } else { $notices.Add('Bluetooth connection state could not be established; no devices were marked disconnected.'); Write-DWActivity -Area 'bluetooth' -Level 'Warn' -Message 'Paired Bluetooth devices could not be listed completely (timeout or Windows refused), so none were marked not connected.' }

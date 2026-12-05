@@ -1,4 +1,4 @@
-# DeviceWatch
+﻿# DeviceWatch
 
 A local Windows desktop checker for hardware drivers, firmware and selected hardware utilities. Runs with Windows PowerShell 5.1 and WPF; no installer, third-party modules or account is required.
 
@@ -20,6 +20,11 @@ DeviceWatch does not universally compare the latest firmware across manufacturer
 DeviceWatch reports results and opens supported official pages or Windows Update settings. It does not install drivers, flash firmware, buy upgrades or run selected portable executables. Check the named source's compatibility and installation instructions.
 
 ## Version 0.10 (development)
+
+The app is now called **Watch Dudu** (`WatchDudu.exe`); the repository keeps its name.
+
+- **What's running:** running programs, what starts with Windows, third-party services and drivers, each with its maker; flags unsigned files, programs in temporary folders and startup items or services that point to missing files. Read-only; not an antivirus.
+- **This is...:** tell Watch Dudu what a device is; it confirms the label from what the device reports and remembers it.
 
 - **Theme:** System (follows Windows), Light or Dark, top right.
 - **Filters:** All, Updates available, Unable to verify or Up to date, plus "Hide up to date" (remembered).

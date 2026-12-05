@@ -17,6 +17,7 @@ Import-Module (Join-Path $PSScriptRoot 'DeviceWatch.DiscoveryEngine.psm1')
 Import-Module (Join-Path $PSScriptRoot 'DeviceWatch.AI.psm1')
 Import-Module (Join-Path $PSScriptRoot 'DeviceWatch.Evidence.psm1')   # G35: every claim is stamped with the provider that made it
 Import-Module (Join-Path $PSScriptRoot 'DeviceWatch.ActivityLog.psm1')   # 0.10: per-provider activity log lines
+Import-Module (Join-Path $PSScriptRoot 'DeviceWatch.Labels.psm1')   # 0.10: the owner's confirmed device labels feed discovery
 function Get-DWClaimChangeSummary($Rows, $Before) {
     # How many rows a provider moved to "update available" / "up to date" (counts only; for the activity log).
     $now = Get-DWClaimSnapshot $Rows; $upd = 0; $cur = 0
@@ -57,7 +58,7 @@ function New-DeviceWatchCheckContext {
     # Everything a provider may depend on that is not the device itself. The app fills it from this PC;
     # the acceptance replay fills it from the export (OS build, architecture, installed companion apps).
     [CmdletBinding()]
-    param([hashtable]$ProgressState = @{}, [string]$BoardMaker = '', [string]$BoardProduct = '', [int]$WindowsBuild = 0, [string]$Architecture = '', [scriptblock]$InstalledReader = $null, [scriptblock]$Fetcher = $null, [scriptblock]$PageFetcher = $null, $SearchProvider = $null, [string]$RegistryPath = '', [switch]$PreserveComponents, [switch]$Refresh, [int]$DiscoveryCards = 15, [int]$PhysicalBudgetSeconds = 120)
+    param([hashtable]$ProgressState = @{}, [string]$BoardMaker = '', [string]$BoardProduct = '', [int]$WindowsBuild = 0, [string]$Architecture = '', [scriptblock]$InstalledReader = $null, [scriptblock]$Fetcher = $null, [scriptblock]$PageFetcher = $null, $SearchProvider = $null, [string]$RegistryPath = '', [switch]$PreserveComponents, [switch]$Refresh, [int]$DiscoveryCards = 15, [int]$PhysicalBudgetSeconds = 120, [hashtable]$Labels = @{})
     if (-not $ProgressState.ContainsKey('CancelRequested')) { $ProgressState.CancelRequested = $false }
     # G25: a platform given here (the replay's exported one) is applied to EVERY provider while the runners run.
     $override = [bool]($WindowsBuild -and $Architecture)
@@ -71,7 +72,7 @@ function New-DeviceWatchCheckContext {
     $ai = $null; try { $ai = Get-DeviceWatchAiProvider } catch {}
     # G40: one request budget for optional services per scan (or per-device check), shared by every discovery.
     $budget = [hashtable]::Synchronized(@{ Search = 10; Ai = 8 })
-    [pscustomobject]@{ ProgressState = $ProgressState; BoardMaker = $BoardMaker; BoardProduct = $BoardProduct; WindowsBuild = $WindowsBuild; Architecture = $Architecture; InstalledReader = $InstalledReader; Fetcher = $Fetcher; PageFetcher = $PageFetcher; SearchProvider = $SearchProvider; RegistryPath = $RegistryPath; KnowledgePath = $knowledgePath; AiProvider = $ai; Budget = $budget; PreserveComponents = [bool]$PreserveComponents; Refresh = [bool]$Refresh; DiscoveryCards = $DiscoveryCards; PhysicalBudgetSeconds = $PhysicalBudgetSeconds; Cache = @{}; PlatformOverride = $override }
+    [pscustomobject]@{ ProgressState = $ProgressState; BoardMaker = $BoardMaker; BoardProduct = $BoardProduct; WindowsBuild = $WindowsBuild; Architecture = $Architecture; InstalledReader = $InstalledReader; Fetcher = $Fetcher; PageFetcher = $PageFetcher; SearchProvider = $SearchProvider; RegistryPath = $RegistryPath; KnowledgePath = $knowledgePath; AiProvider = $ai; Budget = $budget; PreserveComponents = [bool]$PreserveComponents; Refresh = [bool]$Refresh; DiscoveryCards = $DiscoveryCards; PhysicalBudgetSeconds = $PhysicalBudgetSeconds; Cache = @{}; PlatformOverride = $override; Labels = $Labels }
 }
 function Use-DWPlatform($ctx, [scriptblock]$Body) {
     if (-not $ctx.PlatformOverride) { return (& $Body) }
@@ -155,10 +156,23 @@ function Get-DWDellMonitorTarget($card) {
     }
     return $null
 }
-function Get-DWDiscoveryTarget($card) {
+function Get-DWDiscoveryTarget($card, $Labels = $null) {
     # Which component to look up, in which scope, with which installed version. Never Bluetooth or software
     # devices: their names can be chosen by the user (G23).
     if ($card.Internal -or [string](Get-DWPPValue $card 'ConnectionState' '') -eq 'Disconnected') { return $null }
+    # 0.10: the owner's label, only when the device itself confirmed the model and the maker is known with official
+    # domains. Discovery still finds and verifies the page on those domains; capped evidence can still never claim.
+    if ($null -ne $Labels -and $Labels.Count) {
+        $k = Get-DWCardKey $card
+        if ($Labels.ContainsKey($k) -and [bool](Get-DWPPValue $Labels[$k] 'ModelConfirmed' $false)) {
+            $l = $Labels[$k]; $km = Resolve-DWManufacturer -Names @([string]$l.Maker) -HardwareIds @()
+            $c0 = @($card.Components | Select-Object -First 1)
+            if ($null -ne $km -and @($km.Domains).Count -and $c0.Count -and (Test-DWSearchSafeLabel ([string]$l.Model))) {
+                $scope = if ([string](Get-DWPPValue $c0[0] 'Kind' '') -eq 'firmware') { 'Firmware' } else { 'Driver' }
+                return [pscustomobject]@{ Maker = [string]$km.Name; Model = [string]$l.Model; Scope = $scope; Installed = [string](Get-DWPPValue $c0[0] 'InstalledVersion' ''); RowId = [string](Get-DWPPValue $c0[0] 'Id' ''); LabelTrusted = $true; KMaker = $km; HardwareIds = @(Get-DWPPValue $c0[0] 'PrivateHardwareIds' @()) }
+            }
+        }
+    }
     foreach ($c in @($card.Components)) {
         $enum = [string](Get-DWPPValue $c 'Enumerator' ''); $cat = [string](Get-DWPPValue $c 'Category' '')
         if ($enum -match '^(BTH|SWD|ROOT)' -or $cat -match '(?i)bluetooth') { return $null }
@@ -223,11 +237,11 @@ function Get-DeviceWatchPhysicalProviders {
                 Record = $(if ($r.Found -and $r.SourceUrl) { [pscustomobject]@{ Engine = 'knowledge'; Maker = 'Dell'; MakerId = 'dell'; Model = $t.Model; Scope = 'Firmware'; Url = [string]$r.SourceUrl; Recipe = 'discovery' } } else { $null }) }
         }),
         (New-DWPipelineProvider 'official-page-discovery' @('*') 'Physical' {
-            param($card, $ctx) $null -ne (Get-DWDiscoveryTarget $card)
+            param($card, $ctx) $null -ne (Get-DWDiscoveryTarget $card (Get-DWPPValue $ctx 'Labels' $null))
         } {
             param($card, $ctx, $rows, $makers)
             if (Test-DWCardAnswered $card $makers) { return }
-            $t = Get-DWDiscoveryTarget $card; if ($null -eq $t) { return }
+            $t = Get-DWDiscoveryTarget $card (Get-DWPPValue $ctx 'Labels' $null); if ($null -eq $t) { return }
             $row = @($rows | Where-Object { [string](Get-DWPPValue $_ 'Id' '') -eq $t.RowId } | Select-Object -First 1)
             if (-not $row.Count) { return }; $row = $row[0]
             $note = { param($o, $n, $v) $o | Add-Member NoteProperty $n $v -Force }

@@ -162,6 +162,72 @@ Add-Type -AssemblyName PresentationFramework
 $themeOk = $false; try { $null = [Windows.Markup.XamlReader]::Parse([IO.File]::ReadAllText((Join-Path $RepoRoot 'ui\Theme.xaml'))); $themeOk = $true } catch { Write-Output ('Theme parse: ' + $_.Exception.Message) }
 Check 'C-010-01' $themeOk 'The light/dark theme resource file loads'
 
+# ================= Round 19 (owner's log) =================
+Import-Module (Join-Path $RepoRoot 'src\DeviceWatch.Labels.psm1')
+Import-Module (Join-Path $RepoRoot 'src\DeviceWatch.Running.psm1')
+Import-Module (Join-Path $RepoRoot 'src\DeviceWatch.Bluetooth.psm1')
+. (Join-Path $PSScriptRoot 'ClaudeRecordedMakerResponses.ps1')
+# ---- settings are saved more than once (the first save creates the file, every later one replaces it) ----
+$sA = Get-DeviceWatchSettings; $sA.Theme = 'Light'; Save-DeviceWatchSettings -Settings $sA
+$sB = Get-DeviceWatchSettings; $sB.Theme = 'Dark'; $sB.HideUpToDate = $true; $saveErr = ''; try { Save-DeviceWatchSettings -Settings $sB } catch { $saveErr = $_.Exception.Message }
+$sC = Get-DeviceWatchSettings; $sC.Theme = 'Light'; try { Save-DeviceWatchSettings -Settings $sC } catch { $saveErr += $_.Exception.Message }
+$sD = Get-DeviceWatchSettings
+Check 'C-010-12' (-not $saveErr -and $sD.Theme -eq 'Light' -and $sD.HideUpToDate) ('Settings are saved over an existing file, not only the first time (owner''s log: every save failed) ' + $saveErr)
+# ---- ASUS board list: the bare chip ID among the compatible IDs (Intel I226-V, Marvell AQtion) ----
+$boardName = 'ProArt Z790-CREATOR WIFI'
+$fetchAsus = { param($url) if ($url -ceq 'https://www.asus.com/supportonly/proart%20z790-creator%20wifi/helpdesk_download/') { return '<title>ProArt Z790-CREATOR WIFI - Support</title>' }; if ($url -like '*GetPDOS*') { return $RecordedAsusOS }; if ($url -like '*osid=52') { return $RecordedAsusDrivers52 }; throw ('unexpected ' + $url) }
+$board = Get-DeviceWatchAsusBoardPackages -BoardMaker 'ASUSTeK COMPUTER INC.' -BoardProduct $boardName -Architecture AMD64 -WindowsBuild 26100 -Fetcher $fetchAsus
+$mv = Row 'Marvell AQtion 10Gbit Network Adapter' 'Marvell' @{ PnpClass = 'Net'; Enumerator = 'PCI'; InstalledVersion = '3.1.3.0'; PrivateHardwareIds = @('PCI\VEN_1D6A&DEV_04C0&SUBSYS_87991043&REV_03', 'PCI\VEN_1D6A&DEV_04C0&SUBSYS_87991043', 'PCI\VEN_1D6A&DEV_04C0&CC_020000', 'PCI\VEN_1D6A&DEV_04C0&CC_0200'); PrivateCompatibleIds = @('PCI\VEN_1D6A&DEV_04C0&REV_03', 'PCI\VEN_1D6A&DEV_04C0', 'PCI\VEN_1D6A&CC_020000', 'PCI\VEN_1D6A&CC_0200') }
+$i226 = Row 'Intel(R) Ethernet Controller I226-V' 'Intel' @{ PnpClass = 'Net'; Enumerator = 'PCI'; InstalledVersion = '2.1.5.10'; PrivateHardwareIds = @('PCI\VEN_8086&DEV_125C&SUBSYS_88671043&REV_04', 'PCI\VEN_8086&DEV_125C&SUBSYS_88671043'); PrivateCompatibleIds = @('PCI\VEN_8086&DEV_125C&REV_04', 'PCI\VEN_8086&DEV_125C') }
+$classOnly = Row 'Example NIC' 'Marvell' @{ PnpClass = 'Net'; Enumerator = 'PCI'; InstalledVersion = '3.1.3.0'; PrivateHardwareIds = @('PCI\VEN_1D6A&DEV_FFFF&SUBSYS_00001043&REV_01'); PrivateCompatibleIds = @('PCI\VEN_1D6A&CC_020000', 'PCI\VEN_1D6A&CC_0200') }
+$cmp = Compare-DeviceWatchAsusBoardDrivers -Board $board -Rows @($mv, $i226, $classOnly) -BoardProduct $boardName -WindowsBuild 26100
+$fb = @{}; foreach ($x in @($cmp.Findings)) { $fb[$x.RowId] = $x }
+Write-Output ('ASUS chip match: Marvell=' + $(if ($fb.ContainsKey($mv.Id)) { $fb[$mv.Id].Result + '/' + $fb[$mv.Id].Published + '/' + $fb[$mv.Id].MatchedBy } else { 'none' }) + ' I226-V=' + $(if ($fb.ContainsKey($i226.Id)) { $fb[$i226.Id].Result + '/' + $fb[$i226.Id].Published + '/' + $fb[$i226.Id].MatchedBy } else { 'none' }) + ' class-only=' + $fb.ContainsKey($classOnly.Id))
+Check 'C-010-13' ($fb.ContainsKey($mv.Id) -and $fb[$mv.Id].Result -eq 'UpdateAvailable' -and $fb[$mv.Id].Published -eq '3.1.7.0' -and $fb[$mv.Id].MatchedBy -eq 'chip' -and $fb[$mv.Id].Reason -match 'chip ID' -and $fb.ContainsKey($i226.Id) -and $fb[$i226.Id].MatchedBy -eq 'chip' -and -not $fb.ContainsKey($classOnly.Id)) ('ASUS board drivers also match a device by the bare chip ID that the package INF lists (Marvell AQtion, Intel I226-V); a device class ID alone never matches')
+# ---- board maker's newest (B1 still applies; presentation only) ----
+$bl = Row 'Realtek(R) Audio' 'Realtek Semiconductor Corp.' @{ Enumerator = 'HDAUDIO'; BoardLatest = $true; StatusLabel = 'Latest ASUS driver installed (6.0.9400.1); not confirmed as the newest' }
+$blc = @(Get-DeviceWatchPhysicalCards -Rows @($bl) -ShowInternal)[0]
+Check 'C-010-14' ($blc.Result -eq 'CantCheck' -and $blc.GroupLabel -eq 'Latest from your board maker' -and $blc.ResultLabel -eq 'Latest from your board maker' -and $blc.Reason -match 'newest your board maker publishes' -and (New-DWComponentFinding $bl).Result -eq 'CantCheck') ('A device whose driver is the newest the board maker publishes is shown as such (not "unable to verify"), but still not called "up to date" (B1 unchanged)')
+# ---- USB network link (Remote NDIS) ----
+$rn = Row 'Remote NDIS Compatible Device' 'Microsoft' @{ PnpClass = 'Net'; Enumerator = 'USB'; InstalledVersion = '10.0.26100.1' }
+$rnc = @(Get-DeviceWatchPhysicalCards -Rows @($rn) -ShowInternal)[0]
+Check 'C-010-15' ($rnc.Category -eq 'UsbNetworkLink' -and $rnc.Internal -and -not $rnc.Counted -and $rnc.ResultLabel -eq 'USB network link') 'A Remote NDIS link (an RME M-series unit''s USB connection, a phone sharing its connection) runs on Windows'' own driver and is filed with the internal components'
+# ---- Bluetooth second source ----
+$ik = [byte[]](1..32); $now = [datetime]'2026-12-05T12:00:00Z'
+$pnpDevs = @([pscustomobject]@{ ContainerId = '{11111111-2222-3333-4444-555555555555}'; Name = 'Example Phone'; LastConnected = $now.AddDays(-400) }, [pscustomobject]@{ ContainerId = '{11111111-2222-3333-4444-555555555555}'; Name = 'Example Phone'; LastConnected = $null }, [pscustomobject]@{ ContainerId = '{66666666-7777-8888-9999-000000000000}'; Name = 'Example Headset'; LastConnected = $now.AddDays(-2) }, [pscustomobject]@{ ContainerId = '{aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee}'; Name = 'Example Keyboard'; LastConnected = $null })
+$bs = @(ConvertTo-DWBluetoothPnpStates -Devices $pnpDevs -IdentityKey $ik -Now $now); $bsn = @{}; foreach ($b in $bs) { $bsn[$b.Name] = $b }
+Check 'C-010-16' ($bs.Count -eq 3 -and $bsn['Example Phone'].ConnectionState -eq 'Disconnected' -and $bsn['Example Phone'].LastConnectedDays -eq 400 -and $bsn['Example Headset'].ConnectionState -eq 'Unknown' -and $bsn['Example Keyboard'].ConnectionState -eq 'Unknown') ('Second Bluetooth source: a pairing not connected for 400 days is "not connected"; a recent one, or one without a time, stays unknown (never guessed)')
+$oldRow = Row 'Example Phone Hands-Free HF Audio' 'Microsoft' @{ ConnectionState = 'Disconnected'; LastConnectedDays = 400; LastConnected = '2025-11-01'; Enumerator = 'BTHHFENUM' }
+Check 'C-010-16b' ((@(Get-DeviceWatchPhysicalCards -Rows @($oldRow) -ShowInternal)[0]).Reason -match '^Not connected for 400 days \(last connected 2025-11-01\)') 'An old pairing says how long it has not been connected'
+# ---- Jabra regional redirect ----
+$base = 'https://www.jabra.com/support/release-notes/release-note-jabra-direct'
+Check 'C-010-17' ((Resolve-DWMakerRedirect $base '/en-gb/support/release-notes/release-note-jabra-direct') -eq 'https://www.jabra.com/en-gb/support/release-notes/release-note-jabra-direct' -and -not (Resolve-DWMakerRedirect $base 'https://evil.example.test/release-note-jabra-direct') -and -not (Resolve-DWMakerRedirect $base '/en-gb/login') -and -not (Resolve-DWMakerRedirect $base 'http://www.jabra.com/en-gb/support/release-notes/release-note-jabra-direct')) 'A maker page may redirect once to the same page name on the same https host (Jabra''s regional copy); any other redirect is refused'
+# ---- "This is..." labels ----
+$crua = Row 'Generic Monitor (CR300HD)' 'Microsoft' @{ PnpClass = 'Monitor'; Enumerator = 'DISPLAY'; PrivateHardwareIds = @('MONITOR\CRU3001'); NameSource = 'MonitorEdid' }
+$dell = Row 'Dell U2520D(DisplayPort)' 'Microsoft' @{ PnpClass = 'Monitor'; Enumerator = 'DISPLAY'; PrivateHardwareIds = @('MONITOR\DELA1B2'); NameSource = 'MonitorEdid' }
+$cc = @(Get-DeviceWatchPhysicalCards -Rows @($crua) -ShowInternal)[0]; $dc = @(Get-DeviceWatchPhysicalCards -Rows @($dell) -ShowInternal)[0]
+$l1 = New-DeviceWatchDeviceLabel -Card $cc -Maker 'CRUA' -Model 'CR300HD'
+$l2 = New-DeviceWatchDeviceLabel -Card $dc -Maker 'Dell' -Model 'U2520D'
+$l3 = New-DeviceWatchDeviceLabel -Card $cc -Maker 'CRUA' -Model 'CR270X9'
+$badUrl = $false; try { [void](New-DeviceWatchDeviceLabel -Card $cc -Maker 'CRUA' -Model 'CR300HD' -Url 'http://example.test') } catch { $badUrl = $true }
+$badText = $false; try { [void](New-DeviceWatchDeviceLabel -Card $cc -Maker '<b>' -Model 'CR300HD') } catch { $badText = $true }
+Check 'C-010-18a' ($l1.ModelConfirmed -and -not $l1.MakerConfirmed -and $l1.Evidence -match 'reports the model CR300HD' -and $l2.ModelConfirmed -and $l2.MakerConfirmed -and -not $l3.ModelConfirmed -and $l3.Evidence -match '^Not confirmed' -and $badUrl -and $badText -and $l1.Key -eq (Get-DWCardKey $cc)) ('A label is confirmed only by what the device reports (the monitor''s own model name, the vendor code); a model it does not report stays "your label only"')
+$lt = @{}; $lt[$l1.Key] = $l1; $lt[$l2.Key] = $l2
+$named = @(Get-DeviceWatchPhysicalCards -Rows @($crua, $dell) -ShowInternal -Labels $lt); $nm = @{}; foreach ($x in $named) { $nm[$x.Name] = $x }
+$dtD = Get-DWDiscoveryTarget $nm['Dell U2520D'] $lt; $dtC = Get-DWDiscoveryTarget $nm['CRUA CR300HD'] $lt
+Check 'C-010-18b' ($nm.ContainsKey('CRUA CR300HD') -and $nm['CRUA CR300HD'].Reason -match '^Identified by you \(confirmed; Windows calls it "Generic Monitor \(CR300HD\)"\)' -and $nm['CRUA CR300HD'].Result -eq 'CantCheck' -and $null -ne $dtD -and $dtD.Model -eq 'U2520D' -and $dtD.Maker -eq 'Dell' -and $null -eq $dtC) ('A saved label renames the card and says what was confirmed, never changes its result, and feeds official-page discovery only for a confirmed model of a maker with known official sites')
+# ---- software groups ----
+$ov = @{ 'Example Tool' = 'Utilities' }
+Check 'C-010-19' ((Get-DWSoftwareGroup 'Microsoft Visual C++ 2015-2022 Redistributable (x64)' 'Microsoft Corporation') -eq 'Runtimes & components' -and (Get-DWSoftwareGroup 'REAPER (x64)' 'Cockos Incorporated') -eq 'Audio & music' -and (Get-DWSoftwareGroup 'NVIDIA Graphics Driver 581.57' 'NVIDIA Corporation') -eq 'Drivers & hardware tools' -and (Get-DWSoftwareGroup 'Google Chrome' 'Google LLC') -eq 'Browsers' -and (Get-DWSoftwareGroup 'Steam' 'Valve Corporation') -eq 'Games & launchers' -and (Get-DWSoftwareGroup 'Example Tool' 'Example') -eq 'Other' -and (Get-DWSoftwareGroup 'Example Tool' 'Example' $ov) -eq 'Utilities') 'Programs are grouped by type from their name and publisher; the owner''s own choice of group wins'
+# ---- What's running ----
+Check 'C-010-20a' ((Get-DWExecutablePath '"C:\Program Files\Example\app.exe" --start') -eq 'C:\Program Files\Example\app.exe' -and (Get-DWExecutablePath 'C:\Tools\helper.exe /min') -eq 'C:\Tools\helper.exe' -and (Get-DWExecutablePath 'rundll32.exe C:\Example\lib.dll,Start') -eq 'C:\Example\lib.dll' -and (Get-DWExecutablePath '') -eq '') 'Startup commands and service paths are read down to the program file (arguments are never kept)'
+$fl1 = @(Get-DWRunningFlags 'C:\Gone\x.exe' ([pscustomobject]@{ Status = 'Missing'; Signer = ''; Company = '' }) @()); $fl2 = @(Get-DWRunningFlags 'C:\Users\a\AppData\Local\Temp\y.exe' ([pscustomobject]@{ Status = 'NotSigned'; Signer = ''; Company = '' }) @()); $fl3 = @(Get-DWRunningFlags 'C:\Program Files\Z\z.exe' ([pscustomobject]@{ Status = 'Valid'; Signer = 'Z Ltd'; Company = 'Z' }) @())
+Check 'C-010-20b' (($fl1 -join ',') -eq 'Missing file' -and ($fl2 -join ',') -eq 'Unsigned,Unusual place' -and $fl3.Count -eq 0) 'What looks wrong: a startup item pointing to a missing file, an unsigned program, a program running from a temporary folder; a signed program in Program Files is not flagged'
+$rsw = [Diagnostics.Stopwatch]::StartNew(); $live = Get-DeviceWatchRunning; $rsw.Stop()
+$kinds = @($live.Items | Group-Object Kind | ForEach-Object { $_.Name + '=' + $_.Count })
+Write-Output ('What''s running on this CI runner: ' + ($kinds -join ', ') + ' in ' + [int]$rsw.Elapsed.TotalSeconds + ' s; flagged ' + @($live.Items | Where-Object { @($_.Flags).Count }).Count)
+Check 'C-010-20c' (@($live.Items | Where-Object Kind -eq 'Program').Count -gt 5 -and $rsw.Elapsed.TotalSeconds -lt 180 -and @($live.Items | Where-Object { $_.PSObject.Properties['CommandLine'] }).Count -eq 0) ('What''s running reads this machine''s programs, startup items, services and drivers read-only in ' + [int]$rsw.Elapsed.TotalSeconds + ' s and keeps no command lines')
+
 Remove-Item -LiteralPath $tmpRoot -Recurse -Force -ErrorAction SilentlyContinue
 Write-Output ('CLAUDE 0.10: pass=' + ($script:n - $script:fail) + ' fail=' + $script:fail)
 if ($script:fail) { exit 1 }
