@@ -45,7 +45,7 @@ function ApplyPalette($resources,[bool]$dark) {
  # Brushes loaded from XAML are frozen; the first time, each is replaced by a changeable copy (controls follow through
  # DynamicResource). After that the same brush objects are recoloured, so cards holding a brush update at once.
  $p=$script:palettes[$(if ($dark) {'Dark'} else {'Light'})]
- foreach ($k in $p.Keys) {$b=$resources[$k];$col=[Windows.Media.ColorConverter]::ConvertFromString($p[$k]);if ($b -is [Windows.Media.SolidColorBrush] -and -not $b.IsFrozen) {$b.Color=$col} else {$resources[$k]=New-Object Windows.Media.SolidColorBrush $col}}
+ foreach ($k in $p.Keys) {$b=$resources[$k];$col=[Windows.Media.Color][Windows.Media.ColorConverter]::ConvertFromString($p[$k]);if ($b -is [Windows.Media.SolidColorBrush] -and -not $b.IsFrozen) {$b.Color=$col} else {$resources[$k]=[Windows.Media.SolidColorBrush]::new($col)}}   # ::new, not New-Object: a raw brush, never PowerShell's wrapper
 }
 function SetTitleBar($w) {try {$h=(New-Object Windows.Interop.WindowInteropHelper $w).Handle;if ($h -ne [IntPtr]::Zero) {[DeviceWatch.TitleBar]::SetDark($h,$script:state.Dark)}}catch{}}
 function ApplyTheme {
