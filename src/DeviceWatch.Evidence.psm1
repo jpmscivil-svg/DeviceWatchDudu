@@ -21,6 +21,8 @@ $script:TrustedProviders = @{
     'microsoft-catalog' = 'DedicatedProvider'; 'samsung-ssd' = 'DedicatedProvider'; 'asus-bios' = 'DedicatedProvider'; 'nvidia' = 'DedicatedProvider'
     'rme' = 'DedicatedProvider'; 'intel-wifi' = 'DedicatedProvider'; 'github-releases' = 'DedicatedProvider'; 'maker-profiles' = 'DedicatedProvider'
     'asus-board-drivers' = 'DedicatedProvider'; 'item-check' = 'DedicatedProvider'; 'demo' = 'DedicatedProvider'
+    # 0.10 (for GPT review): Intel Bluetooth (same rules as intel-wifi) and RME firmware for a device the owner added.
+    'intel-bluetooth' = 'DedicatedProvider'; 'rme-manual' = 'DedicatedProvider'
 }
 function Test-DWTrustedProvenance([string]$Kind, [string]$Provider) {
     # ReviewedRule claims would also need a reviewed rule id; none is reviewed yet, so they never pass here.

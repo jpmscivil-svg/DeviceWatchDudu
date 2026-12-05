@@ -14,6 +14,7 @@ $script:Pages=@{
  Axiom='https://www.m-audio.com/legacy/axiom-61.html'
  LoopMIDI='https://www.tobias-erichsen.de/software/loopmidi.html'
  RtpMIDI='https://www.tobias-erichsen.de/software/rtpmidi.html'
+ IntelBluetooth='https://www.intel.com/content/www/us/en/download/18649/intel-wireless-bluetooth-drivers-for-windows-10-and-windows-11.html'
  IntelWifi='https://www.intel.com/content/www/us/en/download/19351/intel-wireless-wi-fi-drivers-for-windows-10-and-windows-11.html';IntelDsa='https://www.intel.com/content/www/us/en/support/detect.html'
 }
 # Companion software each profile reads from Apps & Features (also used by the acceptance export, G20).
@@ -505,5 +506,134 @@ function Update-DeviceWatchIntelWifiDrivers {
   } else {& $note $row ('The installed '+$inst.ToString()+' is newer than the driver in Intel''s current Wi-Fi package ('+$rel.Driver+'); its release channel is not established.')}
  }
 }
-Export-ModuleMember -Function Get-DWIntelWifiAdapter,Get-DWIntelWifiRelease,Update-DeviceWatchIntelWifiDrivers
+# ---------------------------------------------------------------------------------------------
+# 0.10 Intel Bluetooth: the Bluetooth half of an Intel Wi-Fi/Bluetooth card has its own driver package and page. The
+# Bluetooth device's name does not say which adapter it is, so the adapter comes from the Intel Wi-Fi device of the
+# same PC (one combo card); with no single Intel Wi-Fi adapter, nothing is compared. Same rules as Wi-Fi: only a
+# version the page states for that adapter, on 64-bit Windows 10/11, is compared; a refused page makes no claim.
+# ---------------------------------------------------------------------------------------------
+function Test-DWIntelBluetoothRow($Row) {
+ return ([string](Get-DWAsusRowValue $Row 'Kind' '') -eq 'driver' -and [string](Get-DWAsusRowValue $Row 'Provider' '') -match '(?i)^Intel' -and [string](Get-DWAsusRowValue $Row 'Name' '') -match '(?i)^Intel.{0,4}\s*Wireless Bluetooth' -and @(@(Get-DWAsusRowValue $Row 'PrivateHardwareIds' @()) | Where-Object { [string]$_ -match '^(?i)USB\\VID_8087&' }).Count -gt 0)
+}
+function Get-DWIntelBluetoothRelease {
+ param([string]$Html,[string]$Adapter)
+ if (-not $Adapter) { return $null }
+ $t=Convert-DWPublisherText $Html
+ $rx='(?i)(?<![A-Z0-9])'+[regex]::Escape($Adapter)+'(?![0-9])'
+ $pkg=[regex]::Match($t,'(?i)Bluetooth\W{0,3}\s*Package version\s*(\d+\.\d+\.\d+)')
+ if (-not $pkg.Success) { $pkg=[regex]::Match($t,'(?i)The (\d+\.\d+\.\d+) package installs the (?:Intel\W{0,3}\s*)?(?:Wireless )?Bluetooth') }
+ $hits=New-Object 'System.Collections.Generic.List[string]'
+ # Form 1: "Driver version 24.80.0.2 : For BE213, BE211, ..., AX211, ..."
+ foreach ($m in [regex]::Matches($t,'(?i)Driver version\s*(\d+(?:\.\d+){3})\s*:?\s*For\s+(.{1,600}?)(?=Driver version|Note|Purpose|Installs|Which file|$)')) { if ($m.Groups[2].Value -match $rx) { $hits.Add($m.Groups[1].Value) } }
+ # Form 2 (as on the Wi-Fi page): "The 24.80.0 package installs the Bluetooth driver version 24.80.0.2 for the following ... adapters: ..."
+ foreach ($m in [regex]::Matches($t,'(?i)package installs the (?:Intel\W{0,3}\s*)?(?:Wireless )?Bluetooth\W{0,3}\s*driver version (\d+(?:\.\d+){3}) for the following (.{0,2500}?)(?=Notes|Purpose|The \d+\.\d+\.\d+ package|$)')) { if ($m.Groups[2].Value -match $rx) { $hits.Add($m.Groups[1].Value) } }
+ $drivers=@($hits | Select-Object -Unique)
+ if ($drivers.Count -ne 1) { return $null }   # not listed, or listed with two different versions
+ [pscustomobject]@{Package=$(if ($pkg.Success) {$pkg.Groups[1].Value} else {''});Driver=$drivers[0];Windows11=($t -match '(?i)Windows\W{0,3}\s*11');Windows64=($t -match '(?i)64-bit');Url=$script:Pages.IntelBluetooth}
+}
+function Update-DeviceWatchIntelBluetoothDrivers {
+ [CmdletBinding()]
+ param([AllowEmptyCollection()][object[]]$Items=@(),[hashtable]$ProgressState=@{},[hashtable]$Cache=@{},[scriptblock]$Fetcher,[int]$WindowsBuild=0,[string]$Architecture='')
+ $rows=@($Items | Where-Object { Test-DWIntelBluetoothRow $_ })
+ if (-not $rows.Count) { return }
+ $note={param($r,$text) $r | Add-Member NoteProperty MatchDetails ((([string](Get-DWAsusRowValue $r 'MatchDetails' ''))+' '+$text).Trim()) -Force}
+ $adapters=@($Items | Where-Object { [string](Get-DWAsusRowValue $_ 'Provider' '') -match '(?i)^Intel' } | ForEach-Object { Get-DWIntelWifiAdapter ([string](Get-DWAsusRowValue $_ 'Name' '')) } | Where-Object { $_ } | Select-Object -Unique)
+ if ($adapters.Count -ne 1) { foreach ($row in $rows) { & $note $row $(if ($adapters.Count) {'This PC has more than one Intel Wi-Fi adapter, so which card this Bluetooth belongs to is not known; Intel''s Bluetooth driver page was not compared.'} else {'No Intel Wi-Fi adapter with a known model was found, so the Bluetooth adapter''s model is not known; Intel''s Bluetooth driver page was not compared.'}) }; return }
+ $adapter=$adapters[0]
+ if (-not $Architecture) { $Architecture=[string](& $script:LegacyProviders { Get-DWHostPlatform }).Arch }
+ if (-not $WindowsBuild) { $WindowsBuild=[int](& $script:LegacyProviders { Get-DWHostPlatform }).Build }
+ $html=$null;$why=''
+ try { if ($ProgressState) { $ProgressState['Phase']='Checking Intel Bluetooth driver release...' }; $html=Invoke-DWMakerPage $script:Pages.IntelBluetooth $Cache $ProgressState -Fetcher $Fetcher }
+ catch { $why=if ([string]$_.Exception.Message -match '403|Forbidden') {'Intel''s Bluetooth driver page refused the request'} else {'Intel''s Bluetooth driver page could not be read'} }
+ foreach ($row in $rows) {
+  if ($null -eq $html) {& $note $row ($why+', so Intel''s Bluetooth version for the '+$adapter+' was not checked. Intel''s Driver & Support Assistant checks it on this PC.')
+   if (-not [string](Get-DWAsusRowValue $row 'ActionTarget' '')) {$row | Add-Member NoteProperty ActionTarget $script:Pages.IntelDsa -Force;$row | Add-Member NoteProperty ActionLabel 'Open Intel Driver & Support Assistant' -Force;$row | Add-Member NoteProperty SourceUrl $script:Pages.IntelDsa -Force}
+   continue}
+  $rel=Get-DWIntelBluetoothRelease $html $adapter
+  if ($null -eq $rel) {& $note $row ('Intel''s current Bluetooth driver page does not name one driver version for the '+$adapter+'.');continue}
+  $applicable=($Architecture -eq 'AMD64' -and $WindowsBuild -ge 10240 -and $rel.Windows64 -and ($WindowsBuild -lt 22000 -or $rel.Windows11))
+  if (-not $applicable) {& $note $row ('Intel''s Bluetooth driver '+$rel.Driver+' is for 64-bit Windows 10/11 on x64; it is not confirmed for this Windows and processor.');continue}
+  $inst=$null;$pub=$null;[void][version]::TryParse([string](Get-DWAsusRowValue $row 'InstalledVersion' ''),[ref]$inst);[void][version]::TryParse($rel.Driver,[ref]$pub)
+  if ($null -eq $inst -or $null -eq $pub) {& $note $row ('Intel lists Bluetooth driver '+$rel.Driver+' for the '+$adapter+', but the installed version could not be read.');continue}
+  $hasOffer=[bool][string](Get-DWAsusRowValue $row 'WindowsUpdateTitle' '')
+  $other=$null;[void][version]::TryParse([string](Get-DWAsusRowValue $row 'AvailableVersion' ''),[ref]$other)
+  if ([string](Get-DWAsusRowValue $row 'Evidence' '') -eq 'Possible' -and $null -ne $other -and $other -gt $pub) {& $note $row ('Intel''s current Bluetooth driver for the '+$adapter+' is '+$rel.Driver+'.');continue}
+  $pkgText=if ($rel.Package) {' package '+$rel.Package} else {''}
+  $src={param($r) $r | Add-Member NoteProperty SourceName ('Intel Bluetooth'+$pkgText) -Force; $r | Add-Member NoteProperty SourceUrl $rel.Url -Force; $r | Add-Member NoteProperty ActionTarget $rel.Url -Force; $r | Add-Member NoteProperty ActionLabel 'Open Intel''s Bluetooth driver page' -Force; $r | Add-Member NoteProperty ManufacturerCheckedAt ([datetime]::UtcNow.ToString('o')) -Force}
+  if ($inst -lt $pub) {
+   if (-not $hasOffer) {$row | Add-Member NoteProperty Status 'Available' -Force; $row | Add-Member NoteProperty Evidence 'Confirmed' -Force; $row | Add-Member NoteProperty AvailableVersion $rel.Driver -Force; $row | Add-Member NoteProperty StatusLabel ('Newer Intel Bluetooth driver: '+$rel.Driver) -Force; & $src $row}
+   $row | Add-Member NoteProperty MatchDetails ('Intel''s Bluetooth'+$pkgText+' installs driver '+$rel.Driver+' on the '+$adapter+' (the adapter of this PC''s Intel Wi-Fi card); installed '+$inst.ToString()+'.') -Force
+  } elseif ($inst -eq $pub) {
+   if (-not $hasOffer) {$row | Add-Member NoteProperty Status 'Current' -Force; $row | Add-Member NoteProperty Evidence 'Current' -Force; $row | Add-Member NoteProperty AvailableVersion $rel.Driver -Force; $row | Add-Member NoteProperty StatusLabel 'Latest Intel Bluetooth driver installed' -Force; & $src $row}
+   $row | Add-Member NoteProperty MatchDetails ('Installed '+$inst.ToString()+' is the Bluetooth driver Intel''s current'+$pkgText+' installs on the '+$adapter+'.') -Force
+  } else {& $note $row ('The installed Bluetooth driver '+$inst.ToString()+' is newer than Intel''s current one ('+$rel.Driver+'); its release channel is not established.')}
+ }
+}
+# ---------------------------------------------------------------------------------------------
+# 0.10 devices added by hand (RME network units such as the M-series, which Windows does not see as devices).
+# The owner types the product name and the installed firmware version; RME's downloads page is read for a firmware
+# entry whose "Supported products" names exactly that product. The version in the entry text and in its file name
+# must agree. The installed version is the owner's own entry, and the card says so.
+# ---------------------------------------------------------------------------------------------
+function Get-DWRmeFirmwareRelease {
+ param([string]$Html,[string]$Product)
+ $want=(([string]$Product) -replace '\s+',' ').Trim()
+ if (-not $want) { return $null }
+ $out=New-Object 'System.Collections.Generic.List[object]'
+ foreach ($m in [regex]::Matches([string]$Html,'(?is)<li\b[^>]*>(.*?)</li>')) {
+  $b=$m.Groups[1].Value
+  if ($b -notmatch '(?i)Supported products') { continue }
+  $title=(([regex]::Match($b,'(?s)sub-row-title">\s*<div>(.*?)</div>').Groups[1].Value) -replace '<[^>]+>','' -replace '\s+',' ').Trim()
+  $text=Convert-DWPublisherText $b
+  if (($title+' '+$text) -notmatch '(?i)\bfirmware\b') { continue }
+  $products=@((([regex]::Match($b,'(?is)<b>\s*Supported products\s*</b>\s*(?:<br\s*/?>)?(.*?)(?:</div>|$)').Groups[1].Value) -replace '<[^>]+>',',' -replace '\s+',' ').Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+  if (-not @($products | Where-Object { $_ -ieq $want }).Count) { continue }
+  $tv=[regex]::Match($text,'(?i)\bFirmware\s+(?:version\s+)?(\d+(?:\.\d+){1,3})\b'); if (-not $tv.Success) { $tv=[regex]::Match($text,'(?i)\bversion\s+(\d+(?:\.\d+){1,3})\b') }
+  $fm=[regex]::Match($b,'(?i)href="(https://(?:www\.)?rme-audio\.de/downloads/[A-Za-z0-9_\-]*?(\d+)_(\d+)_(\d+)(?:_(\d+))?\.(?:zip|swu))"')
+  $fv=if ($fm.Success) { (@($fm.Groups[2].Value,$fm.Groups[3].Value,$fm.Groups[4].Value)+@(if ($fm.Groups[5].Success) {$fm.Groups[5].Value})) -join '.' } else { '' }
+  $ver=if ($tv.Success) { $tv.Groups[1].Value } else { $fv }
+  if (-not $ver) { continue }
+  if ($fv -and $tv.Success -and $fv -ne $tv.Groups[1].Value) { continue }   # text and file name disagree: not used
+  $date=[regex]::Match($b,'(\d{4}-\d{2}-\d{2})').Groups[1].Value
+  $v=$null; if (-not [version]::TryParse(($(if ($ver -notmatch '\.') {$ver+'.0'} else {$ver})),[ref]$v)) { continue }
+  $out.Add([pscustomobject]@{Product=$want;Version=$ver;Parsed=$v;Date=$date;Title=$title;Url=$script:Pages.RME})
+ }
+ $all=@($out.ToArray()); if (-not $all.Count) { return $null }
+ return @($all | Sort-Object Parsed -Descending)[0]
+}
+function New-DeviceWatchManualDeviceRow {
+ # A component row for a device the owner added. Its result comes only from the maker page; Windows is not involved.
+ [CmdletBinding()]
+ param([Parameter(Mandatory = $true)]$Device,[string]$Html=$null,[string]$Why='')
+ $sha=[Security.Cryptography.SHA256]::Create();try {$key=-join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes('manual-device|'+[string]$Device.Id)) | ForEach-Object { $_.ToString('x2') })} finally {$sha.Dispose()}
+ $name=([string]$Device.Maker+' '+[string]$Device.Product).Trim()
+ $row=[pscustomobject]@{Id=('manual-'+[string]$Device.Id);Name=$name;PhysicalName=$name;Kind='firmware';Provider=[string]$Device.Maker;InstalledVersion=[string]$Device.InstalledVersion;AvailableVersion='Not verified';Status='Review';Evidence='Unchecked';StatusLabel='Not checked';MatchDetails='';PhysicalKey=$key;ConnectionState='Unknown';Category='Added by you';PnpClass='Manual';Enumerator='MANUAL';ManualDeviceId=[string]$Device.Id;VersionScope='Firmware';PrivateHardwareIds=@();CheckedAt=[datetime]::UtcNow.ToString('o')}
+ $entered='The installed version '+[string]$Device.InstalledVersion+' is the one you entered when you added this device; DeviceWatch cannot read it from the unit. Update it here after you install new firmware.'
+ if ([string]$Device.Maker -ne 'RME') { $row.MatchDetails=('No check is available for this maker. '+$entered); return $row }
+ if ($null -eq $Html) { $row.MatchDetails=((($(if ($Why) {$Why} else {'RME''s downloads page was not checked (offline scan).'}))+' '+$entered).Trim()); $row | Add-Member NoteProperty ActionTarget $script:Pages.RME -Force; $row | Add-Member NoteProperty SourceUrl $script:Pages.RME -Force; return $row }
+ $rel=Get-DWRmeFirmwareRelease $Html ([string]$Device.Product)
+ $row | Add-Member NoteProperty ActionTarget $script:Pages.RME -Force; $row | Add-Member NoteProperty SourceUrl $script:Pages.RME -Force; $row | Add-Member NoteProperty ActionLabel 'Open RME downloads' -Force; $row | Add-Member NoteProperty SourceName 'RME downloads' -Force
+ if ($null -eq $rel) { $row.MatchDetails=('RME''s downloads page lists no firmware whose supported products name "'+[string]$Device.Product+'" exactly. Check the spelling of the product name. '+$entered); return $row }
+ $inst=$null; [void][version]::TryParse(($(if ([string]$Device.InstalledVersion -notmatch '\.') {[string]$Device.InstalledVersion+'.0'} else {[string]$Device.InstalledVersion})),[ref]$inst)
+ $row.AvailableVersion=$rel.Version; $row | Add-Member NoteProperty ReleaseNotes $(if ($rel.Date) {'RME release date '+$rel.Date} else {''}) -Force
+ if ($null -eq $inst) { $row.MatchDetails=('RME''s newest firmware for the '+$rel.Product+' is '+$rel.Version+'; the version you entered could not be compared.'); return $row }
+ if ($inst -lt $rel.Parsed) { $row.Status='Available';$row.Evidence='Confirmed';$row.StatusLabel=('Newer RME firmware: '+$rel.Version);$row.MatchDetails=('RME lists firmware '+$rel.Version+$(if ($rel.Date) {' ('+$rel.Date+')'} else {''})+' for the '+$rel.Product+'. Read RME''s instructions before updating. '+$entered) }
+ elseif ($inst -eq $rel.Parsed) { $row.Status='Current';$row.Evidence='Current';$row.StatusLabel='Latest RME firmware';$row.MatchDetails=('Firmware '+$rel.Version+' is the newest RME lists for the '+$rel.Product+'. '+$entered) }
+ else { $row.MatchDetails=('The version you entered ('+[string]$Device.InstalledVersion+') is newer than RME''s newest listed firmware ('+$rel.Version+'); check the number you entered. '+$entered) }
+ if ($row.Status -in @('Available','Current')) { $row | Add-Member NoteProperty EvidenceKind 'DedicatedProvider' -Force; $row | Add-Member NoteProperty EvidenceProvider 'rme-manual' -Force }
+ return $row
+}
+function Get-DeviceWatchManualDeviceRows {
+ [CmdletBinding()]
+ param([object[]]$Devices=@(),[switch]$Online,[hashtable]$Cache=@{},[hashtable]$ProgressState=@{},[scriptblock]$Fetcher)
+ $list=@($Devices | Where-Object { $null -ne $_ }); if (-not $list.Count) { return @() }
+ $html=$null;$why=''
+ if ($Online -and @($list | Where-Object { [string]$_.Maker -eq 'RME' }).Count) {
+  try { if ($ProgressState) { $ProgressState['Phase']='Checking RME firmware for devices you added...' }; $html=Invoke-DWMakerPage $script:Pages.RME $Cache $ProgressState -Fetcher $Fetcher }
+  catch { $why='RME''s downloads page could not be read ('+$_.Exception.Message+').'; $html=$null }
+ }
+ @(foreach ($d in $list) { New-DeviceWatchManualDeviceRow -Device $d -Html $html -Why $why })
+}
+Export-ModuleMember -Function Get-DWRmeFirmwareRelease,New-DeviceWatchManualDeviceRow,Get-DeviceWatchManualDeviceRows
+Export-ModuleMember -Function Get-DWIntelWifiAdapter,Get-DWIntelWifiRelease,Update-DeviceWatchIntelWifiDrivers,Test-DWIntelBluetoothRow,Get-DWIntelBluetoothRelease,Update-DeviceWatchIntelBluetoothDrivers
 Export-ModuleMember -Function Get-DWMakerProfileLabel,Get-DeviceWatchMakerAppCatalog,Get-DeviceWatchAsusBoardPackages,Compare-DeviceWatchAsusBoardDrivers,Set-DeviceWatchAsusBoardFindings,Get-DWAsusInfMap,Test-DeviceWatchMakerLink

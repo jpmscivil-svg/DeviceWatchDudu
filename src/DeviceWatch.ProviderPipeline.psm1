@@ -16,6 +16,13 @@ Import-Module (Join-Path $PSScriptRoot 'DeviceWatch.Knowledge.psm1')
 Import-Module (Join-Path $PSScriptRoot 'DeviceWatch.DiscoveryEngine.psm1')
 Import-Module (Join-Path $PSScriptRoot 'DeviceWatch.AI.psm1')
 Import-Module (Join-Path $PSScriptRoot 'DeviceWatch.Evidence.psm1')   # G35: every claim is stamped with the provider that made it
+Import-Module (Join-Path $PSScriptRoot 'DeviceWatch.ActivityLog.psm1')   # 0.10: per-provider activity log lines
+function Get-DWClaimChangeSummary($Rows, $Before) {
+    # How many rows a provider moved to "update available" / "up to date" (counts only; for the activity log).
+    $now = Get-DWClaimSnapshot $Rows; $upd = 0; $cur = 0
+    foreach ($k in @($now.Keys)) { if (-not $Before.ContainsKey($k) -or [string]$Before[$k] -ne [string]$now[$k]) { if ([string]$now[$k] -match '^Available\|Confirmed\|') { $upd++ } elseif ([string]$now[$k] -match '^Current\|Current\|') { $cur++ } } }
+    return ('' + $upd + ' new update claim(s), ' + $cur + ' new up-to-date claim(s)')
+}
 function Get-DWPPValue($o, [string]$n, $d = $null) { if ($null -ne $o) { $p = $o.PSObject.Properties[$n]; if ($p -and $null -ne $p.Value) { return $p.Value } }; return $d }
 # 0.7.1: Apps & Features keeps old driver-package entries after an upgrade. A "Windows Driver Package - <name>
 # (<date> <version>)" entry whose date is not the installed driver's date shows the list is stale, and then nothing
@@ -102,7 +109,10 @@ function Get-DeviceWatchHardwareProviders {
             Update-DeviceWatchRmeDrivers -Items $items -ProgressState $ctx.ProgressState -PackageVersion $pkg }),
         (New-DWPipelineProvider 'intel-wifi' @('Intel') 'Hardware' { param($items, $ctx) $true } { param($items, $ctx)
             $a = @{ Items = $items; ProgressState = $ctx.ProgressState; Cache = $ctx.Cache; WindowsBuild = $ctx.WindowsBuild; Architecture = $ctx.Architecture }; if ($ctx.Fetcher) { $a.Fetcher = $ctx.Fetcher }
-            Update-DeviceWatchIntelWifiDrivers @a })
+            Update-DeviceWatchIntelWifiDrivers @a }),
+        (New-DWPipelineProvider 'intel-bluetooth' @('Intel') 'Hardware' { param($items, $ctx) @($items | Where-Object { Test-DWIntelBluetoothRow $_ }).Count -gt 0 } { param($items, $ctx)
+            $a = @{ Items = $items; ProgressState = $ctx.ProgressState; Cache = $ctx.Cache; WindowsBuild = $ctx.WindowsBuild; Architecture = $ctx.Architecture }; if ($ctx.Fetcher) { $a.Fetcher = $ctx.Fetcher }
+            Update-DeviceWatchIntelBluetoothDrivers @a })
     )
 }
 function Invoke-DeviceWatchHardwareProviders {
@@ -114,8 +124,11 @@ function Invoke-DeviceWatchHardwareProviders {
             if (Test-DWPPStop $Context) { break }
             if (-not (& $p.TestMatch $Items $Context)) { continue }
             $before = Get-DWClaimSnapshot $Items
-            $r = @(& $p.Invoke $Items $Context) | Where-Object { $null -ne $_ -and $_.PSObject.Properties['Notices'] } | Select-Object -Last 1
+            $psw = [Diagnostics.Stopwatch]::StartNew()
+            try { $r = @(& $p.Invoke $Items $Context) | Where-Object { $null -ne $_ -and $_.PSObject.Properties['Notices'] } | Select-Object -Last 1 }
+            catch { Write-DWActivity -Area ('provider ' + $p.Id) -Level 'Error' -Message ('failed after ' + $psw.ElapsedMilliseconds + ' ms') -ErrorRecord $_; throw }
             Set-DWChangedClaimProvenance -Rows $Items -Before $before -Provider $p.Id
+            Write-DWActivity -Area ('provider ' + $p.Id) -Message ('finished in ' + $psw.ElapsedMilliseconds + ' ms; ' + (Get-DWClaimChangeSummary $Items $before) + $(if (@(Get-DWPPValue $r 'Notices' @()).Count) { '; notices: ' + ((@(Get-DWPPValue $r 'Notices' @()) | Select-Object -First 3) -join ' / ') } else { '' }))
             foreach ($n in @(Get-DWPPValue $r 'Notices' @())) { if ($n) { $notices.Add([string]$n) } }
         }
     }
@@ -275,6 +288,13 @@ function Invoke-DeviceWatchPhysicalProviders {
         $beforeBoard = Get-DWClaimSnapshot $Rows
         Set-DeviceWatchAsusBoardFindings -Rows $Rows -Comparison $cmp -PageUrl $board.Url
         Set-DWChangedClaimProvenance -Rows $Rows -Before $beforeBoard -Provider 'asus-board-drivers'
+        Write-DWActivity -Area 'provider asus-board-drivers' -Message ('Board driver list ' + $(if ($board.Complete) { 'read: ' + @($board.Packages).Count + ' packages, ' + $cmp.Mapped + ' compared, ' + $cmp.Unmapped + ' newer than the local package map; ' + @($cmp.Findings).Count + ' installed driver(s) matched by hardware ID' } else { 'not read: ' + [string]$board.Reason }) + '; ' + (Get-DWClaimChangeSummary $Rows $beforeBoard))
+        if ($board.Complete) {
+            # Detail: which installed drivers (by vendor) the board list did and did not cover. Vendor names are public.
+            $matchedIds = @{}; foreach ($bf in @($cmp.Findings)) { $matchedIds[[string]$bf.RowId] = [string]$bf.Result }
+            $byVendor = @($Rows | Where-Object { [string](Get-DWPPValue $_ 'Kind' '') -eq 'driver' -and [string](Get-DWPPValue $_ 'Provider' '') -notmatch '^(?i)Microsoft' } | Group-Object { ([string](Get-DWPPValue $_ 'Provider' 'unknown') -split '[\s,]+')[0] })
+            foreach ($g in $byVendor) { $hit = @($g.Group | Where-Object { $matchedIds.ContainsKey([string]$_.Id) }); Write-DWActivity -Area 'provider asus-board-drivers' -Level 'Detail' -Message ($g.Name + ': ' + $g.Count + ' driver(s), ' + $hit.Count + ' matched on the board list' + $(if ($hit.Count) { ' (' + ((@($hit | ForEach-Object { $matchedIds[[string]$_.Id] }) | Group-Object | ForEach-Object { $_.Name + ' ' + $_.Count }) -join ', ') + ')' } else { '' })) }
+        }
         $boardCard = @($Cards | Where-Object { $_.Name -eq 'System BIOS / UEFI' } | Select-Object -First 1)
         if ($boardCard.Count -eq 1 -and $board.Url) {
             $f = @($cmp.Findings); $upd = @($f | Where-Object Result -eq 'UpdateAvailable').Count; $cur = @($f | Where-Object Result -eq 'UpToDate').Count
@@ -295,7 +315,10 @@ function Invoke-DeviceWatchPhysicalProviders {
             if (-not (& $p.TestMatch $card $Context)) { continue }
             if ($p.Id -eq 'official-page-discovery') { if (Test-DWCardAnswered $card $makers) { continue }; $discovered++ }
             $beforeRows = Get-DWClaimSnapshot $Rows; $beforeFinding = if ($makers.ContainsKey($card.Id)) { $makers[$card.Id] } else { $null }
-            $null = & $p.Invoke $card $Context $Rows $makers   # providers report through $makers and the rows only
+            $csw = [Diagnostics.Stopwatch]::StartNew()
+            try { $null = & $p.Invoke $card $Context $Rows $makers }   # providers report through $makers and the rows only
+            catch { Write-DWActivity -Area ('provider ' + $p.Id) -Level 'Error' -Message ('failed for ' + (Get-DWActivityName $card) + ' after ' + $csw.ElapsedMilliseconds + ' ms') -ErrorRecord $_; throw }
+            Write-DWActivity -Area ('provider ' + $p.Id) -Message ((Get-DWActivityName $card) + ': ' + $(if ($makers.ContainsKey($card.Id) -and -not [object]::ReferenceEquals($makers[$card.Id], $beforeFinding)) { [string]$makers[$card.Id].Result + ' (' + [string]$makers[$card.Id].Evidence + ')' } else { 'no answer' }) + ' in ' + $csw.ElapsedMilliseconds + ' ms')
             Set-DWChangedClaimProvenance -Rows $Rows -Before $beforeRows -Provider $p.Id   # unregistered providers (discovery) never gain provenance
             if ($makers.ContainsKey($card.Id) -and -not [object]::ReferenceEquals($makers[$card.Id], $beforeFinding) -and -not [string](Get-DWPPValue $makers[$card.Id] 'EvidenceKind' '')) { Set-DWProvenance $makers[$card.Id] $p.Id }
             if ($makers.ContainsKey($card.Id) -and $p.Id -ne 'official-page-discovery' -and [string]$makers[$card.Id].Result -in @('UpdateAvailable', 'UpToDate')) { break }

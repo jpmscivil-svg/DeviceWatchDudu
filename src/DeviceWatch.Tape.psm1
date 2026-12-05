@@ -7,6 +7,7 @@
 # order. Each recorded answer is used exactly as many times as it was recorded (G33): an extra read fails explicitly,
 # and answers never read are reported. The state lives in the AppDomain so the app's worker runspaces share it.
 Set-StrictMode -Version 2.0
+Import-Module (Join-Path $PSScriptRoot 'DeviceWatch.ActivityLog.psm1')   # 0.10: activity log at the seam (no-op unless a session log is open)
 $script:TapeSchema = 'devicewatch-tape/2'
 $script:TapeSlot = 'DeviceWatch.Tape'
 # ---------------- G32: explicit projections, one per input type ----------------
@@ -295,6 +296,13 @@ function Get-DWTapeNextEntry($State, [string]$Key) {
     foreach ($e in @($q)) { $n += [Math]::Max(1, [int](Get-DWTV $e 'Times' 1)); if ($used -lt $n) { return $e } }
     return $null
 }
+function Get-DWTapeLogKey([string]$Kind, [string]$Key) {
+    # Web inputs: the address without its query; other inputs: a short label (never a device list).
+    if ($Kind -in @('http', 'http-json', 'http-page')) { return (Protect-DWTapeKey $Key) }
+    if ($Kind -in @('search', 'ai')) { return ($Kind + ' request') }
+    if ($Kind -eq 'installed-apps') { return ('installed apps named ' + ((@($Key -split '\|') | Select-Object -First 3) -join ' / ')) }
+    return ($Kind + ' ' + $Key).Trim()
+}
 function Invoke-DWTapePoint {
     # The one seam between DeviceWatch and the outside world. -Live is the real call; it receives -Argument.
     # -OnFault: for seams whose live code reports failure in its result instead of throwing (Windows Update), turns an
@@ -302,7 +310,21 @@ function Invoke-DWTapePoint {
     [CmdletBinding()]
     param([Parameter(Mandatory = $true)][string]$Kind, [string]$Key = '', [Parameter(Mandatory = $true)][scriptblock]$Live, $Argument = $null, [scriptblock]$Keep = $null, [scriptblock]$OnFault = $null)
     $s = Get-DWTapeState
-    if ($null -eq $s) { return (& $Live $Argument) }
+    if ($null -eq $s) {
+        if (-not $env:DEVICEWATCH_ACTIVITY_LOG) { return (& $Live $Argument) }
+        # 0.10 activity log: every external input is logged here once - what was asked, how it ended, how long it took.
+        $lsw = [Diagnostics.Stopwatch]::StartNew()
+        try { $lv = & $Live $Argument }
+        catch {
+            $lmsg = [string]$_.Exception.Message
+            $lout = if ($_.Exception -is [TimeoutException] -or $lmsg -match '(?i)timed? ?out|deadline') { 'timed out' } else { 'failed' }
+            Write-DWActivity -Area $Kind -Level 'Warn' -Message ((Get-DWTapeLogKey $Kind $Key) + ' ' + $lout + ' after ' + $lsw.ElapsedMilliseconds + ' ms: ' + $lmsg.Substring(0, [Math]::Min(300, $lmsg.Length)))
+            throw
+        }
+        $lsize = if ($lv -is [string]) { ', ' + $lv.Length + ' chars' } elseif ($null -eq $lv) { ', no answer' } elseif ($lv -is [Collections.ICollection]) { ', ' + $lv.Count + ' item(s)' } else { '' }
+        Write-DWActivity -Area $Kind -Level $(if ($Kind -in @('platform')) { 'Detail' } else { 'Info' }) -Message ((Get-DWTapeLogKey $Kind $Key) + ' ok in ' + $lsw.ElapsedMilliseconds + ' ms' + $lsize)
+        return $lv
+    }
     $Key = Protect-DWTapeKey $Key
     if ($s.Mode -eq 'Record') {
         $sw = [Diagnostics.Stopwatch]::StartNew()

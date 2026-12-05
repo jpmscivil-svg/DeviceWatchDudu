@@ -1,6 +1,7 @@
 ﻿# Local inventory and Windows Update metadata only. No collected data is persisted.
 Set-StrictMode -Version 2.0
 Import-Module (Join-Path $PSScriptRoot 'DeviceWatch.Tape.psm1')   # Workstream B: record/replay seam
+Import-Module (Join-Path $PSScriptRoot 'DeviceWatch.ActivityLog.psm1')   # 0.10: activity log (no-op unless a session log is open)
 function Get-DWValue {
     param($Object,[string]$Name,$Default=$null)
     if ($null -eq $Object) { return $Default }
@@ -276,13 +277,15 @@ function Get-DWInventoryLive {
             Import-Module (Join-Path $PSScriptRoot 'DeviceWatch.Bluetooth.psm1')
             $bt=Get-DeviceWatchPairedBluetooth -IdentityKey $IdentityKey -ProgressState $ProgressState
             if ($bt.Complete) {
+                $btStates=@($bt.States);$btMatched=@($btStates | Where-Object { $k=$_.PhysicalKey; @($items | Where-Object { $_.PhysicalKey -eq $k }).Count }).Count
+                Write-DWActivity -Area 'bluetooth' -Message ('Paired devices: '+$btStates.Count+' ('+@($btStates | Where-Object ConnectionState -eq 'Connected').Count+' connected, '+@($btStates | Where-Object ConnectionState -eq 'Disconnected').Count+' not connected, '+@($btStates | Where-Object ConnectionState -eq 'Unknown').Count+' unknown); '+$btMatched+' matched to devices found by the scan.')
                 foreach ($state in @($bt.States)) {
                     $matches=@($items | Where-Object { $_.PhysicalKey -eq $state.PhysicalKey })
                     if ($matches.Count) { foreach ($item in $matches) { $item.ConnectionState=$state.ConnectionState; if ($state.Name -ne 'Paired Bluetooth device') { $item.PhysicalName=$state.Name } } }
                     else { $items.Add((New-DWItem @{Id=(Get-DWPublicId 'bluetooth' '' '' $state.PhysicalKey $IdentityKey);Name=$state.Name;Kind='driver';Provider='Bluetooth device';Category='Bluetooth';PhysicalKey=$state.PhysicalKey;PhysicalName=$state.Name;ConnectionState=$state.ConnectionState;InstalledVersion='Not exposed';MatchDetails='Paired Bluetooth endpoint; device firmware version is not exposed.'})) }
                 }
-            } else { $notices.Add('Bluetooth connection state could not be established; no devices were marked disconnected.') }
-        } catch { $notices.Add('Bluetooth connection state unavailable.') }
+            } else { $notices.Add('Bluetooth connection state could not be established; no devices were marked disconnected.'); Write-DWActivity -Area 'bluetooth' -Level 'Warn' -Message 'Paired Bluetooth devices could not be listed completely (timeout or Windows refused), so none were marked not connected.' }
+        } catch { $notices.Add('Bluetooth connection state unavailable.'); Write-DWActivity -Area 'bluetooth' -Level 'Warn' -Message 'Bluetooth connection state unavailable.' -ErrorRecord $_ }
     }
     $grouped=@{}
     foreach ($item in $items) {
@@ -657,6 +660,7 @@ $script:DWGenericName='^(USB (Input|Composite|Audio|Mass Storage|Serial|Video|Pr
 # (never its message, which can contain device names) so an export or a test can show which stage broke.
 function Add-DWStageError {
     param([hashtable]$ProgressState, [string]$Stage, $ErrorRecord)
+    Write-DWActivity -Area 'scan' -Level 'Error' -Message ('Scan stage "' + $Stage + '" failed; the scan continued without it.') -ErrorRecord $ErrorRecord
     if ($null -eq $ProgressState) { return }
     if (-not $ProgressState.ContainsKey('StageErrors')) { $ProgressState.StageErrors = New-Object 'System.Collections.Generic.List[object]' }
     $line = 0; try { $line = [int]$ErrorRecord.InvocationInfo.ScriptLineNumber } catch {}

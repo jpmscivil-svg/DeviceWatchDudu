@@ -1,0 +1,16 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="Add a device" Width="460" SizeToContent="Height" ResizeMode="NoResize" WindowStartupLocation="CenterOwner" ShowInTaskbar="False" FontFamily="Segoe UI" FontSize="13" Background="{DynamicResource BgBrush}" Foreground="{DynamicResource TextBrush}">
+  <Window.Resources>
+    <!--THEME-->
+  </Window.Resources>
+  <StackPanel Margin="20">
+    <TextBlock x:Name="Intro" Text="For a device Windows cannot see, such as an RME network unit (M-series, 12Mic). DeviceWatch checks the maker's downloads page for newer firmware than the version you enter." Foreground="{DynamicResource SubTextBrush}" Margin="0,0,0,14"/>
+    <TextBlock Text="Maker" Margin="0,0,0,4"/>
+    <StackPanel x:Name="Makers" Orientation="Horizontal" Margin="0,0,0,12"/>
+    <TextBlock Text="Product name, exactly as the maker writes it (for example M-1620 Pro)" Margin="0,0,0,4"/>
+    <TextBox x:Name="Product" Padding="7" Margin="0,0,0,12"/>
+    <TextBlock Text="Firmware version installed now (shown on the device or its web page)" Margin="0,0,0,4"/>
+    <TextBox x:Name="Version" Padding="7" Margin="0,0,0,8"/>
+    <TextBlock x:Name="Error" Foreground="{DynamicResource WarnBrush}" Margin="0,0,0,8"/>
+    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right"><Button x:Name="Ok" Content="Add" Style="{DynamicResource Primary}" IsDefault="True"/><Button x:Name="CancelDialog" Content="Cancel" IsCancel="True"/></StackPanel>
+  </StackPanel>
+</Window>

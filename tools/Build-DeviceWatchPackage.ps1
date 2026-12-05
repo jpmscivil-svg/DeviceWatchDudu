@@ -6,9 +6,15 @@
 #   SHA256SUMS.txt   checksums of the zip and the executable
 # Unsigned. Nothing here bypasses SmartScreen or antivirus; Windows may warn about an unsigned download.
 [CmdletBinding()]
-param([string]$OutDir = '', [string]$Version = '0.9.0', [string]$Label = 'development', [string]$Commit = '')
+param([string]$OutDir = '', [string]$Version = '', [string]$Label = 'development', [string]$Commit = '')
 $ErrorActionPreference = 'Stop'; Set-StrictMode -Version 2.0
 $repo = Split-Path -Parent $PSScriptRoot
+# 0.10: the version comes from src\DeviceWatch.Version.psm1, the one place the app also reads it from.
+$appVersion = [regex]::Match([IO.File]::ReadAllText((Join-Path $repo 'src\DeviceWatch.Version.psm1')), "AppVersion = '(\d+\.\d+\.\d+)'").Groups[1].Value
+if (-not $appVersion) { throw 'The application version could not be read from src\DeviceWatch.Version.psm1.' }
+if (-not $Version) { $Version = $appVersion }
+if ($Version -ne $appVersion) { throw ('Package version ' + $Version + ' differs from the application version ' + $appVersion + '.') }
+if ($Label -notmatch '^[a-z]{1,20}$') { throw 'The label must be lower-case letters (for example development or release).' }
 if (-not $OutDir) { $OutDir = Join-Path $repo 'dist' }
 if (-not $Commit) { $Commit = (& git -C $repo rev-parse HEAD 2>$null) }
 $short = if ($Commit) { ([string]$Commit).Substring(0, [Math]::Min(7, ([string]$Commit).Length)) } else { 'local' }
@@ -85,6 +91,8 @@ foreach ($d in @('src', 'ui', 'data', 'docs')) { Copy-Item -LiteralPath (Join-Pa
 foreach ($t in @('Set-DeviceWatchSearchKey.ps1', 'Set-DeviceWatchAi.ps1', 'Record-DeviceWatchTape.ps1', 'Review-DeviceWatchTape.ps1', 'DeviceWatch-Knowledge.ps1')) { $src = Join-Path $repo ('tools\' + $t); if (-not (Test-Path $src)) { throw ('Packaged tool missing: ' + $t) }; Copy-Item -LiteralPath $src -Destination (Join-Path $stage 'tools') }
 $readme = "DeviceWatch Dudu $Version ($Label, commit $short)`r`n`r`nRun DeviceWatch.exe from this folder. Keep the folder together: the program needs the files next to it.`r`nWindows may warn that the publisher is unknown, because this build is not code-signed. That is expected.`r`nDeviceWatch only reads: it never installs drivers, flashes firmware or changes Windows settings.`r`n"
 [IO.File]::WriteAllText((Join-Path $stage 'READ-ME-FIRST.txt'), $readme)
+# 0.10: what the window and the diagnostics show as the version (read by src\DeviceWatch.Version.psm1).
+[IO.File]::WriteAllText((Join-Path $stage 'build-info.txt'), ($Version + '|' + $Label + '|' + $(if ($Commit -match '^[0-9a-f]{7,40}$') { $Commit } else { '0000000' })))
 
 # ---- zip and checksums ----
 Add-Type -AssemblyName System.IO.Compression.FileSystem

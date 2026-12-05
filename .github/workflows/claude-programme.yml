@@ -19,6 +19,28 @@ jobs:
         run: |
           powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\claude\Test-ClaudeProgramme.ps1 -RepoRoot .
           if ($LASTEXITCODE -ne 0) { throw "Programme gate failed (exit $LASTEXITCODE)" }
+      - name: 0.10 owner requirements gate (fail-closed)
+        if: ${{ !cancelled() }}
+        shell: powershell
+        run: |
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\claude\Test-Claude010.ps1 -RepoRoot .
+          if ($LASTEXITCODE -ne 0) { throw "0.10 gate failed (exit $LASTEXITCODE)" }
+      - name: 0.10 live public probes (informational; Intel Bluetooth page, RME firmware entries, winget on this runner)
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        shell: powershell
+        run: |
+          $env:DEVICEWATCH_DATA_ROOT = Join-Path $env:RUNNER_TEMP 'dwlive010'
+          Import-Module .\src\DeviceWatch.Makers.psm1
+          Import-Module .\src\DeviceWatch.Software.psm1
+          foreach ($a in @('AX211', 'AX210', 'BE200', 'AX201', '9560')) {
+            try { $h = (Invoke-WebRequest -Uri 'https://www.intel.com/content/www/us/en/download/18649/intel-wireless-bluetooth-drivers-for-windows-10-and-windows-11.html' -UseBasicParsing -MaximumRedirection 0 -TimeoutSec 20 -Headers @{ 'User-Agent' = 'DeviceWatch' }).Content; $r = Get-DWIntelBluetoothRelease $h $a; 'LIVE-INTEL-BT ' + $a + ': ' + $(if ($r) { 'driver ' + $r.Driver + ' package ' + $r.Package + ' win11=' + $r.Windows11 + ' x64=' + $r.Windows64 } else { 'no single version found (page ' + $h.Length + ' chars)' }) }
+            catch { 'LIVE-INTEL-BT ' + $a + ': page not read: ' + $_.Exception.Message }
+          }
+          try { $rme = (Invoke-WebRequest -Uri 'https://rme-audio.de/downloads.html' -UseBasicParsing -MaximumRedirection 0 -TimeoutSec 20 -Headers @{ 'User-Agent' = 'DeviceWatch' }).Content
+            foreach ($p in @('M-1620 Pro', 'M-1610 Pro', 'M-32 AD Pro', '12Mic', 'AVB Tool')) { $r = Get-DWRmeFirmwareRelease $rme $p; 'LIVE-RME-FW ' + $p + ': ' + $(if ($r) { $r.Version + ' (' + $r.Date + ') ' + $r.Title } else { 'not found' }) } }
+          catch { 'LIVE-RME-FW page not read: ' + $_.Exception.Message }
+          $w = Invoke-DeviceWatchWingetUpgradeList -TimeoutSeconds 120; 'LIVE-WINGET status=' + $w.Status + ' rows=' + @($w.Rows).Count + ' ' + $w.Message
       - name: Live Dell monitor firmware probe (informational; reports external limitations, never fails the gate)
         if: ${{ !cancelled() }}
         continue-on-error: true

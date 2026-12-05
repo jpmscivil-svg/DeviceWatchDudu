@@ -16,14 +16,14 @@ jobs:
           persist-credentials: false
       - name: Build launcher, portable zip and checksums
         shell: powershell
-        run: .\tools\Build-DeviceWatchPackage.ps1 -OutDir dist -Version 0.9.0 -Label release -Commit $env:GITHUB_SHA
+        run: .\tools\Build-DeviceWatchPackage.ps1 -OutDir dist -Label development -Commit $env:GITHUB_SHA
       - name: Verify the executable (version info, no console, no elevation, icon) and the package contents
         shell: powershell
         run: |
           $exe = Resolve-Path 'dist\DeviceWatch\DeviceWatch.exe'
           $vi = (Get-Item $exe).VersionInfo
           'PACKAGE-CHECK product=' + $vi.ProductName + ' file=' + $vi.FileVersion + ' info=' + $vi.ProductVersion
-          if ($vi.ProductName -ne 'DeviceWatch Dudu' -or $vi.FileVersion -ne '0.9.0.0' -or $vi.ProductVersion -notmatch '^0\.9\.0\+[0-9a-f]{7}$') { throw 'Version information missing or wrong.' }
+          if ($vi.ProductName -ne 'DeviceWatch Dudu' -or $vi.FileVersion -ne '0.10.0.0' -or $vi.ProductVersion -notmatch '^0\.10\.0-development\+[0-9a-f]{7}$') { throw 'Version information missing or wrong.' }
           $b = [IO.File]::ReadAllBytes($exe); $pe = [BitConverter]::ToInt32($b, 0x3C); $sub = [BitConverter]::ToUInt16($b, $pe + 0x5C)
           'PACKAGE-CHECK subsystem=' + $sub + ' (2 = Windows GUI, no console)'
           if ($sub -ne 2) { throw 'The launcher is not a GUI-subsystem executable.' }
@@ -34,9 +34,9 @@ jobs:
           $icon = [Drawing.Icon]::ExtractAssociatedIcon($exe); if ($null -eq $icon -or $icon.Width -lt 16) { throw 'No icon.' }
           'PACKAGE-CHECK icon=' + $icon.Width + 'x' + $icon.Height + ' manifest=asInvoker'
           Add-Type -AssemblyName System.IO.Compression.FileSystem
-          $zip = Get-ChildItem dist -Filter 'DeviceWatch-0.9.0-*-portable.zip' | Select-Object -First 1
+          $zip = Get-ChildItem dist -Filter 'DeviceWatch-0.10.0-*-portable.zip' | Select-Object -First 1
           $entries = @([IO.Compression.ZipFile]::OpenRead($zip.FullName).Entries | ForEach-Object { $_.FullName -replace '\\', '/' })
-          foreach ($must in @('DeviceWatch/DeviceWatch.exe', 'DeviceWatch/Start-DeviceWatch.ps1', 'DeviceWatch/src/DeviceWatch.Core.psm1', 'DeviceWatch/data/DeviceWatch.Knowledge.psd1', 'DeviceWatch/ui/PhysicalWindow.xaml', 'DeviceWatch/READ-ME-FIRST.txt', 'DeviceWatch/tools/Record-DeviceWatchTape.ps1', 'DeviceWatch/tools/Review-DeviceWatchTape.ps1', 'DeviceWatch/docs/RELEASE-0.9.md')) { if ($entries -notcontains $must) { throw ('Missing from package: ' + $must) } }
+          foreach ($must in @('DeviceWatch/DeviceWatch.exe', 'DeviceWatch/Start-DeviceWatch.ps1', 'DeviceWatch/src/DeviceWatch.Core.psm1', 'DeviceWatch/data/DeviceWatch.Knowledge.psd1', 'DeviceWatch/ui/PhysicalWindow.xaml', 'DeviceWatch/READ-ME-FIRST.txt', 'DeviceWatch/tools/Record-DeviceWatchTape.ps1', 'DeviceWatch/tools/Review-DeviceWatchTape.ps1', 'DeviceWatch/docs/RELEASE-0.9.md', 'DeviceWatch/ui/Theme.xaml', 'DeviceWatch/ui/ManualDeviceDialog.xaml', 'DeviceWatch/build-info.txt', 'DeviceWatch/src/DeviceWatch.ActivityLog.psm1', 'DeviceWatch/src/DeviceWatch.Software.psm1', 'DeviceWatch/src/DeviceWatch.Classify.psm1', 'DeviceWatch/src/DeviceWatch.Settings.psm1', 'DeviceWatch/src/DeviceWatch.Version.psm1')) { if ($entries -notcontains $must) { throw ('Missing from package: ' + $must) } }
           if (@($entries | Where-Object { $_ -match '(?i)/tests/|\.tape$|private|identity\.key|preferences\.json|knowledge\.json' }).Count) { throw 'The package contains tests or local data.' }
           'PACKAGE-CHECK zip=' + $zip.Name + ' entries=' + $entries.Count
           Get-Content dist\SHA256SUMS.txt | ForEach-Object { 'PACKAGE-CHECK sha256 ' + $_ }
@@ -68,10 +68,10 @@ jobs:
         run: |
           $d = Join-Path $env:RUNNER_TEMP 'callers-folder'; New-Item -ItemType Directory $d -Force | Out-Null
           Set-Content -LiteralPath (Join-Path $d 'keep-me.txt') -Value 'owner data'
-          .\tools\Build-DeviceWatchPackage.ps1 -OutDir $d -Version 0.9.0 -Label development -Commit $env:GITHUB_SHA | Out-Null
+          .\tools\Build-DeviceWatchPackage.ps1 -OutDir $d -Label development -Commit $env:GITHUB_SHA | Out-Null
           if (-not (Test-Path (Join-Path $d 'keep-me.txt'))) { throw 'An existing file in the output folder was deleted.' }
           $before = @(Get-ChildItem -LiteralPath $d -Recurse | ForEach-Object { $_.FullName + '|' + $_.Length }) -join "`n"
-          $refused = $false; try { .\tools\Build-DeviceWatchPackage.ps1 -OutDir $d -Version 0.9.0 -Label development -Commit $env:GITHUB_SHA | Out-Null } catch { $refused = $_.Exception.Message -match 'Refusing to overwrite' }
+          $refused = $false; try { .\tools\Build-DeviceWatchPackage.ps1 -OutDir $d -Label development -Commit $env:GITHUB_SHA | Out-Null } catch { $refused = $_.Exception.Message -match 'Refusing to overwrite' }
           $after = @(Get-ChildItem -LiteralPath $d -Recurse | ForEach-Object { $_.FullName + '|' + $_.Length }) -join "`n"
           'PACKAGE-CHECK G39 second build refused=' + $refused + ' folder unchanged=' + ($before -eq $after) + ' left-over work folders=' + @(Get-ChildItem -LiteralPath $d -Directory -Filter '.build-*').Count
           if (-not $refused -or $before -ne $after -or @(Get-ChildItem -LiteralPath $d -Directory -Filter '.build-*').Count) { throw 'A colliding build was not refused cleanly.' }

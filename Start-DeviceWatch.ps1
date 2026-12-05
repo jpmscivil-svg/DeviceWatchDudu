@@ -14,8 +14,10 @@ if ($PhysicalPreview -or $PhysicalSmokeTest) {
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2.0
 # Shown in the header and window title so users can tell which build they are running.
-$script:DWVersion = '0.5.2'
-$script:DWBuild = '2026-11-28 (RME driver check, search the web per device, safer downloads, Install and Uninstall)'
+# 0.10: one version for every window (src\DeviceWatch.Version.psm1); the classic window no longer says 0.5.2.
+Import-Module (Join-Path $PSScriptRoot 'src\DeviceWatch.Version.psm1')
+$script:DWVersion = (Get-DeviceWatchVersion -AppRoot $PSScriptRoot).Title
+$script:DWBuild = 'classic view'
 trap {
     if ($SmokeTest -or $PhysicalSmokeTest) { throw $_ }   # never show a dialog in automated runs
     try {

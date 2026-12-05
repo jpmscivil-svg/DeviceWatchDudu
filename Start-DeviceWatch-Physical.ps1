@@ -5,6 +5,8 @@ $ErrorActionPreference='Stop';Set-StrictMode -Version 2.0
 if ([Threading.Thread]::CurrentThread.ApartmentState -ne 'STA') {throw 'Use Windows PowerShell -STA.'}
 Add-Type -AssemblyName PresentationFramework,PresentationCore,WindowsBase
 if (-not ('DeviceWatch.PhysicalGroup' -as [type])) {Add-Type -TypeDefinition 'namespace DeviceWatch { public sealed class PhysicalGroup { public string Title {get;set;} public bool IsExpanded {get;set;} public override string ToString(){return Title;} } }'}
+# 0.10: dark window title bar (Windows 10 20H1+ / 11); ignored where Windows does not support it.
+if (-not ('DeviceWatch.TitleBar' -as [type])) {Add-Type -TypeDefinition 'using System;using System.Runtime.InteropServices;namespace DeviceWatch { public static class TitleBar { [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr h,int a,ref int v,int s); public static void SetDark(IntPtr h,bool dark){int v=dark?1:0;try{if(DwmSetWindowAttribute(h,20,ref v,4)!=0){DwmSetWindowAttribute(h,19,ref v,4);}}catch{}} } }'}
 Import-Module (Join-Path $PSScriptRoot 'src\DeviceWatch.PhysicalApp.psm1') -Force
 Import-Module (Join-Path $PSScriptRoot 'src\DeviceWatch.Core.psm1')
 Import-Module (Join-Path $PSScriptRoot 'src\DeviceWatch.Providers.psm1')
@@ -13,20 +15,57 @@ Import-Module (Join-Path $PSScriptRoot 'src\DeviceWatch.SourceRegistry.psm1')
 Import-Module (Join-Path $PSScriptRoot 'src\DeviceWatch.SourceMemory.psm1')
 Import-Module (Join-Path $PSScriptRoot 'src\DeviceWatch.Knowledge.psm1')
 Import-Module (Join-Path $PSScriptRoot 'src\DeviceWatch.Evidence.psm1')
-[xml]$xaml=[IO.File]::ReadAllText((Join-Path $PSScriptRoot 'ui\PhysicalWindow.xaml'))
-$xr=New-Object Xml.XmlNodeReader $xaml;try {$window=[Windows.Markup.XamlReader]::Load($xr)}finally {$xr.Close()}
-$c=@{};foreach ($name in 'Headline','Summary','Online','Scan','Cancel','Specs','Search','Internal','ByType','Ignored','Devices','DetailName','DetailResult','Check','Ignore','Evidence','Open','Download','Remember','Forget','Progress','Status') {$c[$name]=$window.FindName($name);if (-not $c[$name]) {throw ('Missing control: '+$name)}}
-$script:state=@{Rows=@();Makers=@{};Cards=@();Visible=$null;Groups=@{};TypeGroups=@{};Ignored=@{};Result=$null;Busy=$false;Async=$null;Worker=$null;Runspace=$null;Progress=$null;Mode='';Target=$null;Closing=$false}
+Import-Module (Join-Path $PSScriptRoot 'src\DeviceWatch.Version.psm1')
+Import-Module (Join-Path $PSScriptRoot 'src\DeviceWatch.Settings.psm1')
+Import-Module (Join-Path $PSScriptRoot 'src\DeviceWatch.ActivityLog.psm1')
+Import-Module (Join-Path $PSScriptRoot 'src\DeviceWatch.Software.psm1')
+$script:synthetic=($Demo -or $SmokeTest)
+$script:version=Get-DeviceWatchVersion -AppRoot $PSScriptRoot
+# 0.10: the theme (brushes and control styles) is one resource file, placed into each window before it is loaded.
+$themeXaml=[IO.File]::ReadAllText((Join-Path $PSScriptRoot 'ui\Theme.xaml'))
+$script:themeInner=[regex]::Match($themeXaml,'(?s)<ResourceDictionary[^>]*>(.*)</ResourceDictionary>').Groups[1].Value
+function LoadWindow([string]$file) {[xml]$x=([IO.File]::ReadAllText((Join-Path $PSScriptRoot ('ui\'+$file)))).Replace('<!--THEME-->',$script:themeInner);$r=New-Object Xml.XmlNodeReader $x;try {return [Windows.Markup.XamlReader]::Load($r)} finally {$r.Close()}}
+$window=LoadWindow 'PhysicalWindow.xaml'
+$c=@{};foreach ($name in 'Headline','Summary','Online','Scan','Cancel','Specs','AddDevice','Search','Internal','ByType','Ignored','Devices','DetailName','DetailResult','Check','Ignore','EditManual','RemoveManual','Evidence','Open','Download','Remember','Forget','Progress','Status','AppVersion','ThemeSystem','ThemeLight','ThemeDark','TabDevices','TabSoftware','TabDiagnostics','DevicesPage','SoftwarePage','DiagnosticsPage','FilterAll','FilterUpdates','FilterUnverified','FilterUpToDate','HideCurrent','SoftwareRefresh','SoftwareCheck','SoftwareSearch','SoftwareOnlyUpdates','SoftwareOnlyRunning','SoftwareSummary','SoftwareList','VirtualExpander','VirtualHeader','VirtualList','CopyDiagnostics','OpenLogs','RefreshLog','DetailedLog','LogInfo','LogView') {$c[$name]=$window.FindName($name);if (-not $c[$name]) {throw ('Missing control: '+$name)}}
+$window.Title='DeviceWatch '+$script:version.Title;$c.AppVersion.Text=$script:version.Display
+$script:state=@{Rows=@();Makers=@{};Cards=@();Visible=$null;Groups=@{};TypeGroups=@{};Ignored=@{};Result=$null;Busy=$false;Async=$null;Worker=$null;Runspace=$null;Progress=$null;Mode='';Target=$null;Closing=$false;Software=$null;Loading=$true;Dark=$false}
 $script:prefPath=Join-Path $(if ($env:DEVICEWATCH_DATA_ROOT) { $env:DEVICEWATCH_DATA_ROOT } else { [Environment]::GetFolderPath('LocalApplicationData') }) 'DeviceWatch\physical-preferences.json'
-if (-not ($Demo -or $SmokeTest)) {foreach ($id in @((Read-DeviceWatchPreferences -Path $script:prefPath).IgnoredIds)) {$script:state.Ignored[$id]=$true}}
+if (-not $script:synthetic) {foreach ($id in @((Read-DeviceWatchPreferences -Path $script:prefPath).IgnoredIds)) {$script:state.Ignored[$id]=$true}}
+# 0.10 settings (theme, filters, logging, devices added by hand). Demo and smoke runs never read or write them.
+$script:settings=if ($script:synthetic) {[pscustomobject]@{Theme='System';StatusFilter='All';HideUpToDate=$false;DetailedLog=$false;ManualDevices=@()}} else {Get-DeviceWatchSettings}
+function SaveSettings {if ($script:synthetic -or $script:state.Loading) {return};try {Save-DeviceWatchSettings -Settings $script:settings}catch{Write-DWActivity -Area 'settings' -Level 'Warn' -Message 'Settings could not be saved.' -ErrorRecord $_;$c.Status.Text='Your settings are kept for this session only; they could not be saved.'}}
+if (-not $script:synthetic -and -not $BenchmarkRows) {try {[void](Start-DWActivityLog -Detailed:([bool]$script:settings.DetailedLog) -Version $script:version.Display)}catch{}}
+# ---------------- 0.10 theme ----------------
+$script:palettes=@{
+ Light=@{BgBrush='#F4F7F5';CardBrush='#FFFFFF';BorderBrush='#DDE5DF';DividerBrush='#E2E8E3';TextBrush='#24332A';SubTextBrush='#65766C';AccentBrush='#346B50';AccentHoverBrush='#2A5A42';AccentTextBrush='#FFFFFF';GoodBrush='#346B50';WarnBrush='#8A6427';MutedBrush='#65766C';HoverBrush='#EEF3EF';SelectedBrush='#DCEBE1';InputBrush='#FFFFFF';ButtonBrush='#FFFFFF';ButtonBorderBrush='#CBD8CF';ThumbBrush='#C5D0C8'}
+ Dark=@{BgBrush='#151A17';CardBrush='#1E2521';BorderBrush='#323E37';DividerBrush='#2A332E';TextBrush='#E4ECE7';SubTextBrush='#9EAFA5';AccentBrush='#3F8A63';AccentHoverBrush='#4C9B72';AccentTextBrush='#FFFFFF';GoodBrush='#79C69A';WarnBrush='#E0B266';MutedBrush='#9EAFA5';HoverBrush='#28312C';SelectedBrush='#2D4537';InputBrush='#151A17';ButtonBrush='#252E29';ButtonBorderBrush='#3A4840';ThumbBrush='#46544C'}
+}
+function Test-WindowsDark {try {return ([int](Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' -ErrorAction Stop).AppsUseLightTheme -eq 0)}catch{return $false}}
+function ApplyPalette($resources,[bool]$dark) {$p=$script:palettes[$(if ($dark) {'Dark'} else {'Light'})];foreach ($k in $p.Keys) {$b=$resources[$k];if ($b -is [Windows.Media.SolidColorBrush]) {$b.Color=[Windows.Media.ColorConverter]::ConvertFromString($p[$k])}}}
+function SetTitleBar($w) {try {$h=(New-Object Windows.Interop.WindowInteropHelper $w).Handle;if ($h -ne [IntPtr]::Zero) {[DeviceWatch.TitleBar]::SetDark($h,$script:state.Dark)}}catch{}}
+function ApplyTheme {
+ $mode=[string]$script:settings.Theme;$dark=if ($mode -eq 'Dark') {$true} elseif ($mode -eq 'Light') {$false} else {Test-WindowsDark}
+ $script:state.Dark=$dark;ApplyPalette $window.Resources $dark;SetTitleBar $window
+ Write-DWActivity -Area 'ui' -Level 'Detail' -Message ('Theme '+$mode+' ('+$(if ($dark) {'dark'} else {'light'})+')')
+}
+function Brush([string]$key) {return $window.Resources[$key]}
+# ---------------- cards ----------------
 function Value($o,[string]$n,$default='') {if ($null -ne $o) {$p=$o.PSObject.Properties[$n];if ($p -and $null -ne $p.Value) {return $p.Value}};return $default}
 function PreferenceId($card) {# Container/component namespace is included in stable digest; no raw identifier is persisted.
  $sha=[Security.Cryptography.SHA256]::Create();try {return ([BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes([string]$card.Id)))).Replace('-','').ToLowerInvariant()}finally {$sha.Dispose()}
 }
 function IsIgnored($card) {return $script:state.Ignored.ContainsKey([string]$card.PreferenceKey)}
+function StatusFilter {if ($c.FilterUpdates.IsChecked) {'Updates'} elseif ($c.FilterUnverified.IsChecked) {'Unverified'} elseif ($c.FilterUpToDate.IsChecked) {'UpToDate'} else {'All'}}
 function IsVisible($card) {
  if ((IsIgnored $card) -ne [bool]$c.Ignored.IsChecked) {return $false}
  if ($card.Internal -and -not $c.Internal.IsChecked -and $card.Result -ne 'UpdateAvailable') {return $false}
+ # 0.10: virtual drivers live in the Software tab; a confirmed update for one still shows here.
+ if ([string](Value $card 'Category' '') -eq 'Virtual' -and $card.Result -ne 'UpdateAvailable') {return $false}
+ $f=StatusFilter
+ if ($f -eq 'Updates' -and $card.Result -ne 'UpdateAvailable') {return $false}
+ if ($f -eq 'UpToDate' -and $card.Result -ne 'UpToDate') {return $false}
+ if ($f -eq 'Unverified' -and ($card.Result -ne 'CantCheck' -or $card.ConnectionState -eq 'Disconnected' -or -not $card.Counted)) {return $false}
+ if ($c.HideCurrent.IsChecked -and $f -ne 'UpToDate' -and $card.Result -eq 'UpToDate') {return $false}
  $q=$c.Search.Text.Trim();return (-not $q -or $card.SearchText.IndexOf($q,[StringComparison]::OrdinalIgnoreCase) -ge 0)
 }
 function SetNote($o,[string]$n,$v) {$p=$o.PSObject.Properties[$n];if ($p) {$p.Value=$v} else {$o.PSObject.Properties.Add([Management.Automation.PSNoteProperty]::new($n,$v))}}
@@ -36,7 +75,8 @@ function Decorate($card) {
  SetNote $card 'GroupKey' $script:state.Groups[$g]
  $t=[string](Value $card 'TypeLabel' 'Other devices');if (-not $script:state.TypeGroups.ContainsKey($t)) {$tk=New-Object DeviceWatch.PhysicalGroup;$tk.Title=$t;$tk.IsExpanded=$true;$script:state.TypeGroups[$t]=$tk}
  SetNote $card 'TypeKey' $script:state.TypeGroups[$t]
- SetNote $card 'ResultColor' $(if ($card.Result -eq 'UpdateAvailable') {'#346B50'} elseif ($card.Result -eq 'UpToDate') {'#65766C'} else {'#8A6427'})
+ # 0.10: theme brushes (recoloured in place when the theme changes) instead of fixed colours.
+ SetNote $card 'ResultColor' $(if ($card.Result -eq 'UpdateAvailable') {Brush 'GoodBrush'} elseif ($card.Result -eq 'UpToDate') {Brush 'MutedBrush'} else {Brush 'WarnBrush'})
  SetNote $card 'UpdateVisibility' $(if ($card.Result -eq 'UpdateAvailable') {'Visible'} else {'Collapsed'})
  $s=[string]$card.Reason;if ($s.Length -gt 180) {$s=$s.Substring(0,177)+'...'};SetNote $card 'ShortReason' $s
 }
@@ -50,12 +90,13 @@ function UpdateCounters {
  if ($c.Search.Text.Trim() -and $null -ne $script:state.Visible) {$parts=@('Showing '+$script:state.Visible.Count+' of '+@($script:state.Cards | Where-Object { -not $ign.ContainsKey([string]$_.PreferenceKey) }).Count+' devices matching "'+$c.Search.Text.Trim()+'"')+$parts}
  $c.Summary.Text=($parts -join ' · ')
 }
-function SetBusy([bool]$busy) {$script:state.Busy=$busy;$c.Scan.IsEnabled=-not $busy;$c.Cancel.IsEnabled=$busy;$c.Online.IsEnabled=-not $busy;$c.Progress.Visibility=if ($busy) {'Visible'} else {'Collapsed'};$c.Check.IsEnabled=(-not $busy -and $null -ne $c.Devices.SelectedItem -and -not ($Demo -or $SmokeTest));$c.Ignore.IsEnabled=(-not $busy -and $null -ne $c.Devices.SelectedItem)}
+function SetBusy([bool]$busy) {$script:state.Busy=$busy;$c.Scan.IsEnabled=-not $busy;$c.Cancel.IsEnabled=$busy;$c.Online.IsEnabled=-not $busy;$c.SoftwareCheck.IsEnabled=-not $busy;$c.SoftwareRefresh.IsEnabled=-not $busy;$c.AddDevice.IsEnabled=-not $busy;$c.Progress.Visibility=if ($busy) {'Visible'} else {'Collapsed'};$c.Check.IsEnabled=(-not $busy -and $null -ne $c.Devices.SelectedItem -and -not $script:synthetic);$c.Ignore.IsEnabled=(-not $busy -and $null -ne $c.Devices.SelectedItem)}
 function AllowedLink([string]$url) {return ((Test-DeviceWatchMakerLink $url) -or (Test-DeviceWatchActionTarget $url) -or $url -ceq 'ms-settings:bluetooth')}
 function AllowedEvidence($e) {if ($null -eq $e) {return $false};$u=[string]$e.Url;if (AllowedLink $u) {return $true};$m=[string](Value $e 'OfficialMaker' '');if ($m -and (Test-DWOfficialSource $m $u)) {return $true};$d=@(Value $e 'OfficialDomains' @());return ($d.Count -gt 0 -and (Test-DWKnowledgeOfficialUrl ([pscustomobject]@{Domains=$d}) $u))}
 function MakeEvidence($f) {
  $r=$f.Row;$src=[string](Value $r 'SourceName');$installed=[string](Value $r 'InstalledVersion');$published=[string](Value $r 'AvailableVersion')
  if ($installed -match '^10\.0\.\d+' -and [string](Value $r 'Provider') -match '^Microsoft') {$installed='Windows built-in driver (not firmware)'}
+ if ([string](Value $r 'ManualDeviceId' '')) {$installed=$installed+' (entered by you)'}
  $checked=[string](Value $r 'CheckedAt');if ($checked) {$checked='Evidence time (source-specific; may be local or previous scan): '+$checked}
  [pscustomobject]@{Title=([string](Value $r 'Name' 'Component')+' · '+$f.Scope+' · '+$f.Evidence);Version=('Installed: '+$installed+' | Listed: '+$published);Reason=($f.Reason+' '+[string](Value $r 'ReleaseNotes'));Checked=$checked;Url=[string](Value $r 'ActionTarget');DownloadUrl=[string](Value $r 'DownloadUrl');Sha=[string](Value $r 'DownloadSha256');Signer=[string](Value $r 'DownloadSigner');OfficialMaker=[string](Value $r 'OfficialMaker' '');OfficialDomains=@(Value $r 'OfficialDomains' @());Record=(Value $r 'SourceRecord' $null);Result=$f.Result;Source=$src}
 }
@@ -64,18 +105,29 @@ function MakeEvidence($f) {
 function SourceEvidence {$e=$c.Evidence.SelectedItem;if (AllowedEvidence $e) {return $e};foreach ($x in @($c.Evidence.Items)) {if (AllowedEvidence $x) {return $x}};return $null}
 function RefreshEvidenceButtons {
  $e=$c.Evidence.SelectedItem;$src=SourceEvidence;$c.Open.IsEnabled=($null -ne $src);$c.Open.ToolTip=if ($null -ne $src) {[string]$src.Url} else {'No official source is known for this device.'}
- $vis=if ($null -ne $e -and $null -ne (Value $e 'Record' $null) -and -not ($Demo -or $SmokeTest)) {'Visible'} else {'Collapsed'};$c.Remember.Visibility=$vis;$c.Forget.Visibility=$vis
+ $c.Open.Content=if ($null -ne $src -and [string]$src.Url -ceq 'ms-settings:bluetooth') {'Open Bluetooth settings'} else {'Open official source'}
+ $vis=if ($null -ne $e -and $null -ne (Value $e 'Record' $null) -and -not $script:synthetic) {'Visible'} else {'Collapsed'};$c.Remember.Visibility=$vis;$c.Forget.Visibility=$vis
  # Download remains unavailable in the candidate pending the actual Windows end-to-end gate.
  $c.Download.Visibility='Collapsed'
 }
+function ManualId($card) {if ($null -eq $card) {return ''};$ids=@(@($card.Components) | ForEach-Object {[string](Value $_ 'ManualDeviceId' '')} | Where-Object {$_} | Select-Object -Unique);if ($ids.Count -eq 1 -and @($card.Components).Count -eq 1) {return $ids[0]};return ''}
+function BoardPageEvidence {
+ # 0.10: for motherboard audio, the board maker's driver page found by the scan (if any) is the place to look.
+ foreach ($m in @($script:state.Makers.Values)) {if ($null -ne $m -and [string](Value $m 'Product' '') -eq 'ASUS board' -and [string](Value $m 'SourceUrl' '')) {return [pscustomobject]@{Title='Motherboard maker''s driver page';Version='';Reason='Your board maker supplies this sound driver. Open their driver page and compare the "Audio" driver with the installed version.';Checked='';Url=[string]$m.SourceUrl;DownloadUrl='';Sha='';Signer='';OfficialMaker='';OfficialDomains=@();Record=$null;Result='CantCheck';Source='Board maker'}}}
+ return $null
+}
 function Detail {
  $card=$c.Devices.SelectedItem
- if ($null -eq $card) {$c.DetailName.Text='Select a device';$c.DetailResult.Text='';$c.Evidence.ItemsSource=$null;$c.Check.IsEnabled=$false;$c.Ignore.IsEnabled=$false;RefreshEvidenceButtons;return}
+ if ($null -eq $card) {$c.DetailName.Text='Select a device';$c.DetailResult.Text='';$c.Evidence.ItemsSource=$null;$c.Check.IsEnabled=$false;$c.Ignore.IsEnabled=$false;$c.EditManual.Visibility='Collapsed';$c.RemoveManual.Visibility='Collapsed';RefreshEvidenceButtons;return}
  $c.DetailName.Text=$card.Name;$c.DetailResult.Text=$card.ResultLabel+' — '+$card.Reason
  $findings=@($card.Findings | Sort-Object @{Expression={if ($_.Result -eq 'UpdateAvailable') {0} elseif ($_.ComponentId -like 'maker:*') {1} else {2}}})
- $evidence=@($findings | ForEach-Object {MakeEvidence $_});if ($card.ConnectionState -eq 'Disconnected') {$evidence=@([pscustomobject]@{Title='Bluetooth pairing';Version='Not connected';Reason='Manage or remove old pairings in Windows Bluetooth settings.';Checked='';Url='ms-settings:bluetooth';DownloadUrl='';Sha='';Signer='';Result='CantCheck';Source='Windows'})+$evidence};$c.Evidence.ItemsSource=$evidence
+ $evidence=@($findings | ForEach-Object {MakeEvidence $_});if ($card.ConnectionState -eq 'Disconnected') {$evidence=@([pscustomobject]@{Title='Bluetooth pairing';Version='Not connected';Reason='If you no longer have this device, remove it in Windows Bluetooth settings (Bluetooth & devices > Devices > the device > Remove device). Its hands-free and audio entries go with it. DeviceWatch only reads and never removes anything itself.';Checked='';Url='ms-settings:bluetooth';DownloadUrl='';Sha='';Signer='';Result='CantCheck';Source='Windows'})+$evidence}
+ if ([string](Value $card 'Category' '') -eq 'OnboardAudio' -and $card.Result -eq 'CantCheck') {$bp=BoardPageEvidence;if ($bp) {$evidence=@($bp)+$evidence}}
+ $c.Evidence.ItemsSource=$evidence
  if ($c.Evidence.Items.Count) {$c.Evidence.SelectedIndex=0}
- $c.Check.IsEnabled=(-not $script:state.Busy -and -not ($Demo -or $SmokeTest) -and $card.ConnectionState -ne 'Disconnected');$c.Ignore.IsEnabled=-not $script:state.Busy;$c.Ignore.Content=if (IsIgnored $card) {'Restore'} else {'Ignore'};RefreshEvidenceButtons
+ $c.Check.IsEnabled=(-not $script:state.Busy -and -not $script:synthetic -and $card.ConnectionState -ne 'Disconnected');$c.Ignore.IsEnabled=-not $script:state.Busy;$c.Ignore.Content=if (IsIgnored $card) {'Restore'} else {'Ignore'}
+ $manual=if (ManualId $card) {'Visible'} else {'Collapsed'};$c.EditManual.Visibility=$manual;$c.RemoveManual.Visibility=$manual
+ RefreshEvidenceButtons
 }
 function FindScroll { $q=New-Object 'System.Collections.Generic.Queue[System.Windows.DependencyObject]';$q.Enqueue($c.Devices);while ($q.Count) {$node=$q.Dequeue();if ($node -is [System.Windows.Controls.ScrollViewer]) {return $node};for ($i=0;$i -lt [Windows.Media.VisualTreeHelper]::GetChildrenCount($node);$i++) {$q.Enqueue([Windows.Media.VisualTreeHelper]::GetChild($node,$i))}};return $null }
 function RebuildView {
@@ -88,40 +140,131 @@ function RebuildView {
  $script:state.Visible=$visible;$view=[Windows.Data.ListCollectionView]::new($visible);$view.GroupDescriptions.Add([Windows.Data.PropertyGroupDescription]::new($(if ($byType) {'TypeKey'} else {'GroupKey'})));$c.Devices.ItemsSource=$view
  $match=@($visible | Where-Object Id -eq $id | Select-Object -First 1);if ($match.Count) {$c.Devices.SelectedItem=$match[0]} elseif ($visible.Count) {$c.Devices.SelectedIndex=0}
  if ($scroll -and $offset -gt 0) {$restore={$scroll.ScrollToVerticalOffset($offset)}.GetNewClosure();[void]$c.Devices.Dispatcher.BeginInvoke([Action]$restore,[Windows.Threading.DispatcherPriority]::Loaded)}
- UpdateCounters;Detail
+ UpdateCounters;Detail;RebuildVirtual
 }
 function SetResult($r) {
  $script:state.Result=$r;$script:state.Rows=@($r.Items);$script:state.Makers=Value $r 'MakerFindings' @{};$script:state.Cards=@(Get-DeviceWatchPhysicalCards -Rows $script:state.Rows -MakerFindings $script:state.Makers -ShowInternal -EnforceProvenance);foreach ($card in $script:state.Cards) {Decorate $card};RebuildView
 }
-function OpenEvidence { $e=SourceEvidence;if ($null -ne $e -and (AllowedEvidence $e)) {Start-Process -FilePath ([string]$e.Url)} }
+function RebuildCardsFromRows {
+ # After a device added by hand changes: rebuild every card from the current rows (no rescan).
+ if ($null -eq $script:state.Result) {$script:state.Result=[pscustomobject]@{Items=@();MakerFindings=@{};Specs=@();BoardMaker='';BoardProduct=''}}
+ $script:state.Cards=@(Get-DeviceWatchPhysicalCards -Rows $script:state.Rows -MakerFindings $script:state.Makers -ShowInternal -EnforceProvenance);foreach ($card in $script:state.Cards) {Decorate $card};RebuildView
+}
+function OpenEvidence { $e=SourceEvidence;if ($null -ne $e -and (AllowedEvidence $e)) {Write-DWActivity -Area 'ui' -Message ('Opened '+$(if ([string]$e.Url -like 'http*') {([Uri][string]$e.Url).Host} else {[string]$e.Url}));Start-Process -FilePath ([string]$e.Url)} }
 function RememberEvidence([switch]$Forget) { $e=$c.Evidence.SelectedItem;$p=Value $e 'Record' $null;if ($null -eq $p) {return}
  # Optional correction only: pages are remembered automatically once verified.
- try {Confirm-DeviceWatchSource -Record $p -Forget:$Forget;$e.Record=$null;$c.Status.Text=$(if ($Forget) {'Forgot this page. DeviceWatch will look for the right one on the next check.'} else {'Marked as the right official page for this device.'})} catch {$c.Status.Text='The remembered page could not be changed.'};RefreshEvidenceButtons }
+ try {Confirm-DeviceWatchSource -Record $p -Forget:$Forget;$e.Record=$null;$c.Status.Text=$(if ($Forget) {'Forgot this page. DeviceWatch will look for the right one on the next check.'} else {'Marked as the right official page for this device.'})} catch {$c.Status.Text='The remembered page could not be changed.';Write-DWActivity -Area 'ui' -Level 'Warn' -Message 'Remembered page could not be changed.' -ErrorRecord $_};RefreshEvidenceButtons }
 function StartWorker([string]$mode,[scriptblock]$work,[object[]]$argsList) {
  if ($script:state.Busy) {return};$script:state.Progress=[hashtable]::Synchronized(@{CancelRequested=$false;Phase='Starting...';Percent=0});$script:state.Mode=$mode;SetBusy $true
+ $script:state.WorkerClock=[Diagnostics.Stopwatch]::StartNew();Write-DWActivity -Area 'ui' -Message ('Started: '+$mode)
  try {$rs=[RunspaceFactory]::CreateRunspace();$script:state.Runspace=$rs;$rs.ApartmentState='MTA';$rs.Open();$ps=[PowerShell]::Create();$script:state.Worker=$ps;$ps.Runspace=$rs;[void]$ps.AddScript($work.ToString());foreach ($a in $argsList) {[void]$ps.AddArgument($a)};[void]$ps.AddArgument($script:state.Progress);$script:state.Async=$ps.BeginInvoke();$timer.Start()}
- catch {if ($script:state.Worker) {$script:state.Worker.Dispose()};if ($script:state.Runspace) {$script:state.Runspace.Dispose()};$script:state.Worker=$null;$script:state.Runspace=$null;$script:state.Async=$null;SetBusy $false;$c.Status.Text='Could not start the check.'}
+ catch {Write-DWActivity -Area 'ui' -Level 'Error' -Message ('Could not start: '+$mode) -ErrorRecord $_;if ($script:state.Worker) {$script:state.Worker.Dispose()};if ($script:state.Runspace) {$script:state.Runspace.Dispose()};$script:state.Worker=$null;$script:state.Runspace=$null;$script:state.Async=$null;SetBusy $false;$c.Status.Text='Could not start the check.'}
 }
 $modulePath=Join-Path $PSScriptRoot 'src\DeviceWatch.PhysicalApp.psm1'
+$softwarePath=Join-Path $PSScriptRoot 'src\DeviceWatch.Software.psm1'
 $timer=New-Object Windows.Threading.DispatcherTimer;$timer.Interval=[TimeSpan]::FromMilliseconds(200)
 $timer.Add_Tick({if (-not $script:state.Busy) {return};$c.Status.Text=[string]$script:state.Progress.Phase;$c.Progress.Value=[Math]::Max(0,[Math]::Min(100,[double]$script:state.Progress.Percent));if (-not $script:state.Async.IsCompleted) {return};$timer.Stop()
- try {$res=@($script:state.Worker.EndInvoke($script:state.Async));if (-not $res.Count) {throw 'No result'};$r=$res[-1]
-  if ($script:state.Mode -eq 'scan') {if (-not $r.Cancelled -or $null -eq $script:state.Result) {SetResult $r};$c.Status.Text=if ($r.Cancelled) {'Scan cancelled; results may be incomplete.'} else {'Scan complete. Open a device to see the sources checked.'}}
-  elseif ($r.Checked) {$old=$script:state.Target;$ids=@($old.Components | ForEach-Object {$_.Id});$script:state.Rows=@($script:state.Rows | Where-Object {$_.Id -notin $ids})+@($r.Rows);if ($r.Maker) {$script:state.Makers[$old.Id]=$r.Maker};$new=@(Get-DeviceWatchPhysicalCards -Rows @($r.Rows) -MakerFindings $script:state.Makers -ShowInternal -EnforceProvenance);if ($new.Count -eq 1 -and $new[0].Id -eq $old.Id) {$card=$new[0];Decorate $card;$script:state.Cards=@($script:state.Cards | ForEach-Object {if ($_.Id -eq $old.Id) {$card}else{$_}});RebuildView}else{throw 'Physical identity changed; rescan needed.'};$c.Status.Text=(@($r.Notices) -join ' ')}else{$c.Status.Text=(@($r.Notices) -join ' ')}
- }catch{$c.Status.Text='Check could not complete. Previous displayed results have been retained.'}finally{$script:state.Worker.Dispose();$script:state.Runspace.Dispose();$script:state.Worker=$null;$script:state.Runspace=$null;$script:state.Async=$null;SetBusy $false;Detail;if ($script:state.Closing) {$window.Close()}}
+ $mode=$script:state.Mode
+ try {$res=@($script:state.Worker.EndInvoke($script:state.Async))
+  foreach ($er in @($script:state.Worker.Streams.Error)) {Write-DWActivity -Area $mode -Level 'Warn' -Message 'Non-fatal error in the background task.' -ErrorRecord $er}
+  if (-not $res.Count) {throw 'No result'};$r=$res[-1]
+  if ($mode -eq 'scan') {if (-not $r.Cancelled -or $null -eq $script:state.Result) {SetResult $r};$c.Status.Text=if ($r.Cancelled) {'Scan cancelled; results may be incomplete.'} else {'Scan complete. Open a device to see the sources checked.'}
+   Write-DWActivity -Area 'scan' -Message ('Scan '+$(if ($r.Cancelled) {'cancelled'} else {'finished'})+' in '+[int]$script:state.WorkerClock.Elapsed.TotalSeconds+' s: '+$c.Summary.Text)
+   foreach ($n in @(Value $r 'Notices' @())) {Write-DWActivity -Area 'scan' -Level 'Detail' -Message ('Notice: '+[string]$n)}}
+  elseif ($mode -eq 'software') {$script:state.Software=$r;RebuildSoftware;$c.Status.Text=if ($r.WingetMessage) {[string]$r.WingetMessage} else {'Program list updated.'}}
+  elseif ($r.Checked) {$old=$script:state.Target;$ids=@($old.Components | ForEach-Object {$_.Id});$script:state.Rows=@($script:state.Rows | Where-Object {$_.Id -notin $ids})+@($r.Rows);if ($r.Maker) {$script:state.Makers[$old.Id]=$r.Maker};$new=@(Get-DeviceWatchPhysicalCards -Rows @($r.Rows) -MakerFindings $script:state.Makers -ShowInternal -EnforceProvenance);if ($new.Count -eq 1 -and $new[0].Id -eq $old.Id) {$card=$new[0];Decorate $card;$script:state.Cards=@($script:state.Cards | ForEach-Object {if ($_.Id -eq $old.Id) {$card}else{$_}});RebuildView}else{throw 'Physical identity changed; rescan needed.'};$c.Status.Text=(@($r.Notices) -join ' ')
+   Write-DWActivity -Area 'check' -Message ('Check online for '+(Get-DWActivityName $old)+': '+[string]$card.Result+' in '+[int]$script:state.WorkerClock.Elapsed.TotalSeconds+' s')}
+  else{$c.Status.Text=(@($r.Notices) -join ' ');Write-DWActivity -Area 'check' -Message ('Check online for '+(Get-DWActivityName $script:state.Target)+' did not run: '+(@($r.Notices) -join ' '))}
+ }catch{Write-DWActivity -Area $mode -Level 'Error' -Message 'The background task failed; previous results were kept.' -ErrorRecord $_;$c.Status.Text=$(if ($mode -eq 'software') {'The program list could not be read. See Diagnostics.'} else {'Check could not complete. Previous displayed results have been retained. See Diagnostics for details.'})}finally{$script:state.Worker.Dispose();$script:state.Runspace.Dispose();$script:state.Worker=$null;$script:state.Runspace=$null;$script:state.Async=$null;SetBusy $false;Detail;if ($script:state.Closing) {$window.Close()}}
 })
-$c.Scan.Add_Click({if ($Demo -or $SmokeTest) {return};StartWorker 'scan' {param($path,$online,$inproc,$progress) Import-Module $path -Force;Get-DeviceWatchPhysicalScan -Online:$online -ProgressState $progress -InProcessWindowsUpdate:$inproc} @($modulePath,[bool]$c.Online.IsChecked,[bool]$InProcessWindowsUpdate)})
-$c.Cancel.Add_Click({if ($script:state.Busy) {$script:state.Progress.CancelRequested=$true;$c.Cancel.IsEnabled=$false;$c.Status.Text='Cancelling...'}})
-$c.Check.Add_Click({$card=$c.Devices.SelectedItem;if ($null -eq $card -or $script:state.Busy) {return};$script:state.Target=$card;StartWorker 'item' {param($path,$target,$maker,$product,$progress) Import-Module $path -Force;Invoke-DeviceWatchPhysicalCardCheck -Card $target -BoardMaker $maker -BoardProduct $product -ProgressState $progress} @($modulePath,$card,[string](Value $script:state.Result 'BoardMaker'),[string](Value $script:state.Result 'BoardProduct'))})
+$c.Scan.Add_Click({if ($script:synthetic) {return};SaveSettings;StartWorker 'scan' {param($path,$online,$inproc,$progress) Import-Module $path -Force;Get-DeviceWatchPhysicalScan -Online:$online -ProgressState $progress -InProcessWindowsUpdate:$inproc} @($modulePath,[bool]$c.Online.IsChecked,[bool]$InProcessWindowsUpdate)})
+$c.Cancel.Add_Click({if ($script:state.Busy) {$script:state.Progress.CancelRequested=$true;$c.Cancel.IsEnabled=$false;$c.Status.Text='Cancelling...';Write-DWActivity -Area 'ui' -Message 'Cancel requested'}})
+function StartCardCheck($card) {if ($null -eq $card -or $script:state.Busy -or $script:synthetic) {return};$script:state.Target=$card;StartWorker 'item' {param($path,$target,$maker,$product,$progress) Import-Module $path -Force;Invoke-DeviceWatchPhysicalCardCheck -Card $target -BoardMaker $maker -BoardProduct $product -ProgressState $progress} @($modulePath,$card,[string](Value $script:state.Result 'BoardMaker'),[string](Value $script:state.Result 'BoardProduct'))}
+$c.Check.Add_Click({StartCardCheck $c.Devices.SelectedItem})
 $c.Devices.Add_SelectionChanged({Detail});$c.Evidence.Add_SelectionChanged({RefreshEvidenceButtons});$c.Open.Add_Click({OpenEvidence});$c.Remember.Add_Click({RememberEvidence});$c.Forget.Add_Click({RememberEvidence -Forget})
 $c.Devices.AddHandler([Windows.Controls.Primitives.ButtonBase]::ClickEvent,[Windows.RoutedEventHandler]{param($sender,$event) $b=$event.OriginalSource;if ($b -is [Windows.Controls.Button] -and $b.Tag -and $b.Content -eq 'Update') {$c.Devices.SelectedItem=$b.Tag;Detail;if (@($b.Tag.Actions).Count -eq 1) {OpenEvidence};$event.Handled=$true}})
-function ToggleIgnore($card) {if ($null -eq $card) {return};$id=[string]$card.PreferenceKey;if ($script:state.Ignored.ContainsKey($id)) {$script:state.Ignored.Remove($id)}else{$script:state.Ignored[$id]=$true};if ($script:state.Visible.Contains($card)) {$script:state.Visible.Remove($card) | Out-Null};UpdateCounters;Detail;if (-not ($Demo -or $SmokeTest)) {try {Write-DeviceWatchPreferences -Path $script:prefPath -IgnoredIds @($script:state.Ignored.Keys)}catch{$c.Status.Text='Ignore preference kept for this session; could not save.'}}}
+function ToggleIgnore($card) {if ($null -eq $card) {return};$id=[string]$card.PreferenceKey;if ($script:state.Ignored.ContainsKey($id)) {$script:state.Ignored.Remove($id)}else{$script:state.Ignored[$id]=$true};if ($script:state.Visible.Contains($card)) {$script:state.Visible.Remove($card) | Out-Null};UpdateCounters;Detail;Write-DWActivity -Area 'ui' -Level 'Detail' -Message ('Ignore toggled for '+(Get-DWActivityName $card));if (-not $script:synthetic) {try {Write-DeviceWatchPreferences -Path $script:prefPath -IgnoredIds @($script:state.Ignored.Keys)}catch{$c.Status.Text='Ignore preference kept for this session; could not save.'}}}
 $c.Ignore.Add_Click({ToggleIgnore $c.Devices.SelectedItem})
 $c.ByType.Add_Checked({RebuildView});$c.ByType.Add_Unchecked({RebuildView});$c.Internal.Add_Checked({RebuildView});$c.Internal.Add_Unchecked({RebuildView});$c.Ignored.Add_Checked({RebuildView});$c.Ignored.Add_Unchecked({RebuildView})
+# 0.10: status filter and "hide up to date" (both remembered).
+foreach ($fb in @($c.FilterAll,$c.FilterUpdates,$c.FilterUnverified,$c.FilterUpToDate)) {$fb.Add_Checked({if ($script:state.Loading) {return};$script:settings.StatusFilter=StatusFilter;SaveSettings;RebuildView})}
+$c.HideCurrent.Add_Checked({if ($script:state.Loading) {return};$script:settings.HideUpToDate=$true;SaveSettings;RebuildView});$c.HideCurrent.Add_Unchecked({if ($script:state.Loading) {return};$script:settings.HideUpToDate=$false;SaveSettings;RebuildView})
 $searchTimer=New-Object Windows.Threading.DispatcherTimer;$searchTimer.Interval=[TimeSpan]::FromMilliseconds(200);$searchTimer.Add_Tick({$searchTimer.Stop();RebuildView});$c.Search.Add_TextChanged({$searchTimer.Stop();$searchTimer.Start()})
 $c.Specs.Add_Click({$items=@(Value $script:state.Result 'Specs' @());$message=if ($items.Count) {(@($items | ForEach-Object {$_.Label+': '+$_.Value}) -join "`n")} else {'Scan first to read PC specifications.'};[void][Windows.MessageBox]::Show($window,$message,'PC specifications')})
-$window.Add_Closing({param($sender,$event) if ($script:state.Busy) {$event.Cancel=$true;$script:state.Closing=$true;$script:state.Progress.CancelRequested=$true;$c.Status.Text='Cancelling before closing...'}})
-if ($Demo -or $SmokeTest) {
+# ---------------- 0.10 theme switch ----------------
+foreach ($tb in @($c.ThemeSystem,$c.ThemeLight,$c.ThemeDark)) {$tb.Add_Checked({if ($script:state.Loading) {return};$script:settings.Theme=$(if ($c.ThemeDark.IsChecked) {'Dark'} elseif ($c.ThemeLight.IsChecked) {'Light'} else {'System'});SaveSettings;ApplyTheme})}
+$window.Add_SourceInitialized({SetTitleBar $window})
+# ---------------- 0.10 tabs ----------------
+function ShowTab([string]$name) {
+ $c.DevicesPage.Visibility=if ($name -eq 'Devices') {'Visible'} else {'Collapsed'};$c.SoftwarePage.Visibility=if ($name -eq 'Software') {'Visible'} else {'Collapsed'};$c.DiagnosticsPage.Visibility=if ($name -eq 'Diagnostics') {'Visible'} else {'Collapsed'}
+ if ($name -eq 'Software' -and $null -eq $script:state.Software -and -not $script:state.Busy -and -not $script:synthetic) {LoadSoftware $false}
+ if ($name -eq 'Diagnostics') {RefreshLogView}
+}
+$c.TabDevices.Add_Checked({ShowTab 'Devices'});$c.TabSoftware.Add_Checked({ShowTab 'Software'});$c.TabDiagnostics.Add_Checked({ShowTab 'Diagnostics'})
+# ---------------- 0.10 Software tab ----------------
+function LoadSoftware([bool]$updates) {StartWorker 'software' {param($path,$updates,$progress) Import-Module $path -Force;Get-DeviceWatchSoftware -CheckUpdates:$updates -ProgressState $progress} @($softwarePath,$updates)}
+function SoftwareItem($s) {
+ $line=@();if ($s.Publisher) {$line+=$s.Publisher};$line+=('Installed '+$s.Installed);if ($s.Available) {$line+=('winget lists '+$s.Available)};if ($s.Scope -eq 'winget') {$line+='not in the Windows list under this name'}
+ [pscustomobject]@{Name=$s.Name;Line=($line -join ' · ');Status=$s.Status;StatusColor=$(if ($s.Status -eq 'Update available') {Brush 'GoodBrush'} elseif ($s.Status -eq 'Not checked') {Brush 'MutedBrush'} else {Brush 'MutedBrush'});RunningVisibility=$(if ($s.Running) {'Visible'} else {'Collapsed'});Running=[bool]$s.Running;Source=$s}
+}
+function RebuildSoftware {
+ $sw=$script:state.Software;if ($null -eq $sw) {$c.SoftwareList.ItemsSource=$null;$c.SoftwareSummary.Text='Open this tab to list installed programs.';return}
+ $q=$c.SoftwareSearch.Text.Trim()
+ $items=@(@($sw.Items) | Where-Object {(-not $q -or ([string]$_.Name+' '+[string]$_.Publisher).IndexOf($q,[StringComparison]::OrdinalIgnoreCase) -ge 0) -and (-not $c.SoftwareOnlyUpdates.IsChecked -or $_.Status -eq 'Update available') -and (-not $c.SoftwareOnlyRunning.IsChecked -or $_.Running)} | ForEach-Object {SoftwareItem $_})
+ $c.SoftwareList.ItemsSource=$items
+ $all=@($sw.Items);$upd=@($all | Where-Object Status -eq 'Update available').Count;$run=@($all | Where-Object Running).Count
+ $wg=switch ([string]$sw.WingetStatus) {'NotAsked' {'Updates not checked yet: press "Check for program updates".'};'Ok' {'' + $upd + ' update(s) listed by Windows Package Manager.'};default {[string]$sw.WingetMessage}}
+ $c.SoftwareSummary.Text=('' + $all.Count + ' programs · ' + $run + ' running now · ' + $wg + $(if ($q -or $c.SoftwareOnlyUpdates.IsChecked -or $c.SoftwareOnlyRunning.IsChecked) {' Showing ' + $items.Count + '.'} else {''}))
+}
+function RebuildVirtual {$v=@($script:state.Cards | Where-Object {[string](Value $_ 'Category' '') -eq 'Virtual'} | Sort-Object Name);$c.VirtualList.ItemsSource=$v;$c.VirtualHeader.Text=('Virtual drivers installed by programs ('+$v.Count+')'+$(if (-not $v.Count) {' - scan first'} else {''}))}
+$c.SoftwareRefresh.Add_Click({if (-not $script:synthetic) {LoadSoftware $false}});$c.SoftwareCheck.Add_Click({if (-not $script:synthetic) {LoadSoftware $true}})
+$swTimer=New-Object Windows.Threading.DispatcherTimer;$swTimer.Interval=[TimeSpan]::FromMilliseconds(200);$swTimer.Add_Tick({$swTimer.Stop();RebuildSoftware});$c.SoftwareSearch.Add_TextChanged({$swTimer.Stop();$swTimer.Start()})
+$c.SoftwareOnlyUpdates.Add_Checked({RebuildSoftware});$c.SoftwareOnlyUpdates.Add_Unchecked({RebuildSoftware});$c.SoftwareOnlyRunning.Add_Checked({RebuildSoftware});$c.SoftwareOnlyRunning.Add_Unchecked({RebuildSoftware})
+# ---------------- 0.10 Diagnostics tab ----------------
+function RefreshLogView {
+ $file=[Environment]::GetEnvironmentVariable('DEVICEWATCH_ACTIVITY_LOG','Process')
+ if (-not $file) {$c.LogInfo.Text='Logging is off in demo and test runs.';$c.LogView.Text='';return}
+ $c.LogInfo.Text=('This session: '+[IO.Path]::GetFileName($file)+' in '+(Get-DWActivityLogFolder))
+ try {$fs=New-Object IO.FileStream($file,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::ReadWrite);try {$t=(New-Object IO.StreamReader($fs)).ReadToEnd()} finally {$fs.Dispose()};$lines=@($t -split "`r?`n");$c.LogView.Text=(($lines | Select-Object -Last 400) -join "`r`n");$c.LogView.ScrollToEnd()} catch {$c.LogView.Text='The log could not be read.'}
+}
+$c.RefreshLog.Add_Click({RefreshLogView})
+$c.CopyDiagnostics.Add_Click({try {$text=Get-DWActivityDiagnostics -Sessions 3;$text=('DeviceWatch '+$script:version.Display+"`r`n"+$text);[Windows.Clipboard]::SetText($text);$c.Status.Text='Diagnostics copied. Paste them where you need them; have a quick look first.';Write-DWActivity -Area 'ui' -Message 'Diagnostics copied to the clipboard'}catch{$c.Status.Text='The diagnostics could not be copied.'}})
+$c.OpenLogs.Add_Click({$f=Get-DWActivityLogFolder;if (Test-Path -LiteralPath $f) {Start-Process -FilePath 'explorer.exe' -ArgumentList ('"'+$f+'"')}})
+$c.DetailedLog.Add_Checked({if ($script:state.Loading) {return};$script:settings.DetailedLog=$true;Set-DWActivityDetail $true;SaveSettings;Write-DWActivity -Area 'ui' -Message 'Detailed logging on'});$c.DetailedLog.Add_Unchecked({if ($script:state.Loading) {return};$script:settings.DetailedLog=$false;Write-DWActivity -Area 'ui' -Message 'Detailed logging off';Set-DWActivityDetail $false;SaveSettings})
+# ---------------- 0.10 devices added by hand ----------------
+function ShowManualDialog($existing) {
+ $dlg=LoadWindow 'ManualDeviceDialog.xaml';ApplyPalette $dlg.Resources $script:state.Dark;$dlg.Owner=$window;$dlg.Add_SourceInitialized({SetTitleBar $dlg})   # handlers run inside ShowDialog below, so they see this function's variables
+ $makers=$dlg.FindName('Makers');$product=$dlg.FindName('Product');$ver=$dlg.FindName('Version');$err=$dlg.FindName('Error');$ok=$dlg.FindName('Ok')
+ $first=$true;foreach ($m in @(Get-DeviceWatchManualMakers)) {$rb=New-Object Windows.Controls.RadioButton;$rb.Content=$m;$rb.GroupName='Maker';$rb.Style=$dlg.FindResource('Segment');$rb.IsChecked=$first;$first=$false;[void]$makers.Children.Add($rb)}
+ if ($existing) {$dlg.Title='Change installed version';$ok.Content='Save';$product.Text=$existing.Product;$product.IsEnabled=$false;$ver.Text=$existing.InstalledVersion;foreach ($rb in $makers.Children) {$rb.IsChecked=($rb.Content -eq $existing.Maker);$rb.IsEnabled=$false}}
+ $holder=@{Result=$null}
+ $ok.Add_Click({$maker=@($makers.Children | Where-Object {$_.IsChecked} | ForEach-Object {[string]$_.Content})[0];try {$holder.Result=New-DeviceWatchManualDevice -Maker $maker -Product $product.Text -InstalledVersion $ver.Text;$dlg.DialogResult=$true}catch{$err.Text=$_.Exception.Message}})
+ [void]$dlg.ShowDialog();return $holder.Result
+}
+function ManualRowsChanged([string]$checkId) {
+ SaveSettings
+ $keep=@($script:state.Rows | Where-Object {-not [string](Value $_ 'ManualDeviceId' '')})
+ $script:state.Rows=@($keep)+@(Get-DeviceWatchManualDeviceRows -Devices @($script:settings.ManualDevices))
+ RebuildCardsFromRows
+ if ($checkId -and $c.Online.IsChecked) {$card=@($script:state.Cards | Where-Object {(ManualId $_) -eq $checkId} | Select-Object -First 1);if ($card.Count) {$c.Devices.SelectedItem=$card[0];StartCardCheck $card[0]}}
+}
+$c.AddDevice.Add_Click({if ($script:synthetic -or $script:state.Busy) {return};$d=ShowManualDialog $null;if ($null -eq $d) {return}
+ if (@($script:settings.ManualDevices | Where-Object {$_.Maker -eq $d.Maker -and $_.Product -ieq $d.Product}).Count) {$c.Status.Text=('"'+$d.Product+'" is already in your list; use Change version on it.');return}
+ $script:settings.ManualDevices=@($script:settings.ManualDevices)+@($d);Write-DWActivity -Area 'manual devices' -Message ('Added '+$d.Maker+' '+$d.Product+' '+$d.InstalledVersion);$c.TabDevices.IsChecked=$true;ManualRowsChanged $d.Id})
+$c.EditManual.Add_Click({$id=ManualId $c.Devices.SelectedItem;$cur=@($script:settings.ManualDevices | Where-Object {$_.Id -eq $id});if (-not $cur.Count -or $script:state.Busy) {return};$d=ShowManualDialog $cur[0];if ($null -eq $d) {return}
+ $cur[0].InstalledVersion=$d.InstalledVersion;Write-DWActivity -Area 'manual devices' -Message ('Changed '+$cur[0].Product+' to '+$d.InstalledVersion);ManualRowsChanged $id})
+$c.RemoveManual.Add_Click({$id=ManualId $c.Devices.SelectedItem;if (-not $id -or $script:state.Busy) {return};$cur=@($script:settings.ManualDevices | Where-Object {$_.Id -eq $id});if (-not $cur.Count) {return}
+ if ([Windows.MessageBox]::Show($window,('Remove '+$cur[0].Maker+' '+$cur[0].Product+' from the devices you added?'),'Remove device','YesNo') -ne 'Yes') {return}
+ $script:settings.ManualDevices=@($script:settings.ManualDevices | Where-Object {$_.Id -ne $id});Write-DWActivity -Area 'manual devices' -Message ('Removed '+$cur[0].Product);ManualRowsChanged ''})
+# ---------------- start-up ----------------
+$window.Dispatcher.Add_UnhandledException({param($sender,$e) Write-DWActivity -Area 'ui' -Level 'Error' -Message 'Unexpected error in the window; DeviceWatch kept running.' -ErrorRecord $e.Exception;$c.Status.Text='Something went wrong; DeviceWatch kept running. Diagnostics has the details.';$e.Handled=$true})
+$window.Add_Closing({param($sender,$event) if ($script:state.Busy) {$event.Cancel=$true;$script:state.Closing=$true;$script:state.Progress.CancelRequested=$true;$c.Status.Text='Cancelling before closing...'} else {Write-DWActivity -Area 'session' -Message 'DeviceWatch closed'}})
+switch ([string]$script:settings.Theme) {'Dark' {$c.ThemeDark.IsChecked=$true} 'Light' {$c.ThemeLight.IsChecked=$true} default {$c.ThemeSystem.IsChecked=$true}}
+switch ([string]$script:settings.StatusFilter) {'Updates' {$c.FilterUpdates.IsChecked=$true} 'Unverified' {$c.FilterUnverified.IsChecked=$true} 'UpToDate' {$c.FilterUpToDate.IsChecked=$true} default {$c.FilterAll.IsChecked=$true}}
+$c.HideCurrent.IsChecked=[bool]$script:settings.HideUpToDate;$c.DetailedLog.IsChecked=[bool]$script:settings.DetailedLog
+ApplyTheme;$script:state.Loading=$false;RebuildSoftware;RebuildVirtual
+if (@($script:settings.ManualDevices).Count -and -not $script:synthetic) {$script:state.Rows=@(Get-DeviceWatchManualDeviceRows -Devices @($script:settings.ManualDevices));RebuildCardsFromRows;$script:state.Result=$null;UpdateCounters}
+if ($script:synthetic) {
  $demoResult=Get-DeviceWatchDemoResult
  # The classic demo has three Available, two Review and one NoOffer. Give the
  # physical preview an explicit synthetic Current case; do not change classic fixtures.
@@ -132,8 +275,8 @@ if ($Demo -or $SmokeTest) {
  Set-DWProvenance $current[0] 'demo'   # G35: synthetic demo claims carry the demo provenance
  SetResult $demoResult
 }
-if ($SmokeTest) {if ($script:state.Cards.Count -ne 6 -or $c.Headline.Text -ne '3 updates available') {throw 'Physical UI smoke count failed.'};if (-not $script:state.Groups.ContainsKey('Up to date')) {throw 'Physical UI smoke: missing Up to date group.'};if (@($script:state.Cards | Where-Object Result -eq 'UpToDate').Count -ne 1) {throw 'Physical UI smoke: expected one current device.'};if ($script:state.Groups['Up to date'].IsExpanded) {throw 'Current devices must start collapsed.'};$card=@($script:state.Cards | Where-Object Result -eq 'UpdateAvailable')[0];ToggleIgnore $card;if ($c.Headline.Text -ne '2 updates available') {throw 'Ignore count failed.'};$window.Close();Write-Output 'PASS: physical UI, update counts, collapsed groups and incremental Ignore';return}
 if ($SmokeTest) {
+ if ($script:state.Cards.Count -ne 6 -or $c.Headline.Text -ne '3 updates available') {throw 'Physical UI smoke count failed.'};if (-not $script:state.Groups.ContainsKey('Up to date')) {throw 'Physical UI smoke: missing Up to date group.'};if (@($script:state.Cards | Where-Object Result -eq 'UpToDate').Count -ne 1) {throw 'Physical UI smoke: expected one current device.'};if ($script:state.Groups['Up to date'].IsExpanded) {throw 'Current devices must start collapsed.'}
  # 0.7.1: a search shows "Showing X of Y"; Open official source is enabled whenever any evidence line of the selected
  # card has an allowed official source, even when the selected line (a Windows built-in component) has none.
  $c.Search.Text='zz-no-such-device';RebuildView;if ($c.Summary.Text -notmatch '^Showing 0 of 6 devices') {throw ('Physical UI smoke: search total not shown: '+$c.Summary.Text)};$c.Search.Text='';RebuildView
@@ -143,7 +286,22 @@ if ($SmokeTest) {
  $c.ByType.IsChecked=$true;RebuildView
  $gp=@($c.Devices.ItemsSource.GroupDescriptions)[0].PropertyName;if ($gp -ne 'TypeKey' -or $script:state.TypeGroups.Count -lt 1 -or $c.Devices.ItemsSource.Count -ne $script:state.Visible.Count) {throw ('Physical UI smoke: group by type failed ('+$gp+', '+$script:state.TypeGroups.Count+' types)')}
  $c.ByType.IsChecked=$false;RebuildView;if (@($c.Devices.ItemsSource.GroupDescriptions)[0].PropertyName -ne 'GroupKey') {throw 'Physical UI smoke: result grouping not restored.'}
- Write-Output 'PHYSICAL 0.7.1 SMOKE PASS'
+ # 0.10: status filters, hide up to date, theme, tabs, Software tab and the version label.
+ $all=$script:state.Visible.Count
+ $c.FilterUpdates.IsChecked=$true;if ($script:state.Visible.Count -ne 3 -or @($script:state.Visible | Where-Object Result -ne 'UpdateAvailable').Count) {throw ('Physical UI smoke: Updates filter shows '+$script:state.Visible.Count)}
+ $c.FilterUpToDate.IsChecked=$true;if ($script:state.Visible.Count -ne 1 -or $script:state.Visible[0].Result -ne 'UpToDate') {throw 'Physical UI smoke: Up to date filter.'}
+ $c.FilterUnverified.IsChecked=$true;if (@($script:state.Visible | Where-Object Result -ne 'CantCheck').Count -or $script:state.Visible.Count -ne 2) {throw ('Physical UI smoke: Unable to verify filter shows '+$script:state.Visible.Count)}
+ $c.FilterAll.IsChecked=$true;$c.HideCurrent.IsChecked=$true;if ($script:state.Visible.Count -ne ($all-1) -or @($script:state.Visible | Where-Object Result -eq 'UpToDate').Count) {throw 'Physical UI smoke: Hide up to date.'};$c.HideCurrent.IsChecked=$false
+ if ($script:state.Visible.Count -ne $all) {throw 'Physical UI smoke: filters not restored.'}
+ $light=[string]$window.Resources['BgBrush'].Color;$c.ThemeDark.IsChecked=$true;$dark=[string]$window.Resources['BgBrush'].Color;$res=[string]@($script:state.Cards | Where-Object Result -eq 'UpdateAvailable')[0].ResultColor.Color
+ if ($dark -eq $light -or $dark -ne '#FF151A17' -or $res -ne '#FF79C69A') {throw ('Physical UI smoke: dark theme not applied ('+$light+' -> '+$dark+', result colour '+$res+')')};$c.ThemeLight.IsChecked=$true;if ([string]$window.Resources['BgBrush'].Color -ne '#FFF4F7F5') {throw 'Physical UI smoke: light theme not restored.'}
+ $c.TabSoftware.IsChecked=$true;if ($c.SoftwarePage.Visibility -ne 'Visible' -or $c.DevicesPage.Visibility -ne 'Collapsed') {throw 'Physical UI smoke: Software tab.'}
+ $script:state.Software=[pscustomobject]@{Items=@(Get-DeviceWatchSoftwareList -Installed @([pscustomobject]@{Name='Example Editor';Publisher='Example Ltd';Version='1.0';InstallLocation='';Scope='All users'},[pscustomobject]@{Name='Sample Player';Publisher='Sample';Version='2.0';InstallLocation='';Scope='All users'}) -Winget ([pscustomobject]@{Status='Ok';Rows=@([pscustomobject]@{Name='Example Editor';Id='Example.Editor';Installed='1.0';Available='1.2';Source='winget';Truncated=$false})}));WingetStatus='Ok';WingetMessage=''}
+ RebuildSoftware;if (@($c.SoftwareList.ItemsSource).Count -ne 2 -or $c.SoftwareSummary.Text -notmatch '1 update') {throw ('Physical UI smoke: Software list ('+$c.SoftwareSummary.Text+')')};$c.SoftwareOnlyUpdates.IsChecked=$true;if (@($c.SoftwareList.ItemsSource).Count -ne 1) {throw 'Physical UI smoke: Software update filter.'}
+ $c.TabDiagnostics.IsChecked=$true;if ($c.DiagnosticsPage.Visibility -ne 'Visible') {throw 'Physical UI smoke: Diagnostics tab.'};$c.TabDevices.IsChecked=$true
+ if ($window.Title -notmatch '^DeviceWatch 0\.10' -or $window.Title -match '0\.9|0\.5') {throw ('Physical UI smoke: window title '+$window.Title)}
+ $card=@($script:state.Cards | Where-Object Result -eq 'UpdateAvailable')[0];ToggleIgnore $card;if ($c.Headline.Text -ne '2 updates available') {throw 'Ignore count failed.'}
+ $window.Close();Write-Output 'PASS: physical UI, update counts, collapsed groups and incremental Ignore';Write-Output 'PHYSICAL 0.7.1 SMOKE PASS';Write-Output ('PHYSICAL 0.10 SMOKE PASS (filters, hide up to date, dark/light theme, tabs, Software list, title "'+$window.Title+'")');return
 }
 $benchSizes=@($BenchmarkRows -split '[,; ]+' | Where-Object {$_} | ForEach-Object {[int]$_})   # a string: -File cannot pass an array
 if ($benchSizes.Count) {
@@ -166,4 +324,4 @@ if ($benchSizes.Count) {
  }
  $json=$report | ConvertTo-Json -Depth 3;if ($BenchmarkOut) {[IO.File]::WriteAllText($BenchmarkOut,$json)};$window.Close();Write-Output $json;return
 }
-try {[void]$window.ShowDialog()}finally{$timer.Stop();$searchTimer.Stop();$script:state.Rows=@();$script:state.Cards=@();$script:state.Makers=@{}}
+try {[void]$window.ShowDialog()}finally{$timer.Stop();$searchTimer.Stop();$swTimer.Stop();$script:state.Rows=@();$script:state.Cards=@();$script:state.Makers=@{};Write-DWActivity -Area 'session' -Level 'Detail' -Message 'Window closed'}
