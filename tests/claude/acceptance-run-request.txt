@@ -1,1 +1,2 @@
-Round 18 (0.10 owner requirements): replay with provenance enforced, compared with the 0.6 baseline run 46320222976.
+Round 18 control: the released 0.9 code replayed today, to separate live-source changes from code changes.
+baseline: 98df3c0944b76cb76c6e203f375cdfa3ae8d63e6
