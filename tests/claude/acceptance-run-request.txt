@@ -1,2 +1,1 @@
-Round 18 control: the released 0.9 code replayed today, to separate live-source changes from code changes.
-baseline: 98df3c0944b76cb76c6e203f375cdfa3ae8d63e6
+Round 19: replay the candidate (owner log fixes, ASUS chip-ID match, labels, What's running).
