@@ -41,7 +41,12 @@ $script:palettes=@{
  Dark=@{BgBrush='#151A17';CardBrush='#1E2521';BorderBrush='#323E37';DividerBrush='#2A332E';TextBrush='#E4ECE7';SubTextBrush='#9EAFA5';AccentBrush='#3F8A63';AccentHoverBrush='#4C9B72';AccentTextBrush='#FFFFFF';GoodBrush='#79C69A';WarnBrush='#E0B266';MutedBrush='#9EAFA5';HoverBrush='#28312C';SelectedBrush='#2D4537';InputBrush='#151A17';ButtonBrush='#252E29';ButtonBorderBrush='#3A4840';ThumbBrush='#46544C'}
 }
 function Test-WindowsDark {try {return ([int](Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' -ErrorAction Stop).AppsUseLightTheme -eq 0)}catch{return $false}}
-function ApplyPalette($resources,[bool]$dark) {$p=$script:palettes[$(if ($dark) {'Dark'} else {'Light'})];foreach ($k in $p.Keys) {$b=$resources[$k];if ($b -is [Windows.Media.SolidColorBrush]) {$b.Color=[Windows.Media.ColorConverter]::ConvertFromString($p[$k])}}}
+function ApplyPalette($resources,[bool]$dark) {
+ # Brushes loaded from XAML are frozen; the first time, each is replaced by a changeable copy (controls follow through
+ # DynamicResource). After that the same brush objects are recoloured, so cards holding a brush update at once.
+ $p=$script:palettes[$(if ($dark) {'Dark'} else {'Light'})]
+ foreach ($k in $p.Keys) {$b=$resources[$k];$col=[Windows.Media.ColorConverter]::ConvertFromString($p[$k]);if ($b -is [Windows.Media.SolidColorBrush] -and -not $b.IsFrozen) {$b.Color=$col} else {$resources[$k]=New-Object Windows.Media.SolidColorBrush $col}}
+}
 function SetTitleBar($w) {try {$h=(New-Object Windows.Interop.WindowInteropHelper $w).Handle;if ($h -ne [IntPtr]::Zero) {[DeviceWatch.TitleBar]::SetDark($h,$script:state.Dark)}}catch{}}
 function ApplyTheme {
  $mode=[string]$script:settings.Theme;$dark=if ($mode -eq 'Dark') {$true} elseif ($mode -eq 'Light') {$false} else {Test-WindowsDark}

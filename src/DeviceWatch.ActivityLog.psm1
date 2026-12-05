@@ -34,9 +34,10 @@ function Protect-DWActivityText([string]$Text) {
     $t = [regex]::Replace($t, '(?i)\b(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}\b', '<mac>')
     $t = [regex]::Replace($t, '(?i)\{?\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b\}?', '<guid>')
     $t = [regex]::Replace($t, '(?i)\b(serial(?:\s*number)?|s/n|sn)\s*[:=#]?\s*[A-Za-z0-9\-]{4,}', '$1=<removed>')
-    $t = [regex]::Replace($t, '(?i)\b[A-Z0-9._%+\-]+@[A-Z0-9.\-]+\.[A-Z]{2,}\b', '<email>')
     # URLs: keep scheme, host and path; drop user info and every query value.
     $t = [regex]::Replace($t, '(?i)\b(https?://)(?:[^/@\s]+@)?([^/\s?#]+)([^\s?#"'']*)(\?[^\s#"'']*)?', { param($m) $m.Groups[1].Value + $m.Groups[2].Value + $m.Groups[3].Value + $(if ($m.Groups[4].Success) { '?<query>' } else { '' }) })
+    # E-mail addresses after URLs, so the user info of a URL (user:pw@host) is not mistaken for one.
+    $t = [regex]::Replace($t, '(?i)\b[A-Z0-9._%+\-]+@[A-Z0-9.\-]+\.[A-Z]{2,}\b', '<email>')
     return $t
 }
 function Get-DWActivityName($Row) {
@@ -51,11 +52,12 @@ function Get-DWActivityName($Row) {
     return (Protect-DWActivityText $name)
 }
 function Remove-DWOldActivityLogs([string]$Folder) {
+    # Called before a new session starts: keep room for it (the newest 9 old sessions plus the new one make 10).
     $files = @(Get-ChildItem -LiteralPath $Folder -Filter 'session-*.log' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTimeUtc -Descending)
     $total = 0L
     for ($i = 0; $i -lt $files.Count; $i++) {
         $total += $files[$i].Length
-        if ($i -ge $script:KeepSessions -or $total -gt $script:MaxTotalBytes) { Remove-Item -LiteralPath $files[$i].FullName -Force -ErrorAction SilentlyContinue }
+        if ($i -ge ($script:KeepSessions - 1) -or $total -gt ($script:MaxTotalBytes - $script:MaxSessionBytes)) { Remove-Item -LiteralPath $files[$i].FullName -Force -ErrorAction SilentlyContinue }
     }
 }
 function Start-DWActivityLog {

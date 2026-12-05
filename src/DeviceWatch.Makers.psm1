@@ -604,7 +604,7 @@ function Get-DWRmeFirmwareRelease {
 function New-DeviceWatchManualDeviceRow {
  # A component row for a device the owner added. Its result comes only from the maker page; Windows is not involved.
  [CmdletBinding()]
- param([Parameter(Mandatory = $true)]$Device,[string]$Html=$null,[string]$Why='')
+ param([Parameter(Mandatory = $true)]$Device,$Html=$null,[string]$Why='')   # $Html untyped: [string] would turn not read ($null) into an empty page
  $sha=[Security.Cryptography.SHA256]::Create();try {$key=-join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes('manual-device|'+[string]$Device.Id)) | ForEach-Object { $_.ToString('x2') })} finally {$sha.Dispose()}
  $name=([string]$Device.Maker+' '+[string]$Device.Product).Trim()
  $row=[pscustomobject]@{Id=('manual-'+[string]$Device.Id);Name=$name;PhysicalName=$name;Kind='firmware';Provider=[string]$Device.Maker;InstalledVersion=[string]$Device.InstalledVersion;AvailableVersion='Not verified';Status='Review';Evidence='Unchecked';StatusLabel='Not checked';MatchDetails='';PhysicalKey=$key;ConnectionState='Unknown';Category='Added by you';PnpClass='Manual';Enumerator='MANUAL';ManualDeviceId=[string]$Device.Id;VersionScope='Firmware';PrivateHardwareIds=@();CheckedAt=[datetime]::UtcNow.ToString('o')}
