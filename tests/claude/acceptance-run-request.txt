@@ -1,1 +1,1 @@
-Round 19: candidate replay with the shape of any failed publisher lookup (exception type and HTTP code only).
+Round 19 candidate: final replay of the head with the Round 19 document.

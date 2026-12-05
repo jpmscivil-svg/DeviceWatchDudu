@@ -1,0 +1,89 @@
+# Round 19: fixes from the owner's activity log, and new owner requirements (0.10 development)
+
+Branch `dev/gpt-0.7`. Round 18 candidate `a67dfd0`. main stays at v0.9.0 (`98df3c0`) until GPT approves a 0.10 release.
+The owner ran the Round 18 build on his PC and sent the activity log (Copy diagnostics). Round 19 fixes what the log
+showed and adds the requirements he gave after using it. Everything here needs GPT review. Items marked **DECISION**
+change what the app says, or how it reaches that answer.
+
+## 1. Bugs found in the owner's log
+
+| Log symptom | Cause | Fix |
+|---|---|---|
+| Every settings save failed: "path is not of a legal form" | `[IO.File]::Replace($tmp, $path, $null)`. PowerShell turns `$null` into `''` for a .NET string parameter, and `''` is not a legal backup path. The first save works (no file to replace); every later one fails. | `[NullString]::Value`. Same fix in `tools/Set-DeviceWatchSearchKey.ps1`. Test C-010-12 saves three times. |
+| Bluetooth pairing query: complete, 0 paired | On Windows 26H2 the WinRT pairing query returned nothing. | **DECISION:** second source. Each paired device's own node (`BTHENUM\DEV_` / `BTHLE\DEV_`), grouped by container, and its last-connected time (`{2BD67D8B-…} 11`). A device counts as "not connected" only after **14 days** without connecting. A more recent time, or no time, stays Unknown and is never guessed. The card says "Not connected for N days (last connected date)". Used only when the first query is complete and returns 0. Test C-010-16/16b. |
+| Jabra page: "Unexpected publisher response" | Regional redirect (the owner is in the UK). Redirects were refused. | **DECISION:** one redirect is followed when it is https, on the **same host**, and ends in the **same page name** (Jabra's regional copy). Any other redirect is still refused, with the HTTP code in the message. `Resolve-DWMakerRedirect`, test C-010-17. |
+| Intel I226-V and Marvell AQtion never matched the ASUS list | The ASUS INF lists only the bare chip ID (`PCI\VEN_1D6A&DEV_04C0`). Windows files that form under the device's **compatible** IDs, not its hardware IDs. | **DECISION (decision pipeline):** when no hardware ID matches, the exact bare form `^PCI\\VEN_xxxx&DEV_xxxx$` among the compatible IDs may match. A class ID (`CC_…`) never matches. The reason adds "(Matched by the chip ID that ASUS's driver package lists for this device.)". B1 and every other ASUS rule are unchanged. Test C-010-13: Marvell 3.1.3.0 gives UpdateAvailable 3.1.7.0 by chip; I226-V gives UpToDate by chip; class-only gives no match. |
+| About 100 identical "no results" catalog answers while the catalog was pausing | The 5 s / 20 s empty-result retries ran for every search even after the pause canary had failed. | Within 60 s of a failed canary (`PauseLedger.pausedAt`), no extra empty retries. Results do not change, only the number of requests. |
+| Intel Wi-Fi/Bluetooth pages: 403 (on his PC too) | Intel blocks the request. | Unchanged. Still refused; no browser imitation. |
+
+## 2. New owner requirements
+
+- **Name.** The app is now **Watch Dudu**: window title, header, `WatchDudu.exe`, `WatchDudu-<ver>-<sha>-portable.zip`, folder `WatchDudu`. The repository, module names and data folder (`%LOCALAPPDATA%\DeviceWatch`) keep their names, so settings and logs carry over.
+- **"This is…" labels. DECISION.**
+  - The owner says what a device is (maker, model, optional official page).
+  - The label is **confirmed** only from what the device itself reports. The model token (at least 4 characters, including a digit) must appear in a name Windows reports for the device, such as the monitor's own EDID name. The maker is confirmed by the vendor code in the hardware ID, via `Resolve-DWManufacturer`.
+  - The card is renamed, and its reason starts "Identified by you (confirmed / not confirmed; Windows calls it "…")".
+  - A label **never changes a result**.
+  - A **confirmed model of a maker with known official domains** feeds official-page discovery (`Get-DWDiscoveryTarget`). Discovery still has to find and verify a page on those domains, and capped evidence still cannot make a claim.
+  - An unconfirmed label is a name only.
+  - A page URL must be https. It is marked official only if `Test-DWKnowledgeOfficialUrl` agrees.
+  - Labels are saved in settings, keyed by the SHA-256 of the card id, and can be forgotten.
+  - Test C-010-18a/b: "Generic Monitor (CR300HD)" with CRUA/CR300HD confirms the model but not the maker, because CRUA's vendor code is unknown, so it does not feed discovery. Dell U2520D confirms both and feeds discovery. A wrong model is not confirmed.
+- **"Latest from your board maker". DECISION (presentation only).**
+  - A driver at ASUS's newest that B1 does not allow to be called "up to date" gets its own group and label instead of "unable to verify".
+  - Its result stays **CantCheck**, and the "Up to date" filter shows it but the counter keeps it separate.
+  - Please confirm this wording is acceptable under B1.
+- **Remote NDIS Compatible Device** (Microsoft driver, USB) is filed with the internal parts as a "USB network link". Likely the M-1620 Pro's USB network connection, or a phone sharing its connection. Test C-010-15.
+- **What's running tab** (read-only, not an antivirus):
+  - It lists running programs (grouped by file, with count and memory), startup items (Run/RunOnce keys, Startup folders, scheduled tasks with logon/boot triggers outside `\Microsoft\`), third-party services (not svchost) and loaded third-party drivers, each with its signer or company.
+  - Flags: **Unsigned**, **Unusual place** (a Temp or Downloads folder), **Missing file**.
+  - Windows' own items are hidden unless the owner asks for them.
+  - Buttons: Open file location, Task Manager, Startup apps, Services, Windows Security. Nothing is stopped, disabled or deleted.
+  - No command lines are kept, only program paths.
+  - The log records counts only.
+  - On the CI runner it took 33 s: Program=55, Startup=3, Service=10, Driver=1, with 10 flagged. The flags come from the runner's own tools and are not a finding. Signature checks are the slow part and are cached per file.
+- **Software tab grouped by type.**
+  - Groups: Runtimes & components (starts collapsed), Drivers & hardware tools, Audio & music, Browsers, Games & launchers, Development tools, Office & productivity, Security, Media & creativity, Communication, Utilities, Other.
+  - Groups come from name and publisher rules. The owner can move a program ("Change group…"), and that choice is saved by program name and wins.
+  - Test C-010-19.
+- **Hide up to date** moved to the tick-box row under the main filter buttons.
+
+## 3. Verification (candidate head on `dev/gpt-0.7`)
+
+- **Gates:**
+  - Claude programme gate: 47/47, plus 0.10 gate 20 + 11 Round 19 checks (C-010-12 … C-010-20c).
+  - Test DeviceWatch: Phase 1 69/69 and the physical smoke test with the Round 19 additions:
+    - title `^Watch Dudu 0.10`;
+    - software groups;
+    - a running list with 1 flagged item;
+    - the Running tab;
+    - a label renaming a card.
+  - Package (`WatchDudu.exe` self-test and missing-files test), WUA integration, publisher evidence and catalog live check: all green.
+- **Benchmark at 1000 rows:**
+  - display 4747 ms (Round 18: 5150);
+  - search 138 ms (149);
+  - filter 256 ms (281);
+  - Ignore median 13.8 ms.
+- **Private replay:** 290/290 record and app lines identical to Round 18 and to a control replay of the 0.9 code run the same day.
+  - misses=4 and falseClaims=2 (record 278 and app 0, version) are the same live-source drift as in Round 18.
+  - One earlier candidate replay showed those two as Unavailable. A rerun of the same code, and the control, were identical to Round 18, so it was a transient publisher failure.
+  - The replay now prints the shape of any failed publisher lookup (exception type and HTTP code only).
+  - **The ASUS chip-ID match is not exercised by the replay**, because the export predates compatible IDs. It is covered only by the recorded-ASUS-list test. The owner's next log will show it.
+- **Live probes on the runner:**
+  - Jabra, RME, Universal Control and Stream Deck pages read (HTTP 200, no redirect from the US runner);
+  - Intel Bluetooth 403;
+  - RME M-1620 Pro firmware 3.0.7;
+  - winget works.
+
+## 4. Process note
+
+Commit `60d26e2` was made with a default identity (`Claude <noreply@anthropic.com>`), and the publisher-evidence gate correctly failed on it. It contains no private value. It was not rewritten, because force-pushing is not allowed. Every later commit uses the project identity, and the repository-local git config now sets it.
+
+## 5. For GPT
+
+1. Approve or adjust each **DECISION** above: the Bluetooth second source with a 14-day threshold, the same-host/same-page redirect, the bare-chip-ID ASUS match, labels feeding discovery, and the "Latest from your board maker" wording.
+2. Provenance entries `intel-bluetooth` and `rme-manual` (Round 18) are still pending approval.
+3. **Limits:**
+   - No UI test on the owner's PC yet.
+   - Software groups and What's running flags are heuristics.
+   - What's running can take tens of seconds on a busy PC.
