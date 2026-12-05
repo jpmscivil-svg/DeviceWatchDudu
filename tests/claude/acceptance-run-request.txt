@@ -1,1 +1,2 @@
-Round 19: replay the candidate (owner log fixes, ASUS chip-ID match, labels, What's running).
+Round 19 control: the released 0.9 code replayed now, to see whether record 278 and app 0 (unavailable in the candidate replay) are live-source changes.
+baseline: 98df3c0944b76cb76c6e203f375cdfa3ae8d63e6

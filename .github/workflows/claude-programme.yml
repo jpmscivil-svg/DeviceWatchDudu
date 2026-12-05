@@ -40,6 +40,12 @@ jobs:
           try { $rme = (Invoke-WebRequest -Uri 'https://rme-audio.de/downloads.html' -UseBasicParsing -MaximumRedirection 0 -TimeoutSec 20 -Headers @{ 'User-Agent' = 'DeviceWatch' }).Content
             foreach ($p in @('M-1620 Pro', 'M-1610 Pro', 'M-32 AD Pro', '12Mic', 'AVB Tool')) { $r = Get-DWRmeFirmwareRelease $rme $p; 'LIVE-RME-FW ' + $p + ': ' + $(if ($r) { $r.Version + ' (' + $r.Date + ') ' + $r.Title } else { 'not found' }) } }
           catch { 'LIVE-RME-FW page not read: ' + $_.Exception.Message }
+          $mk = Get-Module DeviceWatch.Makers
+          foreach ($pg in @('Jabra', 'RME', 'FaderPort', 'StreamDeck')) {
+            $u = & $mk { param($n) $script:Pages[$n] } $pg
+            try { $raw = Invoke-WebRequest -Uri $u -UseBasicParsing -MaximumRedirection 0 -TimeoutSec 20 -Headers @{ 'User-Agent' = 'DeviceWatch' } -ErrorAction SilentlyContinue -ErrorVariable re; 'LIVE-MAKER-RAW ' + $pg + ': ' + $(if ($raw) { 'HTTP ' + [int]$raw.StatusCode + ' location=' + [string]$raw.Headers['Location'] + ' length=' + ([string]$raw.Content).Length } else { 'no response: ' + @($re)[0].Exception.Message }) } catch { 'LIVE-MAKER-RAW ' + $pg + ': ' + $_.Exception.Message }
+            try { $h = & $mk { param($x) Invoke-DWMakerPage -Url $x -Cache @{} -ProgressState @{} } $u; $rel = switch ($pg) { 'Jabra' { Get-DWJabraRelease $h } 'RME' { Get-DWRmeRelease $h } 'FaderPort' { Get-DWUniversalControlRelease $h } 'StreamDeck' { Get-DWStreamDeckRelease $h } }; 'LIVE-MAKER ' + $pg + ': read ' + $h.Length + ' chars; release ' + $(if ($rel) { $rel.Version } else { 'not found' }) } catch { 'LIVE-MAKER ' + $pg + ': ' + $_.Exception.Message }
+          }
           $w = Invoke-DeviceWatchWingetUpgradeList -TimeoutSeconds 120; 'LIVE-WINGET status=' + $w.Status + ' rows=' + @($w.Rows).Count + ' ' + $w.Message
       - name: Live Dell monitor firmware probe (informational; reports external limitations, never fails the gate)
         if: ${{ !cancelled() }}
