@@ -179,11 +179,21 @@ function Invoke-DWMakerPage {
  $timeout=15
  if ($ProgressState -and $ProgressState.ContainsKey('DeadlineUtc')) { $timeout=[int][Math]::Min(15,[Math]::Floor(([datetime]$ProgressState.DeadlineUtc-[datetime]::UtcNow).TotalSeconds));if ($timeout -lt 1) { throw 'Deadline exceeded' } }
  # Redirects are disabled here. A changed publisher endpoint must be verified before adding it.
- $html=[string](Invoke-DWTapePoint -Kind 'http' -Key $Url -Argument @{U=$Url;T=$timeout} -Live { param($a) $r=Invoke-WebRequest -Uri $a.U -UseBasicParsing -MaximumRedirection 0 -TimeoutSec $a.T -Headers @{'User-Agent'='DeviceWatch'} -ErrorAction SilentlyContinue -ErrorVariable rerr
-  # 0.10: one redirect is followed only when it stays on the same host and ends in the same page name (Jabra sends
-  # visitors to a regional copy of the same release notes). Anything else is still refused.
-  if ($null -ne $r -and [int]$r.StatusCode -in @(301,302,303,307,308)) { $to=Resolve-DWMakerRedirect $a.U ([string]$r.Headers['Location']); if (-not $to) { throw ('Unexpected publisher response (redirect to another place, HTTP '+[int]$r.StatusCode+').') }; $r=Invoke-WebRequest -Uri $to -UseBasicParsing -MaximumRedirection 0 -TimeoutSec $a.T -Headers @{'User-Agent'='DeviceWatch'} -ErrorAction Stop }
-  elseif ($null -eq $r) { throw $(if (@($rerr).Count) { $rerr[0].Exception } else { 'Publisher page could not be read.' }) }
+ $html=[string](Invoke-DWTapePoint -Kind 'http' -Key $Url -Argument @{U=$Url;T=$timeout} -Live { param($a)
+  # 0.10: up to three redirects are followed, each one https, on the same host and ending in the same page name as the
+  # address asked for (Jabra sends visitors to a regional copy of the same release notes and sets its region with a
+  # cookie, so the cookies it sets are kept for those requests only). Anything else is still refused.
+  $ws=New-Object Microsoft.PowerShell.Commands.WebRequestSession;$at=$a.U;$r=$null
+  for ($hop=0;$hop -le 3;$hop++) {
+   $rerr=$null;$r=Invoke-WebRequest -Uri $at -WebSession $ws -UseBasicParsing -MaximumRedirection 0 -TimeoutSec $a.T -Headers @{'User-Agent'='DeviceWatch'} -ErrorAction SilentlyContinue -ErrorVariable rerr
+   if ($null -eq $r) { throw $(if (@($rerr).Count) { $rerr[0].Exception } else { 'Publisher page could not be read.' }) }
+   if ([int]$r.StatusCode -notin @(301,302,303,307,308)) { break }
+   $loc=[string]$r.Headers['Location'];$to=Resolve-DWMakerRedirect $a.U $loc
+   $where='?';try {$where=(New-Object Uri(([Uri]$at),$loc)).AbsolutePath} catch {}
+   if (-not $to) { throw ('Unexpected publisher response (redirect to '+$where+', HTTP '+[int]$r.StatusCode+').') }
+   if ($hop -eq 3) { throw ('Unexpected publisher response (more than 3 redirects, last to '+$where+').') }
+   $at=$to
+  }
   if ([int]$r.StatusCode -ne 200 -or ([string]$r.Content).Length -gt 8000000) { throw ('Unexpected publisher response (HTTP '+[int]$r.StatusCode+').') }; [string]$r.Content })
  $Cache[$Url]=@{At=[datetime]::UtcNow;Html=$html};return $html
 }

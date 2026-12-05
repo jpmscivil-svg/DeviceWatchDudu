@@ -173,4 +173,37 @@ function Get-DeviceWatchSoftware {
     Write-DWActivity -Area 'software' -Message ('Software list: ' + $installed.Count + ' installed program(s), ' + @($list | Where-Object Running).Count + ' running, ' + @($list | Where-Object Status -eq 'Update available').Count + ' update(s) listed by winget' + $(if ($null -ne $wg) { ' (winget: ' + $wg.Status + ')' } else { ' (winget not asked)' }) + ' in ' + $sw.ElapsedMilliseconds + ' ms.')
     [pscustomobject]@{ Items = $list; WingetStatus = $(if ($null -ne $wg) { $wg.Status } else { 'NotAsked' }); WingetMessage = $(if ($null -ne $wg) { $wg.Message } else { '' }); CheckedAt = [datetime]::Now }
 }
-Export-ModuleMember -Function Get-DWSoftwareGroup, Get-DeviceWatchInstalledSoftware, ConvertFrom-DWWingetTable, Invoke-DeviceWatchWingetUpgradeList, Get-DeviceWatchSoftwareList, Get-DeviceWatchSoftware, Test-DWRunning
+function ConvertFrom-DWWingetShow([string]$Text) {
+    # The links a "winget show" entry lists. Only https addresses without user names are kept.
+    $want = @{ 'Homepage' = 'Homepage'; 'Publisher Url' = 'Publisher'; 'Publisher Support Url' = 'Support'; 'Release Notes Url' = 'ReleaseNotes' }
+    $r = [ordered]@{ Homepage = ''; Publisher = ''; Support = ''; ReleaseNotes = '' }
+    foreach ($line in ([string]$Text -split "`r?`n")) {
+        $m = [regex]::Match($line, '^\s*(Homepage|Publisher Url|Publisher Support Url|Release Notes Url)\s*:\s*(\S+)\s*$')
+        if (-not $m.Success) { continue }
+        $u = $m.Groups[2].Value; $ok = $false; try { $x = [Uri]$u; $ok = ($x.Scheme -eq 'https' -and -not $x.UserInfo -and $x.Host -match '\.') } catch {}
+        if ($ok -and -not $r[$want[$m.Groups[1].Value]]) { $r[$want[$m.Groups[1].Value]] = $u }
+    }
+    if (-not $r.Homepage -and $r.Publisher) { $r.Homepage = $r.Publisher }
+    [pscustomobject]$r
+}
+function Get-DeviceWatchWingetLinks {
+    # Release notes and maker's page for one winget package (read-only "winget show"; never installs or accepts terms).
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)][string]$Id, [int]$TimeoutSeconds = 60, [scriptblock]$Runner = $null)
+    if ($Id -notmatch '^[A-Za-z0-9][A-Za-z0-9._+\-]{1,127}$') { throw 'Not a Windows Package Manager package ID.' }
+    $wargs = 'show --id ' + $Id + ' --exact --source winget --disable-interactivity'
+    $text = ''
+    if ($Runner) { $res = & $Runner $wargs; $text = [string]$res.Out }
+    else {
+        $exe = Find-DWWinget; if (-not $exe) { return [pscustomobject]@{ Status = 'Missing'; Links = $null } }
+        $psi = New-Object Diagnostics.ProcessStartInfo $exe, $wargs
+        $psi.UseShellExecute = $false; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true; $psi.RedirectStandardInput = $true; $psi.CreateNoWindow = $true
+        $psi.StandardOutputEncoding = [Text.Encoding]::UTF8
+        $proc = [Diagnostics.Process]::Start($psi)
+        try { $proc.StandardInput.Close(); $t = $proc.StandardOutput.ReadToEndAsync(); if (-not $proc.WaitForExit($TimeoutSeconds * 1000)) { try { $proc.Kill() } catch {}; return [pscustomobject]@{ Status = 'TimedOut'; Links = $null } }; $text = $t.Result } finally { $proc.Dispose() }
+    }
+    $links = ConvertFrom-DWWingetShow $text
+    Write-DWActivity -Area 'software' -Message ('Package links read: release notes ' + [bool]$links.ReleaseNotes + ', maker''s page ' + [bool]$links.Homepage + '.')
+    [pscustomobject]@{ Status = 'Ok'; Links = $links }
+}
+Export-ModuleMember -Function ConvertFrom-DWWingetShow, Get-DeviceWatchWingetLinks, Get-DWSoftwareGroup, Get-DeviceWatchInstalledSoftware, ConvertFrom-DWWingetTable, Invoke-DeviceWatchWingetUpgradeList, Get-DeviceWatchSoftwareList, Get-DeviceWatchSoftware, Test-DWRunning

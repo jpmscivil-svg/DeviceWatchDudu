@@ -66,7 +66,7 @@
           <Border Grid.Column="1" Margin="10,0,0,0" Padding="12,0,0,0" BorderBrush="{DynamicResource DividerBrush}" BorderThickness="1,0,0,0">
             <DockPanel>
               <TextBlock DockPanel.Dock="Top" x:Name="SoftwareDetailName" Text="Select a program" FontSize="17" FontWeight="SemiBold" TextWrapping="Wrap" Foreground="{DynamicResource TextBrush}"/>
-              <WrapPanel DockPanel.Dock="Bottom" Margin="0,8,0,0"><Button x:Name="SoftwareLookup" Content="Look it up online" IsEnabled="False" ToolTip="Opens a web search for this name and maker in your browser"/></WrapPanel>
+              <WrapPanel DockPanel.Dock="Bottom" Margin="0,8,0,0"><Button x:Name="SoftwareFindLinks" Content="Find release notes" IsEnabled="False" Margin="0,0,6,6" ToolTip="Reads the links listed in this program's Windows Package Manager entry"/><Button x:Name="SoftwareReleaseNotes" Content="Release notes" Visibility="Collapsed" Margin="0,0,6,6"/><Button x:Name="SoftwareHomepage" Content="Maker's page" Visibility="Collapsed" Margin="0,0,6,6"/><Button x:Name="SoftwareLookup" Content="Look it up online" IsEnabled="False" ToolTip="Opens a web search for this name and maker in your browser"/></WrapPanel>
               <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"><ItemsControl x:Name="SoftwareDetail"><ItemsControl.ItemTemplate><DataTemplate><StackPanel Margin="0,10,0,0"><TextBlock Text="{Binding Title}" FontWeight="SemiBold" Foreground="{DynamicResource TextBrush}"/><TextBlock Text="{Binding Body}" TextWrapping="Wrap" Foreground="{DynamicResource SubTextBrush}" Margin="0,3,0,0"/></StackPanel></DataTemplate></ItemsControl.ItemTemplate></ItemsControl></ScrollViewer>
             </DockPanel>
           </Border>

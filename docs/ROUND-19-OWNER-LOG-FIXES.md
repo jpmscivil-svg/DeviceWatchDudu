@@ -90,3 +90,29 @@ Commit `60d26e2` was made with a default identity (`Claude <noreply@anthropic.co
    - No UI test on the owner's PC yet.
    - Software groups and What's running flags are heuristics.
    - What's running can take tens of seconds on a busy PC.
+
+## 6. Round 19b: owner feedback on d471975
+
+- **Collapse all / Expand all did nothing on screen.** The stored group state changed, but the list items are PowerShell objects, so WPF never saw the change. The list view is now refreshed after the change. The smoke test shows the window off-screen and checks the expanders as drawn, not only the stored state.
+- **Microsoft Store apps were flagged "Unsigned" and left unidentified** ("WhatsApp.Root"). A program inside `WindowsApps` / `SystemApps` is now read from its package:
+  - its name and publisher come from `AppxManifest.xml`, falling back to the Start menu name;
+  - its signature kind comes from `Get-AppxPackage`.
+  - It shows as "<publisher> (Microsoft Store app)" with signature status "Package", and is not flagged, because the package carries the signature.
+  - Microsoft's own packages count as Windows' items.
+- **New flag: "Not identified"** (owner request). It is set when all of these hold:
+  - the file has no valid signature;
+  - it is not an app package;
+  - the file names no maker of its own, or names only itself;
+  - no installed program's folder contains it.
+
+  The side panel says so first and suggests Look it up online or a Defender scan. Install folders now come from the registry, so a file inside an installed program's folder is attributed to that program.
+- **Blank program names** (a file description that is only a space): the name now falls back to the package name, then the file name.
+- **Software updates had no link.** A new "Find release notes" button runs `winget show --id <id> --exact` (read-only, the ID is checked against a strict pattern). It keeps only https links without user names, and shows "Release notes" / "Maker's page" buttons that open only when pressed.
+- **Jabra** returned HTTP 307 twice on the owner's PC, which suggests the region is set by cookie. Up to three redirects are now followed, each one same host, same page name and https, with the site's cookies kept for those requests only. A refused redirect now logs its path.
+- **Bluetooth:** the second source still found 0 paired device nodes on the owner's PC. The log now counts Bluetooth-class devices by kind (counts only) so the next log shows why.
+- **Owner's log, for GPT:** with the chip-ID match, the ASUS board list now matches 41 drivers (was 17) and claims 28 updates (was 9). The comparison is unchanged and still requires all of the following before any claim:
+  - the INF's own provider must match the installed driver's provider;
+  - Windows-numbered drivers are not compared;
+  - versions are compared only within the same branch.
+
+  The extra matches are most likely Intel chipset INF devices whose driver is listed only by bare chip ID, but this needs GPT's review and a look at the owner's cards. Not exercised by the replay.

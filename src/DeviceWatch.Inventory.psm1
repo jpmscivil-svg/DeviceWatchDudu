@@ -279,7 +279,7 @@ function Get-DWInventoryLive {
             if ($bt.Complete -and @($bt.States).Count -eq 0) {
                 # 0.10: the Windows pairing query answered with nothing (owner's PC); ask each paired device's own node.
                 $pnp=Get-DeviceWatchBluetoothFromPnp -IdentityKey $IdentityKey
-                Write-DWActivity -Area 'bluetooth' -Message ('Pairing query returned '+[int](Get-DWValue $bt 'Endpoints' 0)+' endpoint(s); second source (device nodes): '+[int]$pnp.Devices+' paired device node(s), '+[int]$pnp.WithTime+' with a last-connected time, complete='+$pnp.Complete+'.')
+                Write-DWActivity -Area 'bluetooth' -Message ('Pairing query returned '+[int](Get-DWValue $bt 'Endpoints' 0)+' endpoint(s); second source (device nodes): '+[int]$pnp.Devices+' paired device node(s), '+[int]$pnp.WithTime+' with a last-connected time, complete='+$pnp.Complete+'; Bluetooth-class devices by kind: '+$(if ([string](Get-DWValue $pnp 'Enumerators' '')) {[string]$pnp.Enumerators} else {'none'})+'.')
                 if ($pnp.Complete) { $bt=$pnp }
             }
             if ($bt.Complete) {

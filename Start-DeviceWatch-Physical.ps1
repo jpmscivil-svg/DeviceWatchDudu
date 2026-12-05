@@ -29,7 +29,7 @@ $themeXaml=[IO.File]::ReadAllText((Join-Path $PSScriptRoot 'ui\Theme.xaml'))
 $script:themeInner=[regex]::Match($themeXaml,'(?s)<ResourceDictionary[^>]*>(.*)</ResourceDictionary>').Groups[1].Value
 function LoadWindow([string]$file) {[xml]$x=([IO.File]::ReadAllText((Join-Path $PSScriptRoot ('ui\'+$file)))).Replace('<!--THEME-->',$script:themeInner);$r=New-Object Xml.XmlNodeReader $x;try {return [Windows.Markup.XamlReader]::Load($r)} finally {$r.Close()}}
 $window=LoadWindow 'PhysicalWindow.xaml'
-$c=@{};foreach ($name in 'Headline','Summary','Online','Scan','Cancel','Specs','AddDevice','Search','Internal','ByType','Ignored','Devices','DetailName','DetailResult','Check','Ignore','EditManual','RemoveManual','Evidence','Open','Download','Remember','Forget','Progress','Status','AppVersion','ThemeSystem','ThemeLight','ThemeDark','TabDevices','TabSoftware','TabDiagnostics','DevicesPage','SoftwarePage','DiagnosticsPage','FilterAll','FilterUpdates','FilterUnverified','FilterUpToDate','HideCurrent','SoftwareRefresh','SoftwareCheck','SoftwareSearch','SoftwareOnlyUpdates','SoftwareOnlyRunning','SoftwareSummary','SoftwareList','VirtualExpander','VirtualHeader','VirtualList','CopyDiagnostics','OpenLogs','RefreshLog','DetailedLog','LogInfo','LogView','LabelDevice','TabRunning','RunningPage','RunningRefresh','RunningCopy','RunningSave','DevicesCollapseAll','DevicesExpandAll','SoftwareCollapseAll','SoftwareExpandAll','RunningCollapseAll','RunningExpandAll','SoftwareDetailName','SoftwareDetail','SoftwareLookup','RunningDetailName','RunningDetail','RunningLookup','RunningSearch','RunningOnlyFlagged','RunningShowWindows','RunningSummary','RunningList','RunningOpenFolder','RunningTaskManager','RunningStartupApps','RunningServices','RunningDefender','SoftwareGroupBtn') {$c[$name]=$window.FindName($name);if (-not $c[$name]) {throw ('Missing control: '+$name)}}
+$c=@{};foreach ($name in 'Headline','Summary','Online','Scan','Cancel','Specs','AddDevice','Search','Internal','ByType','Ignored','Devices','DetailName','DetailResult','Check','Ignore','EditManual','RemoveManual','Evidence','Open','Download','Remember','Forget','Progress','Status','AppVersion','ThemeSystem','ThemeLight','ThemeDark','TabDevices','TabSoftware','TabDiagnostics','DevicesPage','SoftwarePage','DiagnosticsPage','FilterAll','FilterUpdates','FilterUnverified','FilterUpToDate','HideCurrent','SoftwareRefresh','SoftwareCheck','SoftwareSearch','SoftwareOnlyUpdates','SoftwareOnlyRunning','SoftwareSummary','SoftwareList','VirtualExpander','VirtualHeader','VirtualList','CopyDiagnostics','OpenLogs','RefreshLog','DetailedLog','LogInfo','LogView','LabelDevice','TabRunning','RunningPage','RunningRefresh','RunningCopy','RunningSave','DevicesCollapseAll','DevicesExpandAll','SoftwareCollapseAll','SoftwareExpandAll','RunningCollapseAll','RunningExpandAll','SoftwareDetailName','SoftwareDetail','SoftwareLookup','SoftwareFindLinks','SoftwareReleaseNotes','SoftwareHomepage','RunningDetailName','RunningDetail','RunningLookup','RunningSearch','RunningOnlyFlagged','RunningShowWindows','RunningSummary','RunningList','RunningOpenFolder','RunningTaskManager','RunningStartupApps','RunningServices','RunningDefender','SoftwareGroupBtn') {$c[$name]=$window.FindName($name);if (-not $c[$name]) {throw ('Missing control: '+$name)}}
 $window.Title='Watch Dudu '+$script:version.Title;$c.AppVersion.Text=$script:version.Display
 $script:state=@{Rows=@();Makers=@{};Cards=@();Visible=$null;Groups=@{};TypeGroups=@{};Ignored=@{};Result=$null;Busy=$false;Async=$null;Worker=$null;Runspace=$null;Progress=$null;Mode='';Target=$null;Closing=$false;Software=$null;Running=$null;SoftwareGroups=@{};RunningGroups=@{};Loading=$true;Dark=$false}
 $script:prefPath=Join-Path $(if ($env:DEVICEWATCH_DATA_ROOT) { $env:DEVICEWATCH_DATA_ROOT } else { [Environment]::GetFolderPath('LocalApplicationData') }) 'DeviceWatch\physical-preferences.json'
@@ -193,6 +193,7 @@ $timer.Add_Tick({if (-not $script:state.Busy) {return};$c.Status.Text=[string]$s
    foreach ($n in @(Value $r 'Notices' @())) {Write-DWActivity -Area 'scan' -Level 'Detail' -Message ('Notice: '+[string]$n)}}
   elseif ($mode -eq 'software') {$script:state.Software=$r;RebuildSoftware;$c.Status.Text=if ($r.WingetMessage) {[string]$r.WingetMessage} else {'Program list updated.'}}
   elseif ($mode -eq 'running') {$script:state.Running=$r;RebuildRunning;$c.Status.Text='What''s running: list updated.'}
+  elseif ($mode -eq 'links') {if ([string]$r.Status -eq 'Ok' -and $null -ne $r.Links) {$script:wingetLinks[[string]$r.Id]=$r.Links;$c.Status.Text=$(if ([string]$r.Links.ReleaseNotes -or [string]$r.Links.Homepage) {'Links found in the program''s Windows Package Manager entry.'} else {'The program''s Windows Package Manager entry lists no links.'})} else {$c.Status.Text='Windows Package Manager did not answer ('+[string]$r.Status+').'};ShowSoftwareDetail}
   elseif ($r.Checked) {$old=$script:state.Target;$ids=@($old.Components | ForEach-Object {$_.Id});$script:state.Rows=@($script:state.Rows | Where-Object {$_.Id -notin $ids})+@($r.Rows);if ($r.Maker) {$script:state.Makers[$old.Id]=$r.Maker};$new=@(Get-DeviceWatchPhysicalCards -Rows @($r.Rows) -MakerFindings $script:state.Makers -ShowInternal -EnforceProvenance);if ($new.Count -eq 1 -and $new[0].Id -eq $old.Id) {$card=$new[0];Decorate $card;$script:state.Cards=@($script:state.Cards | ForEach-Object {if ($_.Id -eq $old.Id) {$card}else{$_}});RebuildView}else{throw 'Physical identity changed; rescan needed.'};$c.Status.Text=(@($r.Notices) -join ' ')
    Write-DWActivity -Area 'check' -Message ('Check online for '+(Get-DWActivityName $old)+': '+[string]$card.Result+' in '+[int]$script:state.WorkerClock.Elapsed.TotalSeconds+' s')}
   else{$c.Status.Text=(@($r.Notices) -join ' ');Write-DWActivity -Area 'check' -Message ('Check online for '+(Get-DWActivityName $script:state.Target)+' did not run: '+(@($r.Notices) -join ' '))}
@@ -310,25 +311,40 @@ $c.RunningOnlyFlagged.Add_Checked({RebuildRunning});$c.RunningOnlyFlagged.Add_Un
 $c.RunningList.Add_SelectionChanged({ShowRunningDetail;$it=$c.RunningList.SelectedItem;$c.RunningOpenFolder.IsEnabled=($null -ne $it -and [string]$it.Path -and (Test-Path -LiteralPath ([string]$it.Path)))})
 $c.RunningOpenFolder.Add_Click({$it=$c.RunningList.SelectedItem;if ($null -ne $it -and [string]$it.Path -and (Test-Path -LiteralPath ([string]$it.Path))) {Start-Process -FilePath 'explorer.exe' -ArgumentList ('/select,"'+[string]$it.Path+'"')}})
 # 0.10 (owner request): collapse or expand every group of a list at once (groups notify the list, so no rebuild).
-function SetGroupsExpanded($Tables,[bool]$Open) {foreach ($t in @($Tables)) {if ($t -is [Collections.IDictionary]) {foreach ($g in @($t.Values)) {$g.IsExpanded=$Open}}}}
-$c.DevicesCollapseAll.Add_Click({SetGroupsExpanded @($script:state.Groups,$script:state.TypeGroups) $false})
-$c.DevicesExpandAll.Add_Click({SetGroupsExpanded @($script:state.Groups,$script:state.TypeGroups) $true})
-$c.SoftwareCollapseAll.Add_Click({SetGroupsExpanded @($script:state.SoftwareGroups) $false})
-$c.SoftwareExpandAll.Add_Click({SetGroupsExpanded @($script:state.SoftwareGroups) $true})
-$c.RunningCollapseAll.Add_Click({SetGroupsExpanded @($script:state.RunningGroups) $false})
-$c.RunningExpandAll.Add_Click({SetGroupsExpanded @($script:state.RunningGroups) $true})
+# The list's items are PowerShell objects, so WPF does not see a group change by itself: the view is refreshed, which
+# redraws every group header with its new state (the owner saw the buttons do nothing on 0.10 d471975).
+function SetGroupsExpanded($Tables,[bool]$Open,$List=$null) {foreach ($t in @($Tables)) {if ($t -is [Collections.IDictionary]) {foreach ($g in @($t.Values)) {$g.IsExpanded=$Open}}};if ($null -ne $List -and $null -ne $List.ItemsSource) {$List.Items.Refresh()}}
+$c.DevicesCollapseAll.Add_Click({SetGroupsExpanded @($script:state.Groups,$script:state.TypeGroups) $false $c.Devices})
+$c.DevicesExpandAll.Add_Click({SetGroupsExpanded @($script:state.Groups,$script:state.TypeGroups) $true $c.Devices})
+$c.SoftwareCollapseAll.Add_Click({SetGroupsExpanded @($script:state.SoftwareGroups) $false $c.SoftwareList})
+$c.SoftwareExpandAll.Add_Click({SetGroupsExpanded @($script:state.SoftwareGroups) $true $c.SoftwareList})
+$c.RunningCollapseAll.Add_Click({SetGroupsExpanded @($script:state.RunningGroups) $false $c.RunningList})
+$c.RunningExpandAll.Add_Click({SetGroupsExpanded @($script:state.RunningGroups) $true $c.RunningList})
 # 0.10 (owner request): side panels explaining the selected program or running item, using what both tabs already read.
+$script:wingetLinks=@{}
+function SoftwareSource {$it=$c.SoftwareList.SelectedItem;if ($null -eq $it) {return $null};$src=Value $it 'Source' $null;if ($null -eq $src) {$src=$it};return $src}
+function SafeLink([string]$u) {try {$x=[Uri]$u;return ($x.Scheme -eq 'https' -and -not $x.UserInfo -and $x.Host -match '\.')} catch {return $false}}
 function ShowSoftwareDetail {
- $it=$c.SoftwareList.SelectedItem;if ($null -eq $it) {$c.SoftwareDetailName.Text='Select a program';$c.SoftwareDetail.ItemsSource=$null;$c.SoftwareLookup.IsEnabled=$false;return}
+ $it=$c.SoftwareList.SelectedItem;if ($null -eq $it) {$c.SoftwareDetailName.Text='Select a program';$c.SoftwareDetail.ItemsSource=$null;$c.SoftwareLookup.IsEnabled=$false;$c.SoftwareFindLinks.Visibility='Collapsed';$c.SoftwareReleaseNotes.Visibility='Collapsed';$c.SoftwareHomepage.Visibility='Collapsed';return}
  $src=Value $it 'Source' $null;if ($null -eq $src) {$src=$it}
  $rn=$(if ($null -ne $script:state.Running) {@($script:state.Running.Items)} else {$null})
- $c.SoftwareDetailName.Text=[string]$it.Name;$c.SoftwareDetail.ItemsSource=@(Get-DWSoftwareDetail -Item $src -Running $rn -Overrides (SoftwareOverrides));$c.SoftwareLookup.IsEnabled=[bool](Get-DWLookupUrl $src)
+ $id=[string](Value $src 'WingetId' '');$lk=$(if ($id -and $script:wingetLinks.ContainsKey($id)) {$script:wingetLinks[$id]} else {$null})
+ $view=$src;if ($null -ne $lk) {$view=$src.PSObject.Copy();$view | Add-Member NoteProperty Links $lk -Force}
+ $c.SoftwareDetailName.Text=[string]$it.Name;$c.SoftwareDetail.ItemsSource=@(Get-DWSoftwareDetail -Item $view -Running $rn -Overrides (SoftwareOverrides));$c.SoftwareLookup.IsEnabled=[bool](Get-DWLookupUrl $src)
+ $c.SoftwareFindLinks.IsEnabled=[bool]($id -and $null -eq $lk -and -not $script:synthetic);$c.SoftwareFindLinks.Visibility=$(if ($id -and $null -eq $lk) {'Visible'} else {'Collapsed'})
+ $rnU=$(if ($null -ne $lk) {[string](Value $lk 'ReleaseNotes' '')} else {''});$hpU=$(if ($null -ne $lk) {[string](Value $lk 'Homepage' '')} else {''})
+ $c.SoftwareReleaseNotes.Visibility=$(if (SafeLink $rnU) {'Visible'} else {'Collapsed'});$c.SoftwareReleaseNotes.ToolTip=$rnU;$c.SoftwareHomepage.Visibility=$(if (SafeLink $hpU) {'Visible'} else {'Collapsed'});$c.SoftwareHomepage.ToolTip=$hpU
 }
 function ShowRunningDetail {
  $it=$c.RunningList.SelectedItem;if ($null -eq $it) {$c.RunningDetailName.Text='Select an item';$c.RunningDetail.ItemsSource=$null;$c.RunningLookup.IsEnabled=$false;return}
  $sw=$(if ($null -ne $script:state.Software) {@($script:state.Software.Items)} else {$null})
  $c.RunningDetailName.Text=[string]$it.Name;$c.RunningDetail.ItemsSource=@(Get-DWRunningDetail -Item $it.Source -Software $sw);$c.RunningLookup.IsEnabled=[bool](Get-DWLookupUrl $it.Source)
 }
+$softwareModulePath=Join-Path $PSScriptRoot 'src\DeviceWatch.Software.psm1'
+$c.SoftwareFindLinks.Add_Click({$src=SoftwareSource;if ($null -eq $src) {return};$id=[string](Value $src 'WingetId' '');if (-not $id) {return};if ($script:state.Busy) {$c.Status.Text='Wait for the current task to finish, then try again.';return};$script:state.LinksFor=$id
+ StartWorker 'links' {param($path,$id,$progress) Import-Module $path -Force;$r=Get-DeviceWatchWingetLinks -Id $id;$r | Add-Member NoteProperty Id $id -Force;$r} @($softwareModulePath,$id)})
+$c.SoftwareReleaseNotes.Add_Click({$u=[string]$c.SoftwareReleaseNotes.ToolTip;if (SafeLink $u) {Start-Process -FilePath $u}})
+$c.SoftwareHomepage.Add_Click({$u=[string]$c.SoftwareHomepage.ToolTip;if (SafeLink $u) {Start-Process -FilePath $u}})
 $c.SoftwareLookup.Add_Click({$it=$c.SoftwareList.SelectedItem;if ($null -eq $it) {return};$src=Value $it 'Source' $null;if ($null -eq $src) {$src=$it};$u=Get-DWLookupUrl $src;if ($u -like 'https://www.bing.com/search?q=*') {Start-Process -FilePath $u}})
 $c.RunningLookup.Add_Click({$it=$c.RunningList.SelectedItem;if ($null -eq $it) {return};$u=Get-DWLookupUrl $it.Source;if ($u -like 'https://www.bing.com/search?q=*') {Start-Process -FilePath $u}})
 function RunningReport {
@@ -417,7 +433,19 @@ if ($SmokeTest) {
  if (($sg -join ';') -ne 'Runtimes & components=False;Audio & music=True;Other=True') {throw ('Physical UI smoke: software groups '+($sg -join ';'))}
  $script:state.Running=[pscustomobject]@{Items=@([pscustomobject]@{Kind='Program';Name='Example Editor';Path='C:\Apps\Example\editor.exe';Maker='Example Ltd';Signature='Valid';Flags=@();Microsoft=$false;Count=2;MemoryMB=120},[pscustomobject]@{Kind='Startup';Name='OldHelper';Path='C:\Gone\helper.exe';Maker='Unknown maker';Signature='Missing';Flags=@('Missing file');Microsoft=$false;Where='Startup (this user)'},[pscustomobject]@{Kind='Program';Name='Host';Path='C:\Windows\System32\x.exe';Maker='Microsoft Windows';Signature='Valid';Flags=@();Microsoft=$true;Count=1;MemoryMB=5})}
  RebuildRunning;if (@($c.RunningList.ItemsSource).Count -ne 2 -or $c.RunningSummary.Text -notmatch '1 look wrong') {throw ('Physical UI smoke: running list ('+$c.RunningSummary.Text+')')};$c.RunningOnlyFlagged.IsChecked=$true;if (@($c.RunningList.ItemsSource).Count -ne 1) {throw 'Physical UI smoke: only flagged.'};$c.RunningOnlyFlagged.IsChecked=$false;$c.DevicesCollapseAll.RaiseEvent((New-Object Windows.RoutedEventArgs([Windows.Controls.Primitives.ButtonBase]::ClickEvent)));if (@($script:state.Groups.Values | Where-Object {$_.IsExpanded}).Count) {throw 'Physical UI smoke: collapse all.'};$c.DevicesExpandAll.RaiseEvent((New-Object Windows.RoutedEventArgs([Windows.Controls.Primitives.ButtonBase]::ClickEvent)));if (@($script:state.Groups.Values | Where-Object {-not $_.IsExpanded}).Count) {throw 'Physical UI smoke: expand all.'};$fl=@(@($c.RunningList.ItemsSource) | Where-Object {$_.FlagText})[0];$c.RunningList.SelectedItem=$fl;if ($c.RunningDetailName.Text -ne $fl.Name -or @($c.RunningDetail.ItemsSource).Count -lt 2 -or -not $c.RunningLookup.IsEnabled) {throw 'Physical UI smoke: running side panel.'};$c.RunningList.SelectedItem=$null;if ($c.RunningDetailName.Text -ne 'Select an item') {throw 'Physical UI smoke: running side panel reset.'}$rep=RunningReport;if ([string]$rep -notmatch '(?m)^- \[!\] ' -or [string]$rep -notmatch 'What''s running' -or [string]$rep -match '(?i)command line:') {throw 'Physical UI smoke: running report.'}
- $c.TabRunning.IsChecked=$true;if ($c.RunningPage.Visibility -ne 'Visible') {throw 'Physical UI smoke: What''s running tab.'};$c.TabDevices.IsChecked=$true
+ $c.TabRunning.IsChecked=$true;if ($c.RunningPage.Visibility -ne 'Visible') {throw 'Physical UI smoke: What''s running tab.'};
+ # Round 19b: the owner saw Collapse all / Expand all change nothing on screen. Check the drawn group headers, not
+ # only the stored state: the window is shown off-screen for this check.
+ $vis={param($root) $found=New-Object 'System.Collections.Generic.List[object]';$stack=New-Object 'System.Collections.Generic.Stack[object]';$stack.Push($root);while ($stack.Count) {$n=$stack.Pop();if ($n -is [Windows.Controls.Expander]) {$found.Add($n)};$cnt=[Windows.Media.VisualTreeHelper]::GetChildrenCount($n);for ($i=0;$i -lt $cnt;$i++) {$stack.Push([Windows.Media.VisualTreeHelper]::GetChild($n,$i))}};$found}
+ $expChecked=0
+ try {$window.WindowStartupLocation='Manual';$window.Left=-20000;$window.Top=-20000;$window.ShowActivated=$false;$window.Show();$window.UpdateLayout()
+  $c.RunningCollapseAll.RaiseEvent((New-Object Windows.RoutedEventArgs([Windows.Controls.Primitives.ButtonBase]::ClickEvent)));$window.UpdateLayout()
+  $ex=@(& $vis $c.RunningList);$expChecked=$ex.Count;if (@($ex | Where-Object {$_.IsExpanded}).Count) {throw 'Physical UI smoke: Collapse all left a group open on screen.'}
+  $c.RunningExpandAll.RaiseEvent((New-Object Windows.RoutedEventArgs([Windows.Controls.Primitives.ButtonBase]::ClickEvent)));$window.UpdateLayout()
+  $ex=@(& $vis $c.RunningList);if (@($ex | Where-Object {-not $_.IsExpanded}).Count) {throw 'Physical UI smoke: Expand all left a group closed on screen.'}
+ } finally {try {$window.Hide()} catch {}}
+ Write-Output ('PHYSICAL-SMOKE collapse/expand checked on screen: '+$expChecked+' group header(s)');if ($expChecked -lt 1) {throw 'Physical UI smoke: no group headers were drawn to check Collapse all.'}
+$c.TabDevices.IsChecked=$true
  $lc=@($script:state.Cards | Where-Object Result -eq 'CantCheck')[0];$lt=@{};$lt[(Get-DWCardKey $lc)]=[pscustomobject]@{Key=(Get-DWCardKey $lc);Maker='Example';Model='EX100';Url='';ModelConfirmed=$false;MakerConfirmed=$false;Evidence='Not confirmed.';Date='2026-12-05'}
  $relabelled=@(Get-DeviceWatchPhysicalCards -Rows $script:state.Rows -MakerFindings $script:state.Makers -ShowInternal -EnforceProvenance -Labels $lt | Where-Object {$_.Name -eq 'Example EX100'})
  if ($relabelled.Count -ne 1 -or $relabelled[0].Reason -notmatch '^Identified by you \(not confirmed' -or $relabelled[0].Result -ne 'CantCheck') {throw 'Physical UI smoke: label not applied.'}

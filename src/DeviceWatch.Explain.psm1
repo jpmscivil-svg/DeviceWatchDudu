@@ -25,6 +25,7 @@ $script:FlagText = @{
     'Unsigned'      = 'Unsigned: the file carries no valid digital signature, so Windows cannot confirm who made it or that it is unchanged. Common for small free tools and home-made scripts; unusual for big-name software.'
     'Unusual place' = 'Unusual place: it runs from a temporary or downloads folder. Installed software normally lives in Program Files. Programs that run from Temp are often installers still running, but malware also uses these folders.'
     'Missing file'  = 'Missing file: Windows is set to start a file that no longer exists, usually left behind by an uninstalled program. It does nothing, but you can switch it off in Startup apps or Services.'
+    'Not identified' = 'Not identified: Watch Dudu cannot tell what this is. It has no valid digital signature, it is not an app package, its file names no maker of its own, and no installed program owns its folder. That does not make it harmful, but check it: "Look it up online" searches for its file name, and a Microsoft Defender scan checks the file itself.'
 }
 
 function Get-DWSoftwareDetail {
@@ -49,6 +50,11 @@ function Get-DWSoftwareDetail {
         'No update listed' { $upd += 'Windows Package Manager lists no update. That is not proof it is the newest: winget only knows programs in its catalogue, and some makers publish there late.' }
         default { $upd += 'Updates not checked yet: press "Check for program updates".' }
     }
+    $lk = Get-DWXValue $Item 'Links' $null
+    if ($null -ne $lk) {
+        if ([string](Get-DWXValue $lk 'ReleaseNotes') -or [string](Get-DWXValue $lk 'Homepage')) { $upd += 'Links from its Windows Package Manager entry are below (Release notes, Maker''s page). They come from the package catalogue, not from Watch Dudu.' }
+        else { $upd += 'Its Windows Package Manager entry lists no release notes or maker''s page.' }
+    } elseif ($id) { $upd += 'Press "Find release notes" for the links its Windows Package Manager entry lists.' }
     $out.Add((New-DWXSection 'Version and updates' $upd))
     $now = @()
     if ($null -ne $Running -and $loc) {
@@ -76,7 +82,12 @@ function Get-DWRunningDetail {
     if ($null -eq $Item) { return @() }
     $kind = [string](Get-DWXValue $Item 'Kind'); $path = [string](Get-DWXValue $Item 'Path')
     $out = New-Object 'System.Collections.Generic.List[object]'
-    $what = @([string]$script:KindText[$kind])
+    $flags = @(Get-DWXValue $Item 'Flags' @())
+    $what = @()
+    if ($flags -contains 'Not identified') { $what += 'Watch Dudu could not identify this item (see "Who made it").' }
+    $pkName = [string](Get-DWXValue $Item 'PackageName')
+    if ($pkName) { $what += ($(if ([string](Get-DWXValue $Item 'PackageKind') -eq 'System') { 'Part of the Windows app ' } else { 'Part of the Microsoft Store app ' }) + $pkName + $(if ([string](Get-DWXValue $Item 'PackageVersion')) { ' (package version ' + [string]$Item.PackageVersion + ')' } else { '' }) + '.') }
+    $what += [string]$script:KindText[$kind]
     $desc = [string](Get-DWXValue $Item 'Description'); $prod = [string](Get-DWXValue $Item 'Product'); $pv = [string](Get-DWXValue $Item 'ProductVersion')
     if ($desc -or $prod) { $what += ('The file describes itself as: ' + (@($desc, $prod | Where-Object { $_ } | Select-Object -Unique) -join ' - ') + $(if ($pv) { ' (version ' + $pv + ')' } else { '' }) + '.') }
     switch ($kind) {
@@ -89,6 +100,7 @@ function Get-DWRunningDetail {
     $sig = [string](Get-DWXValue $Item 'Signature'); $maker = [string](Get-DWXValue $Item 'Maker')
     $trust = @(switch ($sig) {
         'Valid' { 'Digitally signed by ' + $maker + '. The signature is valid, so the file is unchanged since its maker signed it.' }
+        'Package' { 'Installed as an app package published by ' + ($maker -replace ' \((Microsoft Store app|Windows app package)\)$', '') + '. Windows checks the package''s signature when it installs or updates it; the program files inside a package are not signed one by one, which is normal.' }
         'NotSigned' { 'Not digitally signed. ' + $(if ($maker -and $maker -ne 'Unknown maker') { 'The file names its maker as ' + ($maker -replace ' \(not signed\)$', '') + ', but without a signature that cannot be checked.' } else { 'The file does not name its maker.' }) }
         'Missing' { 'The file is not there any more.' }
         default { 'Signature status: ' + $(if ($sig) { $sig } else { 'unknown' }) + '. ' + $(if ($sig -match 'HashMismatch') { 'The file was changed after it was signed. Run a Microsoft Defender scan.' } elseif ($sig -match 'NotTrusted|UnknownError') { 'Windows does not trust the signature.' } else { '' }) }
@@ -96,7 +108,9 @@ function Get-DWRunningDetail {
     foreach ($f in @(Get-DWXValue $Item 'Flags' @())) { if ($script:FlagText.ContainsKey([string]$f)) { $trust += $script:FlagText[[string]$f] } }
     if (@(Get-DWXValue $Item 'Flags' @()).Count) { $trust += 'Watch Dudu is not an antivirus. If you do not recognise it, run a Microsoft Defender scan (Windows Security below) before doing anything else.' }
     $out.Add((New-DWXSection 'Who made it' $trust))
-    if ($null -ne $Software -and $path) {
+    if ($pkName) {
+        $out.Add((New-DWXSection 'Installed program' @(($(if ([string](Get-DWXValue $Item 'PackageKind') -eq 'System') { 'Windows app ' } else { 'Microsoft Store app ' }) + $pkName + $(if ([string](Get-DWXValue $Item 'PackageVersion')) { ', version ' + [string]$Item.PackageVersion } else { '' }) + '.'), $(if ([string](Get-DWXValue $Item 'PackageKind') -eq 'System') { 'Updated with Windows.' } else { 'Updated through the Microsoft Store (Library > Get updates). Store apps are not in the Software tab''s list of installed programs.' }))))
+    } elseif ($null -ne $Software -and $path) {
         $own = @($Software | Where-Object { Test-DWXUnder $path ([string](Get-DWXValue $_ 'InstallLocation')) } | Sort-Object { -([string](Get-DWXValue $_ 'InstallLocation')).Length } | Select-Object -First 1)
         $belongs = if ($own.Count) {
             $s = $own[0]
@@ -104,7 +118,7 @@ function Get-DWRunningDetail {
               $(switch ([string](Get-DWXValue $s 'Status')) { 'Update available' { 'An update is listed: ' + [string]$s.Available + '. See the Software tab.' } 'No update listed' { 'Windows Package Manager lists no update for it.' } default { 'Program updates not checked yet (Software tab).' } }))
         } else { @('Not matched to an installed program (Windows records no install folder that contains it).') }
         $out.Add((New-DWXSection 'Installed program' $belongs))
-    } elseif ($null -eq $Software) { $out.Add((New-DWXSection 'Installed program' @('Open the Software tab once to see which installed program this belongs to and whether it has an update.'))) }
+    } elseif ($null -eq $Software -and -not $pkName) { $out.Add((New-DWXSection 'Installed program' @('Open the Software tab once to see which installed program this belongs to and whether it has an update.'))) }
     if ($path) { $out.Add((New-DWXSection 'Where it is' @($path))) }
     return @($out | Where-Object { $_ })
 }

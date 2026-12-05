@@ -1,1 +1,1 @@
-Round 19: candidate with the Software and What's running side panels.
+Round 19b: candidate with the owner feedback fixes (packages, Not identified, collapse redraw, winget links, Jabra redirects).

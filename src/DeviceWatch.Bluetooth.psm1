@@ -80,7 +80,10 @@ function Get-DeviceWatchBluetoothFromPnp {
  [CmdletBinding()]
  param([byte[]]$IdentityKey,[int]$StaleDays=14)
  try {
-  $devs=@(Get-PnpDevice -Class Bluetooth -ErrorAction Stop | Where-Object {[string]$_.InstanceId -match '^(?i)(BTHENUM|BTHLE)\\DEV_'})
+  $allBt=@(Get-PnpDevice -Class Bluetooth -ErrorAction Stop)
+  # Counts by enumerator only (BTHENUM=12, USB=1...), for the activity log: shows why no paired device was found.
+  $enumCounts=(@($allBt | Group-Object {([string]$_.InstanceId -split '\\')[0].ToUpperInvariant()} | Sort-Object Name | ForEach-Object {$_.Name+'='+$_.Count}) -join ', ')
+  $devs=@($allBt | Where-Object {[string]$_.InstanceId -match '^(?i)(BTHENUM|BTHLE)\\DEV_'})
   $records=foreach ($d in $devs) {
    $props=@(Get-PnpDeviceProperty -InstanceId $d.InstanceId -KeyName @('DEVPKEY_Device_ContainerId','{2BD67D8B-8BEB-48D5-87E0-6CDA3428040A} 11') -ErrorAction SilentlyContinue)
    $cont=@($props | Where-Object {[string]$_.KeyName -eq 'DEVPKEY_Device_ContainerId'} | ForEach-Object {[string]$_.Data})
@@ -88,7 +91,7 @@ function Get-DeviceWatchBluetoothFromPnp {
    [pscustomobject]@{ContainerId=$(if ($cont.Count) {$cont[0]} else {''});Name=[string]$d.FriendlyName;LastConnected=$(if ($lastp.Count) {$lastp[0]} else {$null})}
   }
   $recs=@($records)
-  return [pscustomobject]@{Complete=$true;Devices=$devs.Count;WithTime=@($recs | Where-Object {$null -ne $_.LastConnected}).Count;States=@(ConvertTo-DWBluetoothPnpStates -Devices $recs -IdentityKey $IdentityKey -StaleDays $StaleDays)}
- } catch {return [pscustomobject]@{Complete=$false;Devices=0;WithTime=0;States=@()}}
+  return [pscustomobject]@{Complete=$true;Enumerators=$enumCounts;Devices=$devs.Count;WithTime=@($recs | Where-Object {$null -ne $_.LastConnected}).Count;States=@(ConvertTo-DWBluetoothPnpStates -Devices $recs -IdentityKey $IdentityKey -StaleDays $StaleDays)}
+ } catch {return [pscustomobject]@{Complete=$false;Enumerators='';Devices=0;WithTime=0;States=@()}}
 }
 Export-ModuleMember -Function Get-DeviceWatchPairedBluetooth,ConvertTo-DWBluetoothStates,ConvertTo-DWBluetoothPnpStates,Get-DeviceWatchBluetoothFromPnp

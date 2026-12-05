@@ -8,6 +8,7 @@
 # Privacy: command-line arguments (which can hold private paths or tokens) are never read; the log gets counts only.
 Set-StrictMode -Version 2.0
 Import-Module (Join-Path $PSScriptRoot 'DeviceWatch.ActivityLog.psm1')
+Import-Module (Join-Path $PSScriptRoot 'DeviceWatch.Software.psm1')   # install folders: which program a running file belongs to
 function Get-DWRValue($o, [string]$n, $d = '') { if ($null -ne $o) { $p = $o.PSObject.Properties[$n]; if ($p -and $null -ne $p.Value) { return $p.Value } }; return $d }
 function Get-DWExecutablePath([string]$Command) {
     # The program file a startup command or service runs ("C:\x\y.exe" -arg, C:\x\y.exe /arg, rundll32 x.dll,Entry).
@@ -19,7 +20,38 @@ function Get-DWExecutablePath([string]$Command) {
     return ($c -split '\s+')[0]
 }
 function Get-DWRunValue($o, [string]$n) { if ($null -eq $o) { return '' }; $p = $o.PSObject.Properties[$n]; if ($null -eq $p -or $null -eq $p.Value) { return '' }; return $p.Value }
-function Get-DWSignatureInfo([string]$Path, [hashtable]$Cache) {
+function Get-DWPackageIndex {
+    # App packages for this user (Microsoft Store and Windows' own apps): full name -> signature kind, and the Start
+    # menu name of each package family. Best effort: an empty index only means names come from the manifest.
+    $ix = @{ Kind = @{}; Start = @{} }
+    try { foreach ($p in @(Get-AppxPackage -ErrorAction Stop)) { $ix.Kind[([string]$p.PackageFullName).ToLowerInvariant()] = [string]$p.SignatureKind } } catch {}
+    try { foreach ($a in @(Get-StartApps -ErrorAction Stop)) { $id = [string]$a.AppID; $i = $id.IndexOf('!'); if ($i -gt 0) { $fam = $id.Substring(0, $i).ToLowerInvariant(); if (-not $ix.Start.ContainsKey($fam)) { $ix.Start[$fam] = [string]$a.Name } } } } catch {}
+    return $ix
+}
+function Get-DWPackageInfo([string]$Path, $Index) {
+    # A program inside an app package (C:\Program Files\WindowsApps\<package>\..., C:\Windows\SystemApps\...).
+    # The package, not each file inside it, carries the signature; its manifest names the app and its publisher.
+    $m = [regex]::Match([string]$Path, '(?i)^(.*\\(WindowsApps|SystemApps)\\([^\\]+))\\')
+    if (-not $m.Success) { return $null }
+    $root = $m.Groups[1].Value; $full = $m.Groups[3].Value; $sys = $m.Groups[2].Value -eq 'SystemApps'
+    $name = ''; $pub = ''; $ver = ''; $idName = ''
+    try {
+        $x = New-Object Xml.XmlDocument; $x.Load((Join-Path $root 'AppxManifest.xml'))
+        $idn = $x.SelectSingleNode("/*[local-name()='Package']/*[local-name()='Identity']")
+        if ($idn) { $idName = [string]$idn.GetAttribute('Name'); $ver = [string]$idn.GetAttribute('Version') }
+        $dn = $x.SelectSingleNode("/*[local-name()='Package']/*[local-name()='Properties']/*[local-name()='DisplayName']"); if ($dn) { $name = ([string]$dn.InnerText).Trim() }
+        $pn = $x.SelectSingleNode("/*[local-name()='Package']/*[local-name()='Properties']/*[local-name()='PublisherDisplayName']"); if ($pn) { $pub = ([string]$pn.InnerText).Trim() }
+    } catch {}
+    $parts = $full -split '_'
+    if (-not $idName) { $idName = $parts[0] }
+    if (-not $ver -and $parts.Count -gt 1) { $ver = $parts[1] }
+    $family = if ($parts.Count -ge 2) { ($idName + '_' + $parts[-1]).ToLowerInvariant() } else { '' }
+    if (-not $name -or $name -like 'ms-resource:*') { $name = if ($Index -and $family -and $Index.Start.ContainsKey($family)) { $Index.Start[$family] } else { ($idName -replace '^[0-9A-F]{4,}\.', '') } }
+    if ($pub -like 'ms-resource:*') { $pub = '' }
+    $kind = if ($Index -and $Index.Kind.ContainsKey($full.ToLowerInvariant())) { $Index.Kind[$full.ToLowerInvariant()] } elseif ($sys) { 'System' } else { 'Store' }
+    [pscustomobject]@{ Name = $name; Publisher = $pub; Version = $ver; Kind = $kind; FullName = $full }
+}
+function Get-DWSignatureInfo([string]$Path, [hashtable]$Cache, $PackageIndex = $null) {
     # Signer and status for a file, cached by path (signature checks are the slow part).
     if (-not $Path) { return [pscustomobject]@{ Status = 'NoFile'; Signer = ''; Company = ''; Description = ''; Product = ''; ProductVersion = '' } }
     $k = $Path.ToLowerInvariant(); if ($Cache.ContainsKey($k)) { return $Cache[$k] }
@@ -31,24 +63,38 @@ function Get-DWSignatureInfo([string]$Path, [hashtable]$Cache) {
         try { $sig = Get-AuthenticodeSignature -LiteralPath $Path -ErrorAction Stop; $status = [string]$sig.Status; if ($sig.SignerCertificate) { $signer = ([regex]::Match([string]$sig.SignerCertificate.Subject, 'CN="?([^,"]+)')).Groups[1].Value } } catch {}
         $r = [pscustomobject]@{ Status = $status; Signer = $signer; Company = $company.Trim(); Description = $fd; Product = $fp; ProductVersion = $fv }
     }
+    if ($r.Status -ne 'Missing') {
+        $pk = Get-DWPackageInfo $Path $PackageIndex
+        if ($pk -and $pk.Kind -ne 'None') {
+            $r = [pscustomobject]@{ Status = 'Package'; Signer = $(if ($pk.Publisher) { $pk.Publisher } elseif ($r.Company) { $r.Company } else { '' }); Company = $r.Company; Description = $r.Description; Product = $r.Product; ProductVersion = $r.ProductVersion; PackageName = $pk.Name; PackageVersion = $pk.Version; PackageKind = $(if ($pk.Kind -eq 'System') { 'System' } else { 'Store' }) }
+        }
+    }
     $Cache[$k] = $r; return $r
 }
 function Get-DWRunningFlags([string]$Path, $Sig, [string[]]$InstallFolders) {
     $f = New-Object 'System.Collections.Generic.List[string]'
     if ($Sig.Status -eq 'Missing') { $f.Add('Missing file') }
-    elseif ($Sig.Status -notin @('Valid', 'Unknown')) { $f.Add('Unsigned') }
+    elseif ($Sig.Status -notin @('Valid', 'Unknown', 'Package')) { $f.Add('Unsigned') }
     if ($Path -match '(?i)\\(Temp|Downloads)\\|\\AppData\\Local\\Temp\\|\\Windows\\Temp\\') { $f.Add('Unusual place') }
+    # 0.10 (owner request): say so when Watch Dudu cannot tell what something is - no valid signature, not an app
+    # package, the file names no maker of its own (or only repeats its own name), and no installed program owns its folder.
+    if ($Path -and $Sig.Status -notin @('Valid', 'Package', 'Missing', 'NoFile')) {
+        $stem = [IO.Path]::GetFileNameWithoutExtension($Path); $co = ([string](Get-DWRunValue $Sig 'Company')).Trim(); $de = ([string](Get-DWRunValue $Sig 'Description')).Trim()
+        $owned = $false; $lp = $Path.ToLowerInvariant(); foreach ($fo in @($InstallFolders)) { if ($fo -and $lp.StartsWith($fo)) { $owned = $true; break } }
+        if (-not $owned -and (-not $co -or $co -eq $stem -or $co -eq $de)) { $f.Add('Not identified') }
+    }
     return @($f.ToArray())
 }
 function Test-DWMicrosoftItem($Sig, [string]$Path) {
     # Windows' own files. Drivers that Microsoft signs for other makers (the "Hardware Compatibility Publisher") are not
     # Microsoft's: their file's company name says whose they are.
     if ($Sig.Signer -match '(?i)Hardware Compatibility Publisher') { return ($Sig.Company -match '^(?i)Microsoft') }
+    if ($Sig.Status -eq 'Package') { return ($Sig.Signer -match '^(?i)Microsoft') }
     return ($Sig.Signer -match '^(?i)Microsoft (Windows( Publisher| Production PCA.*)?|Corporation)$' -or ($Sig.Status -eq 'Valid' -and $Sig.Company -match '^(?i)Microsoft') -or $Path -match '(?i)^[A-Z]:\\Windows\\(System32|SysWOW64)\\(?!drivers\\)[^\\]+$')
 }
 function New-DWRunningItem([string]$Kind, [string]$Name, [string]$Path, $Sig, [string[]]$InstallFolders, [hashtable]$Extra = @{}) {
-    $maker = if ($Sig.Signer -match '(?i)Hardware Compatibility Publisher' -and $Sig.Company) { $Sig.Company + ' (driver signed by Microsoft)' } elseif ($Sig.Signer) { $Sig.Signer } elseif ($Sig.Company) { $Sig.Company + ' (not signed)' } else { 'Unknown maker' }
-    $h = [ordered]@{ Kind = $Kind; Name = $Name; Path = $Path; Maker = $maker; Signature = [string]$Sig.Status; Flags = @(Get-DWRunningFlags $Path $Sig $InstallFolders); Microsoft = (Test-DWMicrosoftItem $Sig $Path); Description = [string](Get-DWRunValue $Sig 'Description'); Product = [string](Get-DWRunValue $Sig 'Product'); ProductVersion = [string](Get-DWRunValue $Sig 'ProductVersion') }
+    $maker = if ($Sig.Status -eq 'Package') { $(if ($Sig.Signer) { $Sig.Signer } else { 'Unknown publisher' }) + $(if ([string](Get-DWRunValue $Sig 'PackageKind') -eq 'System') { ' (Windows app package)' } else { ' (Microsoft Store app)' }) } elseif ($Sig.Signer -match '(?i)Hardware Compatibility Publisher' -and $Sig.Company) { $Sig.Company + ' (driver signed by Microsoft)' } elseif ($Sig.Signer) { $Sig.Signer } elseif ($Sig.Company) { $Sig.Company + ' (not signed)' } else { 'Unknown maker' }
+    $h = [ordered]@{ Kind = $Kind; Name = $Name; Path = $Path; Maker = $maker; Signature = [string]$Sig.Status; Flags = @(Get-DWRunningFlags $Path $Sig $InstallFolders); Microsoft = (Test-DWMicrosoftItem $Sig $Path); PackageName = [string](Get-DWRunValue $Sig 'PackageName'); PackageVersion = [string](Get-DWRunValue $Sig 'PackageVersion'); PackageKind = [string](Get-DWRunValue $Sig 'PackageKind'); Description = [string](Get-DWRunValue $Sig 'Description'); Product = [string](Get-DWRunValue $Sig 'Product'); ProductVersion = [string](Get-DWRunValue $Sig 'ProductVersion') }
     foreach ($k in $Extra.Keys) { $h[$k] = $Extra[$k] }
     [pscustomobject]$h
 }
@@ -81,6 +127,8 @@ function Get-DeviceWatchRunning {
     [CmdletBinding()]
     param([string[]]$InstallFolders = @(), [hashtable]$ProgressState = @{})
     $sw = [Diagnostics.Stopwatch]::StartNew(); $cache = @{}
+    $pix = Get-DWPackageIndex
+    if (-not @($InstallFolders).Count) { try { $InstallFolders = @(Get-DeviceWatchInstalledSoftware | ForEach-Object { [string]$_.InstallLocation } | Where-Object { $_ }) } catch {} }
     $folders = @($InstallFolders | Where-Object { $_ -and $_.Length -gt 12 } | ForEach-Object { $_.ToLowerInvariant().TrimEnd('\') + '\' } | Select-Object -Unique)
     $items = New-Object 'System.Collections.Generic.List[object]'
     if ($ProgressState) { $ProgressState['Phase'] = 'Reading running programs...' }
@@ -92,17 +140,21 @@ function Get-DeviceWatchRunning {
         $g = $byPath[$k]; $first = $g[0]; $path = ''; try { $path = [string]$first.Path } catch {}
         $mem = 0L; foreach ($p in $g) { try { $mem += [long]$p.WorkingSet64 } catch {} }
         if (-not $path) { $items.Add([pscustomobject]@{ Kind = 'Program'; Name = $first.ProcessName; Path = ''; Maker = 'Windows or another user (details need administrator rights)'; Signature = 'NotRead'; Flags = @(); Microsoft = $true; Count = $g.Count; MemoryMB = [int]($mem / 1MB) }); continue }
-        $sig = Get-DWSignatureInfo $path $cache
-        $desc = ''; try { $desc = [string]$first.MainModule.FileVersionInfo.FileDescription } catch {}
-        $items.Add((New-DWRunningItem 'Program' $(if ($desc) { $desc } else { $first.ProcessName }) $path $sig $folders @{ Count = $g.Count; MemoryMB = [int]($mem / 1MB) }))
+        $sig = Get-DWSignatureInfo $path $cache $pix
+        # A blank description (" ") is no name: then the package's app name, else the file name.
+        $desc = ([string](Get-DWRunValue $sig 'Description')).Trim()
+        $pname = [string](Get-DWRunValue $sig 'PackageName')
+        $nm = if ($pname) { $pname } elseif ($desc) { $desc } else { [IO.Path]::GetFileNameWithoutExtension($path) }
+        if (-not $nm) { $nm = $first.ProcessName }
+        $items.Add((New-DWRunningItem 'Program' $nm $path $sig $folders @{ Count = $g.Count; MemoryMB = [int]($mem / 1MB) }))
     }
     if ($ProgressState) { $ProgressState['Phase'] = 'Reading startup items...' }
-    foreach ($s in @(Get-DWStartupItems)) { $path = Get-DWExecutablePath $s.Command; $sig = Get-DWSignatureInfo $path $cache; $items.Add((New-DWRunningItem 'Startup' $s.Name $path $sig $folders @{ Where = $s.Where })) }
+    foreach ($s in @(Get-DWStartupItems)) { $path = Get-DWExecutablePath $s.Command; $sig = Get-DWSignatureInfo $path $cache $pix; $items.Add((New-DWRunningItem 'Startup' $s.Name $path $sig $folders @{ Where = $s.Where })) }
     if ($ProgressState) { $ProgressState['Phase'] = 'Reading services and drivers...' }
     try {
         foreach ($svc in @(Get-CimInstance Win32_Service -ErrorAction Stop)) {
             $path = Get-DWExecutablePath ([string]$svc.PathName); if ($path -match '(?i)\\svchost\.exe$') { continue }
-            $sig = Get-DWSignatureInfo $path $cache
+            $sig = Get-DWSignatureInfo $path $cache $pix
             if ((Test-DWMicrosoftItem $sig $path) -and $sig.Status -ne 'Missing') { continue }
             $items.Add((New-DWRunningItem 'Service' ([string]$svc.DisplayName) $path $sig $folders @{ State = [string]$svc.State; StartMode = [string]$svc.StartMode }))
         }
@@ -111,7 +163,7 @@ function Get-DeviceWatchRunning {
         foreach ($drv in @(Get-CimInstance Win32_SystemDriver -Filter "State='Running'" -ErrorAction Stop)) {
             $path = Get-DWExecutablePath ([string]$drv.PathName); if ($path -match '^\\\?\?\\') { $path = $path.Substring(4) }
             if ($path -match '(?i)^\\SystemRoot\\') { $path = Join-Path $env:SystemRoot $path.Substring(12) }
-            $sig = Get-DWSignatureInfo $path $cache
+            $sig = Get-DWSignatureInfo $path $cache $pix
             if (Test-DWMicrosoftItem $sig $path) { continue }
             $items.Add((New-DWRunningItem 'Driver' ([string]$drv.DisplayName) $path $sig $folders @{ State = 'Running' }))
         }
@@ -161,4 +213,4 @@ function ConvertTo-DWRunningReport {
     }
     return $sb.ToString()
 }
-Export-ModuleMember -Function Get-DWExecutablePath, Get-DWRunningFlags, Get-DeviceWatchRunning, Get-DWStartupItems, Protect-DWRunningPath, ConvertTo-DWRunningReport
+Export-ModuleMember -Function Get-DWPackageInfo, Get-DWExecutablePath, Get-DWRunningFlags, Get-DeviceWatchRunning, Get-DWStartupItems, Protect-DWRunningPath, ConvertTo-DWRunningReport
