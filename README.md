@@ -19,6 +19,15 @@ DeviceWatch does not universally compare the latest firmware across manufacturer
 
 DeviceWatch reports results and opens supported official pages or Windows Update settings. It does not install drivers, flash firmware, buy upgrades or run selected portable executables. Check the named source's compatibility and installation instructions.
 
+## Version 0.10 (development)
+
+- **Theme:** System (follows Windows), Light or Dark, top right.
+- **Filters:** All, Updates available, Unable to verify or Up to date, plus "Hide up to date" (remembered).
+- **Software tab:** the programs Windows lists as installed, which are running now, and the updates Windows Package Manager (winget) knows about. DeviceWatch only asks winget for its list; it never installs anything or accepts winget's terms for you. Virtual drivers that programs installed are listed here too.
+- **Diagnostics tab:** a local activity log (last 10 sessions) with "Copy diagnostics". Personal names, paths, serials and hardware IDs are removed, and nothing is sent anywhere.
+- **Add device:** for devices Windows cannot see (RME network units). You enter the installed firmware version; DeviceWatch checks RME's downloads page.
+- Windows' own software parts are filed with the internal components; NVIDIA HDMI audio shows as included with the graphics driver; old Bluetooth pairings are grouped under "Old or disconnected devices", with a link to Windows Bluetooth settings to remove them.
+
 ## Results and preferences
 
 Windows update offers retain the original title; a separate version number may be unavailable. Unknown versions, unavailable sources and cancelled checks remain distinct from a successful check with no offer.

@@ -1,1 +1,1 @@
-Release 0.9 candidate (G44 minor corrections): replay with provenance enforced, compared with the 0.6 baseline run 46320222976.
+Round 18 (0.10 owner requirements): replay with provenance enforced, compared with the 0.6 baseline run 46320222976.
