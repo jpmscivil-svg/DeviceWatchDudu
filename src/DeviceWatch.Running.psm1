@@ -15,7 +15,7 @@ function Get-DWExecutablePath([string]$Command) {
     if (-not $c) { return '' }
     if ($c.StartsWith('"')) { $e = $c.IndexOf('"', 1); if ($e -gt 1) { return $c.Substring(1, $e - 1) } }
     $m = [regex]::Match($c, '(?i)^(.+?\.(exe|dll|sys|com|bat|cmd|ps1|vbs|lnk|scr))(?=\s|,|$)')
-    if ($m.Success) { $p = $m.Groups[1].Value; if ($p -match '(?i)\\rundll32\.exe$') { $d = [regex]::Match($c, '(?i)rundll32(?:\.exe)?\s+"?([^",]+\.dll)'); if ($d.Success) { return $d.Groups[1].Value } }; return $p }
+    if ($m.Success) { $p = $m.Groups[1].Value; if ($p -match '(?i)(^|\\)rundll32\.exe$') { $d = [regex]::Match($c, '(?i)rundll32(?:\.exe)?\s+"?([^",]+\.dll)'); if ($d.Success) { return $d.Groups[1].Value } }; return $p }
     return ($c -split '\s+')[0]
 }
 function Get-DWSignatureInfo([string]$Path, [hashtable]$Cache) {

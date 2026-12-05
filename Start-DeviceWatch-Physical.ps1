@@ -245,7 +245,8 @@ $c.SoftwareRefresh.Add_Click({if (-not $script:synthetic) {LoadSoftware $false}}
 $c.SoftwareList.Add_SelectionChanged({$c.SoftwareGroupBtn.IsEnabled=($null -ne $c.SoftwareList.SelectedItem)})
 $c.SoftwareGroupBtn.Add_Click({$it=$c.SoftwareList.SelectedItem;if ($null -eq $it) {return};$choice=ShowChoiceDialog ('Move "'+$it.Name+'" to:') @(Get-DeviceWatchSoftwareGroupNames) $it.Group;if (-not $choice -or $choice -eq $it.Group) {return}
  $g=[ordered]@{};$old=$script:settings.SoftwareGroups;if ($old -is [Collections.IDictionary]) {foreach ($k in @($old.Keys)) {$g[[string]$k]=[string]$old[$k]}};$g[[string]$it.Name]=$choice;$script:settings.SoftwareGroups=$g;SaveSettings
- foreach ($x in @($script:state.Software.Items)) {if ($x.Name -eq $it.Name) {$x.Group=$choice}};Write-DWActivity -Area 'software' -Level 'Detail' -Message ('Program moved to '+$choice);RebuildSoftware})$c.SoftwareCheck.Add_Click({if (-not $script:synthetic) {LoadSoftware $true}})
+ foreach ($x in @($script:state.Software.Items)) {if ($x.Name -eq $it.Name) {$x.Group=$choice}};Write-DWActivity -Area 'software' -Level 'Detail' -Message ('Program moved to '+$choice);RebuildSoftware})
+$c.SoftwareCheck.Add_Click({if (-not $script:synthetic) {LoadSoftware $true}})
 $swTimer=New-Object Windows.Threading.DispatcherTimer;$swTimer.Interval=[TimeSpan]::FromMilliseconds(200);$swTimer.Add_Tick({$swTimer.Stop();RebuildSoftware});$c.SoftwareSearch.Add_TextChanged({$swTimer.Stop();$swTimer.Start()})
 $c.SoftwareOnlyUpdates.Add_Checked({RebuildSoftware});$c.SoftwareOnlyUpdates.Add_Unchecked({RebuildSoftware});$c.SoftwareOnlyRunning.Add_Checked({RebuildSoftware});$c.SoftwareOnlyRunning.Add_Unchecked({RebuildSoftware})
 # ---------------- 0.10 Diagnostics tab ----------------
