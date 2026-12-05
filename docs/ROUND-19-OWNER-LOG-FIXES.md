@@ -48,6 +48,7 @@ change what the app says, or how it reaches that answer.
   - Groups come from name and publisher rules. The owner can move a program ("Change group…"), and that choice is saved by program name and wins.
   - Test C-010-19.
 - **Hide up to date** moved to the tick-box row under the main filter buttons.
+- **Collapse all / Expand all** (owner request) on the devices, Software and What's running lists. Groups now notify the list when opened or closed, so no rebuild is needed.
 
 ## 3. Verification (candidate head on `dev/gpt-0.7`)
 

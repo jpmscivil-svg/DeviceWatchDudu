@@ -1,1 +1,1 @@
-Round 19: candidate with the What's running export (Copy list / Save list).
+Round 19: candidate with Copy list / Save list and Collapse all / Expand all.
