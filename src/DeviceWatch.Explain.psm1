@@ -28,6 +28,66 @@ $script:FlagText = @{
     'Not identified' = 'Not identified: Watch Dudu cannot tell what this is. It has no valid digital signature, it is not an app package, its file names no maker of its own, and no installed program owns its folder. That does not make it harmful, but check it: "Look it up online" searches for its file name, and a Microsoft Defender scan checks the file itself.'
 }
 
+# 0.10 (owner feedback): a path usually says what something belongs to - the maker's folder, the program, sometimes the
+# device (...\Mouse\ROG STRIX CARRY\...). These helpers read that story from the path; they guess nothing else.
+$script:DeviceWords = '^(?i)(mouse|mice|keyboard|keyboards|headset|headsets|headphones?|keypad|monitor|monitors|webcam|camera|controller|gamepad|printer|printers|speaker|speakers|microphone|mic|dock|docking|tablet|pen|wheel|joystick|router|charger)$'
+function Get-DWXPathParts([string]$Path) {
+    if (-not $Path) { return @() }
+    $p = $Path -replace '^(?i)[A-Z]:\\(Program Files( \(x86\))?|ProgramData|Windows\\System32\\DriverStore\\FileRepository)\\', '' -replace '^(?i)[A-Z]:\\Users\\[^\\]+\\AppData\\(Local|Roaming|LocalLow)\\', '' -replace '^(?i)[A-Z]:\\', ''
+    $parts = @($p -split '\\' | Where-Object { $_ })
+    if ($parts.Count) { $parts = @($parts[0..([Math]::Max(0, $parts.Count - 2))]) }   # folders only
+    if (@($p -split '\\' | Where-Object { $_ }).Count -le 1) { return @() }
+    return $parts
+}
+function Get-DWXDeviceHint([string]$Path) {
+    $parts = @(Get-DWXPathParts $Path)
+    for ($i = 0; $i -lt $parts.Count; $i++) { if ($parts[$i] -match $script:DeviceWords) { return (@($parts[$i..([Math]::Min($i + 1, $parts.Count - 1))]) -join ' > ') } }
+    return ''
+}
+function Get-DWXHowTo($Item) {
+    # Where to turn it off or remove it yourself. Watch Dudu itself never changes any of these.
+    $kind = [string](Get-DWXValue $Item 'Kind'); $name = [string](Get-DWXValue $Item 'Name'); $missing = @(Get-DWXValue $Item 'Flags' @()) -contains 'Missing file'
+    $l = @()
+    if ($missing) { $l += 'It points to a file that no longer exists, so switching it off or deleting it cannot break anything.' }
+    switch ($kind) {
+        'Startup' {
+            $tn = [string](Get-DWXValue $Item 'TaskName'); $tp = [string](Get-DWXValue $Item 'TaskPath'); $rk = [string](Get-DWXValue $Item 'Registry'); $sc = [string](Get-DWXValue $Item 'Shortcut')
+            if ($tn) {
+                $folder = (@(($tp -split '\\') | Where-Object { $_ }) -join ' > ')
+                $l += ('It is a scheduled task. Open Task Scheduler (button below) > Task Scheduler Library' + $(if ($folder) { ' > ' + $folder } else { '' }) + ', right-click "' + $tn + '" and choose Disable (you can turn it back on) or Delete.')
+            } elseif ($rk) {
+                $l += ('Turn it off in Startup apps settings (button below): switch off "' + $name + '".' + $(if ($missing) { ' Windows sometimes hides entries whose file is gone; then remove it in Registry Editor: ' + $rk + ', delete the value "' + [string](Get-DWXValue $Item 'ValueName' $name) + '".' } else { '' }))
+            } elseif ($sc) {
+                $l += ('It is a shortcut in the ' + $(if ([bool](Get-DWXValue $Item 'ShortcutAllUsers' $false)) { 'all-users ' } else { '' }) + 'Startup folder. Open Startup folder (button below) and delete "' + $sc + '".')
+            }
+        }
+        'Service' {
+            $sn = [string](Get-DWXValue $Item 'ServiceName')
+            $l += ('Open Services (button below), double-click "' + $name + '" and set Startup type to Disabled (you can set it back later).')
+            if ($missing -and $sn) { $l += ('To delete a service whose file is gone: open Terminal as administrator and run: sc.exe delete "' + $sn + '"') }
+        }
+        'Driver' { $l += 'A driver is best removed with the program or device it came with: uninstall that program in Settings > Apps > Installed apps, or remove the device in Device Manager. Do not delete driver files by hand.' }
+        'Program' { $l += 'To close it now, use Task Manager (button below). To stop it coming back, look for it under "Starts with Windows" and "Services", or uninstall the program it belongs to in Settings > Apps > Installed apps.' }
+    }
+    if ($l.Count) { $l += 'Watch Dudu shows the way; it never changes these for you.' }
+    return $l
+}
+function Get-DWXWhy($Item, [string]$Owner) {
+    # Likely reasons for each flag, from what the path and the PC show.
+    $flags = @(Get-DWXValue $Item 'Flags' @()); $path = [string](Get-DWXValue $Item 'Path'); $dev = Get-DWXDeviceHint $path; $l = @()
+    if ($flags -contains 'Missing file') {
+        $ef = [string](Get-DWXValue $Item 'ExistingFolder')
+        if ([bool](Get-DWXValue $Item 'FileFolderExists' $false)) { $l += 'Its folder is still there but the file is gone. Usually an update of the program replaced or dropped this part and left the startup entry behind.' }
+        elseif ($ef -and $ef -match '^(?i)[A-Z]:\\(Program Files( \(x86\))?|ProgramData|Users\\[^\\]+\\AppData\\(Local|Roaming))?\\?$') { $l += 'The whole program folder is gone, so the program was most likely uninstalled and left this entry behind.' }
+        elseif ($ef) { $l += ('Part of its folder is gone; ' + $ef + ' still exists. Usually the program, or an add-on of it, was removed or reorganised and left this entry behind.') }
+        if ($Owner) { $l += ('The program that owns the folder, ' + $Owner + ', is still installed, so it was an add-on or an old part of it that went.') }
+        if ($dev) { $l += ('It belongs to a device (' + $dev + '). If you no longer use that device, or its add-on was removed from the maker''s app, that explains it.') }
+    }
+    if ($flags -contains 'Unsigned' -and -not ($flags -contains 'Missing file')) { $l += 'Unsigned files are common for small tools, older programs and add-ons that makers did not bother to sign; less so for big-name software.' }
+    if ($flags -contains 'Unusual place') { $l += 'Programs run from Temp or Downloads are usually installers or updaters still running; anything else from there deserves a look.' }
+    if ($flags -contains 'Not identified') { $l += 'Nothing on this PC says what it is: no signature, no maker in the file, and no installed program owns its folder.' }
+    return $l
+}
 function Get-DWSoftwareDetail {
     # Sections for one program on the Software tab. -Running: the What's running items, when that list has been read.
     [CmdletBinding()]
@@ -82,6 +142,7 @@ function Get-DWRunningDetail {
     if ($null -eq $Item) { return @() }
     $kind = [string](Get-DWXValue $Item 'Kind'); $path = [string](Get-DWXValue $Item 'Path')
     $out = New-Object 'System.Collections.Generic.List[object]'
+    $ownerName = ''
     $flags = @(Get-DWXValue $Item 'Flags' @())
     $what = @()
     if ($flags -contains 'Not identified') { $what += 'Watch Dudu could not identify this item (see "Who made it").' }
@@ -96,6 +157,8 @@ function Get-DWRunningDetail {
         'Service' { $what += ('State: ' + [string](Get-DWXValue $Item 'State') + '; starts: ' + [string](Get-DWXValue $Item 'StartMode') + '.') }
     }
     if ([bool](Get-DWXValue $Item 'Microsoft' $false)) { $what += 'Part of Windows (signed by Microsoft).' }
+    $parts = @(Get-DWXPathParts $path); if ($parts.Count -ge 2 -and -not $pkName) { $what += ('From its folder: ' + ($parts -join ' > ') + '.') }
+    $devHint = Get-DWXDeviceHint $path; if ($devHint) { $what += ('It looks tied to a device: ' + $devHint + '.') }
     $out.Add((New-DWXSection 'What it is' $what))
     $sig = [string](Get-DWXValue $Item 'Signature'); $maker = [string](Get-DWXValue $Item 'Maker')
     $trust = @(switch ($sig) {
@@ -113,22 +176,28 @@ function Get-DWRunningDetail {
     } elseif ($null -ne $Software -and $path) {
         $own = @($Software | Where-Object { Test-DWXUnder $path ([string](Get-DWXValue $_ 'InstallLocation')) } | Sort-Object { -([string](Get-DWXValue $_ 'InstallLocation')).Length } | Select-Object -First 1)
         $belongs = if ($own.Count) {
-            $s = $own[0]
+            $s = $own[0]; $ownerName = [string]$s.Name
             @('Part of ' + [string]$s.Name + $(if ([string](Get-DWXValue $s 'Publisher')) { ' (' + [string]$s.Publisher + ')' } else { '' }) + ', version ' + [string](Get-DWXValue $s 'Installed' 'unknown') + '.',
               $(switch ([string](Get-DWXValue $s 'Status')) { 'Update available' { 'An update is listed: ' + [string]$s.Available + '. See the Software tab.' } 'No update listed' { 'Windows Package Manager lists no update for it.' } default { 'Program updates not checked yet (Software tab).' } }))
         } else { @('Not matched to an installed program (Windows records no install folder that contains it).') }
         $out.Add((New-DWXSection 'Installed program' $belongs))
     } elseif ($null -eq $Software -and -not $pkName) { $out.Add((New-DWXSection 'Installed program' @('Open the Software tab once to see which installed program this belongs to and whether it has an update.'))) }
+    $why = @(Get-DWXWhy $Item $ownerName); if ($why.Count) { $out.Add((New-DWXSection 'Why it may be like this' $why)) }
+    $how = @(Get-DWXHowTo $Item); if ($how.Count) { $out.Add((New-DWXSection 'How to stop or remove it' $how)) }
     if ($path) { $out.Add((New-DWXSection 'Where it is' @($path))) }
     return @($out | Where-Object { $_ })
 }
 function Get-DWLookupUrl($Item) {
     # A web search for the file and its maker, opened only when the owner presses "Look it up online".
     $name = [string](Get-DWXValue $Item 'Name'); $path = [string](Get-DWXValue $Item 'Path'); $file = if ($path) { [IO.Path]::GetFileName($path) } else { '' }
-    $maker = ([string](Get-DWXValue $Item 'Maker')) -replace ' \((not signed|driver signed by Microsoft)\)$', '' -replace '^Unknown maker$', ''
+    $maker = ([string](Get-DWXValue $Item 'Maker')) -replace ' \((not signed|driver signed by Microsoft|Microsoft Store app|Windows app package)\)$', '' -replace '^Unknown (maker|publisher)$', ''
     if (-not $maker) { $maker = [string](Get-DWXValue $Item 'Publisher') }
-    $q = (@($file, $name, $maker | Where-Object { $_ } | Select-Object -Unique) -join ' ').Trim()
+    # The file name, the maker (or the maker's folder) and the device the path names make the best search.
+    $parts = @(Get-DWXPathParts $path); $vendor = if ($parts.Count) { $parts[0] } else { '' }
+    $dev = (Get-DWXDeviceHint $path) -replace '^[^>]+>\s*', ''
+    $who = if ($maker) { $maker } else { $vendor }
+    $q = (@($file, $(if ($name -and $file -and $name -ne [IO.Path]::GetFileNameWithoutExtension($file)) { $name } else { '' }), $who, $dev | Where-Object { $_ } | Select-Object -Unique) -join ' ').Trim()
     if (-not $q) { return '' }
-    return 'https://www.bing.com/search?q=' + [Uri]::EscapeDataString($q + ' what is it')
+    return 'https://www.bing.com/search?q=' + [Uri]::EscapeDataString($q)
 }
 Export-ModuleMember -Function Get-DWSoftwareDetail, Get-DWRunningDetail, Get-DWLookupUrl

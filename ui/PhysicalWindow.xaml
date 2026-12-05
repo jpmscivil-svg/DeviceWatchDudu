@@ -99,7 +99,7 @@
         </Grid>
         <StackPanel Grid.Row="3" Margin="0,10,0,0">
           <TextBlock Text="Watch Dudu only shows what is loaded; it never ends, disables or deletes anything. It is not an antivirus: if something looks suspicious, run a Microsoft Defender scan." Foreground="{DynamicResource SubTextBrush}" Margin="0,0,0,8"/>
-          <WrapPanel><Button x:Name="RunningOpenFolder" Content="Open file location" IsEnabled="False"/><Button x:Name="RunningTaskManager" Content="Task Manager"/><Button x:Name="RunningStartupApps" Content="Startup apps settings"/><Button x:Name="RunningServices" Content="Services"/><Button x:Name="RunningDefender" Content="Windows Security (virus scan)"/></WrapPanel>
+          <WrapPanel><Button x:Name="RunningOpenFolder" Content="Open file location" IsEnabled="False"/><Button x:Name="RunningTaskManager" Content="Task Manager"/><Button x:Name="RunningStartupApps" Content="Startup apps settings"/><Button x:Name="RunningServices" Content="Services"/><Button x:Name="RunningTaskScheduler" Content="Task Scheduler"/><Button x:Name="RunningStartupFolder" Content="Startup folder"/><Button x:Name="RunningDefender" Content="Windows Security (virus scan)"/></WrapPanel>
         </StackPanel>
       </Grid>
     </Border>

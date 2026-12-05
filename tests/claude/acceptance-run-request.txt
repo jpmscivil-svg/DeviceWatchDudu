@@ -1,1 +1,1 @@
-Round 19b: candidate replay after the test fix.
+Round 19c: candidate with what/why/how in the What's running panel.

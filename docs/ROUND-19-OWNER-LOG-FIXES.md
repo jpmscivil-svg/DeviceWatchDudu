@@ -116,3 +116,24 @@ Commit `60d26e2` was made with a default identity (`Claude <noreply@anthropic.co
   - versions are compared only within the same branch.
 
   The extra matches are most likely Intel chipset INF devices whose driver is listed only by bare chip ID, but this needs GPT's review and a look at the owner's cards. Not exercised by the replay.
+
+## 7. Round 19c: "what is it, why, and how do I remove it"
+
+The owner showed a leftover scheduled task, "P508PowerAgent_sdk": an ASUS Armoury Crate power agent for the ROG Strix Carry mouse, whose file is gone. The side panel listed facts but not meaning, so the What's running panel now adds three things:
+
+- **What it is, from its path:** "From its folder: ASUS > ArmouryDevice > … > Mouse > ROG STRIX CARRY", plus "It looks tied to a device: Mouse > ROG STRIX CARRY" when a folder is named after a kind of device.
+- **Why it may be like this** (for flagged items), worked out from the PC:
+  - for a missing file: whether its own folder still exists, whether only part of the path exists, or whether the whole program folder is gone;
+  - whether the installed program that owns the folder is still there;
+  - which device the path points to.
+  - It also gives the usual causes of Unsigned, Unusual place and Not identified.
+- **How to stop or remove it**, exactly where to go. Watch Dudu still changes nothing itself:
+  - scheduled tasks: the Task Scheduler folder and task name (Disable or Delete);
+  - Run entries: Startup apps, and for a missing file the registry key and value;
+  - Startup-folder shortcuts: the shortcut name;
+  - services: Disabled in Services, and `sc.exe delete "<name>"` (as administrator) only when the file is gone;
+  - drivers: uninstall the program or device;
+  - programs: Task Manager or uninstall.
+- **New buttons:** Task Scheduler and Startup folder.
+- **"Look it up online"** now searches the file name, the item name, the maker (or the maker's folder) and the device the path names.
+- Test C-010-26.

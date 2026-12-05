@@ -96,27 +96,29 @@ function New-DWRunningItem([string]$Kind, [string]$Name, [string]$Path, $Sig, [s
     $maker = if ($Sig.Status -eq 'Package') { $(if ($Sig.Signer) { $Sig.Signer } else { 'Unknown publisher' }) + $(if ([string](Get-DWRunValue $Sig 'PackageKind') -eq 'System') { ' (Windows app package)' } else { ' (Microsoft Store app)' }) } elseif ($Sig.Signer -match '(?i)Hardware Compatibility Publisher' -and $Sig.Company) { $Sig.Company + ' (driver signed by Microsoft)' } elseif ($Sig.Signer) { $Sig.Signer } elseif ($Sig.Company) { $Sig.Company + ' (not signed)' } else { 'Unknown maker' }
     $h = [ordered]@{ Kind = $Kind; Name = $Name; Path = $Path; Maker = $maker; Signature = [string]$Sig.Status; Flags = @(Get-DWRunningFlags $Path $Sig $InstallFolders); Microsoft = (Test-DWMicrosoftItem $Sig $Path); PackageName = [string](Get-DWRunValue $Sig 'PackageName'); PackageVersion = [string](Get-DWRunValue $Sig 'PackageVersion'); PackageKind = [string](Get-DWRunValue $Sig 'PackageKind'); Description = [string](Get-DWRunValue $Sig 'Description'); Product = [string](Get-DWRunValue $Sig 'Product'); ProductVersion = [string](Get-DWRunValue $Sig 'ProductVersion') }
     foreach ($k in $Extra.Keys) { $h[$k] = $Extra[$k] }
+    # For a missing file: the nearest folder of its path that still exists (why it may have gone).
+    if ($Sig.Status -eq 'Missing' -and $Path) { $d = Split-Path -Parent $Path; $n = 0; while ($d -and $n -lt 8 -and -not (Test-Path -LiteralPath $d -PathType Container)) { $d = Split-Path -Parent $d; $n++ }; $h['ExistingFolder'] = [string]$d; $h['FileFolderExists'] = ($n -eq 0 -and [bool]$d) }
     [pscustomobject]$h
 }
 function Get-DWStartupItems {
     $out = New-Object 'System.Collections.Generic.List[object]'
     foreach ($k in @('HKCU:\Software\Microsoft\Windows\CurrentVersion\Run', 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Run', 'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run', 'HKCU:\Software\Microsoft\Windows\CurrentVersion\RunOnce', 'HKLM:\Software\Microsoft\Windows\CurrentVersion\RunOnce')) {
         try { $p = Get-ItemProperty -LiteralPath $k -ErrorAction Stop } catch { continue }
-        foreach ($v in $p.PSObject.Properties) { if ($v.Name -like 'PS*') { continue }; $out.Add([pscustomobject]@{ Name = $v.Name; Command = [string]$v.Value; Where = $(if ($k -like 'HKCU:*') { 'Startup (this user)' } else { 'Startup (all users)' }) }) }
+        foreach ($v in $p.PSObject.Properties) { if ($v.Name -like 'PS*') { continue }; $out.Add([pscustomobject]@{ Name = $v.Name; Command = [string]$v.Value; Where = $(if ($k -like 'HKCU:*') { 'Startup (this user)' } else { 'Startup (all users)' }); Registry = ($k -replace '^HKCU:', 'HKEY_CURRENT_USER' -replace '^HKLM:', 'HKEY_LOCAL_MACHINE'); ValueName = $v.Name }) }
     }
     foreach ($dir in @([Environment]::GetFolderPath('Startup'), [Environment]::GetFolderPath('CommonStartup'))) {
         if (-not $dir -or -not (Test-Path -LiteralPath $dir)) { continue }
         foreach ($f in @(Get-ChildItem -LiteralPath $dir -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne 'desktop.ini' })) {
             $target = $f.FullName
             if ($f.Extension -eq '.lnk') { try { $sh = New-Object -ComObject WScript.Shell; $target = [string]$sh.CreateShortcut($f.FullName).TargetPath } catch {} }
-            $out.Add([pscustomobject]@{ Name = [IO.Path]::GetFileNameWithoutExtension($f.Name); Command = $target; Where = 'Startup folder' })
+            $out.Add([pscustomobject]@{ Name = [IO.Path]::GetFileNameWithoutExtension($f.Name); Command = $target; Where = 'Startup folder'; Shortcut = $f.Name; ShortcutAllUsers = ($dir -eq [Environment]::GetFolderPath('CommonStartup')) })
         }
     }
     try {
         foreach ($t in @(Get-ScheduledTask -ErrorAction Stop | Where-Object { $_.State -ne 'Disabled' -and [string]$_.TaskPath -notlike '\Microsoft\*' })) {
             $logon = @($t.Triggers | Where-Object { $_.CimClass.CimClassName -in @('MSFT_TaskLogonTrigger', 'MSFT_TaskBootTrigger') }).Count
             if (-not $logon) { continue }
-            foreach ($a in @($t.Actions | Where-Object { $_.CimClass.CimClassName -eq 'MSFT_TaskExecAction' })) { $out.Add([pscustomobject]@{ Name = [string]$t.TaskName; Command = [string]$a.Execute; Where = 'Scheduled task at log-on/start' }) }
+            foreach ($a in @($t.Actions | Where-Object { $_.CimClass.CimClassName -eq 'MSFT_TaskExecAction' })) { $out.Add([pscustomobject]@{ Name = [string]$t.TaskName; Command = [string]$a.Execute; Where = 'Scheduled task at log-on/start'; TaskName = [string]$t.TaskName; TaskPath = [string]$t.TaskPath }) }
         }
     } catch {}
     @($out.ToArray())
@@ -149,14 +151,14 @@ function Get-DeviceWatchRunning {
         $items.Add((New-DWRunningItem 'Program' $nm $path $sig $folders @{ Count = $g.Count; MemoryMB = [int]($mem / 1MB) }))
     }
     if ($ProgressState) { $ProgressState['Phase'] = 'Reading startup items...' }
-    foreach ($s in @(Get-DWStartupItems)) { $path = Get-DWExecutablePath $s.Command; $sig = Get-DWSignatureInfo $path $cache $pix; $items.Add((New-DWRunningItem 'Startup' $s.Name $path $sig $folders @{ Where = $s.Where })) }
+    foreach ($s in @(Get-DWStartupItems)) { $path = Get-DWExecutablePath $s.Command; $sig = Get-DWSignatureInfo $path $cache $pix; $ex = @{ Where = $s.Where }; foreach ($pn in @('Registry', 'ValueName', 'Shortcut', 'ShortcutAllUsers', 'TaskName', 'TaskPath')) { if ($s.PSObject.Properties[$pn]) { $ex[$pn] = $s.$pn } }; $items.Add((New-DWRunningItem 'Startup' $s.Name $path $sig $folders $ex)) }
     if ($ProgressState) { $ProgressState['Phase'] = 'Reading services and drivers...' }
     try {
         foreach ($svc in @(Get-CimInstance Win32_Service -ErrorAction Stop)) {
             $path = Get-DWExecutablePath ([string]$svc.PathName); if ($path -match '(?i)\\svchost\.exe$') { continue }
             $sig = Get-DWSignatureInfo $path $cache $pix
             if ((Test-DWMicrosoftItem $sig $path) -and $sig.Status -ne 'Missing') { continue }
-            $items.Add((New-DWRunningItem 'Service' ([string]$svc.DisplayName) $path $sig $folders @{ State = [string]$svc.State; StartMode = [string]$svc.StartMode }))
+            $items.Add((New-DWRunningItem 'Service' ([string]$svc.DisplayName) $path $sig $folders @{ State = [string]$svc.State; StartMode = [string]$svc.StartMode; ServiceName = [string]$svc.Name }))
         }
     } catch { Write-DWActivity -Area 'running' -Level 'Warn' -Message 'Services could not be read.' -ErrorRecord $_ }
     try {
