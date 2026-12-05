@@ -100,25 +100,35 @@ function New-DWRunningItem([string]$Kind, [string]$Name, [string]$Path, $Sig, [s
     if ($Sig.Status -eq 'Missing' -and $Path) { $d = Split-Path -Parent $Path; $n = 0; while ($d -and $n -lt 8 -and -not (Test-Path -LiteralPath $d -PathType Container)) { $d = Split-Path -Parent $d; $n++ }; $h['ExistingFolder'] = [string]$d; $h['FileFolderExists'] = ($n -eq 0 -and [bool]$d) }
     [pscustomobject]$h
 }
+function Get-DWStartupApproved([string]$Hive, [string]$Leaf) {
+    # Windows' own on/off switch for startup entries (Settings > Apps > Startup, Task Manager > Startup apps): a binary
+    # value per entry whose first byte is even when the entry is on and odd when the owner switched it off.
+    $m = @{}
+    try { $p = Get-ItemProperty -LiteralPath ($Hive + '\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\' + $Leaf) -ErrorAction Stop } catch { return $m }
+    foreach ($v in $p.PSObject.Properties) { if ($v.Name -like 'PS*') { continue }; $b = $v.Value -as [byte[]]; if ($b -and $b.Length) { $m[$v.Name] = (($b[0] % 2) -eq 0) } }
+    return $m
+}
 function Get-DWStartupItems {
     $out = New-Object 'System.Collections.Generic.List[object]'
+    $approved = @{ 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' = (Get-DWStartupApproved 'HKCU:' 'Run'); 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Run' = (Get-DWStartupApproved 'HKLM:' 'Run'); 'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run' = (Get-DWStartupApproved 'HKLM:' 'Run32') }
+    $folderApproved = @{ user = (Get-DWStartupApproved 'HKCU:' 'StartupFolder'); all = (Get-DWStartupApproved 'HKLM:' 'StartupFolder') }
     foreach ($k in @('HKCU:\Software\Microsoft\Windows\CurrentVersion\Run', 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Run', 'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run', 'HKCU:\Software\Microsoft\Windows\CurrentVersion\RunOnce', 'HKLM:\Software\Microsoft\Windows\CurrentVersion\RunOnce')) {
         try { $p = Get-ItemProperty -LiteralPath $k -ErrorAction Stop } catch { continue }
-        foreach ($v in $p.PSObject.Properties) { if ($v.Name -like 'PS*') { continue }; $out.Add([pscustomobject]@{ Name = $v.Name; Command = [string]$v.Value; Where = $(if ($k -like 'HKCU:*') { 'Startup (this user)' } else { 'Startup (all users)' }); Registry = ($k -replace '^HKCU:', 'HKEY_CURRENT_USER' -replace '^HKLM:', 'HKEY_LOCAL_MACHINE'); ValueName = $v.Name }) }
+        foreach ($v in $p.PSObject.Properties) { if ($v.Name -like 'PS*') { continue }; $out.Add([pscustomobject]@{ Name = $v.Name; Command = [string]$v.Value; Where = $(if ($k -like 'HKCU:*') { 'Startup (this user)' } else { 'Startup (all users)' }); Registry = ($k -replace '^HKCU:', 'HKEY_CURRENT_USER' -replace '^HKLM:', 'HKEY_LOCAL_MACHINE'); ValueName = $v.Name; Enabled = $(if ($approved.ContainsKey($k) -and $approved[$k].ContainsKey($v.Name)) { [bool]$approved[$k][$v.Name] } else { $true }) }) }
     }
     foreach ($dir in @([Environment]::GetFolderPath('Startup'), [Environment]::GetFolderPath('CommonStartup'))) {
         if (-not $dir -or -not (Test-Path -LiteralPath $dir)) { continue }
         foreach ($f in @(Get-ChildItem -LiteralPath $dir -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne 'desktop.ini' })) {
             $target = $f.FullName
             if ($f.Extension -eq '.lnk') { try { $sh = New-Object -ComObject WScript.Shell; $target = [string]$sh.CreateShortcut($f.FullName).TargetPath } catch {} }
-            $out.Add([pscustomobject]@{ Name = [IO.Path]::GetFileNameWithoutExtension($f.Name); Command = $target; Where = 'Startup folder'; Shortcut = $f.Name; ShortcutAllUsers = ($dir -eq [Environment]::GetFolderPath('CommonStartup')) })
+            $out.Add([pscustomobject]@{ Name = [IO.Path]::GetFileNameWithoutExtension($f.Name); Command = $target; Where = 'Startup folder'; Shortcut = $f.Name; ShortcutAllUsers = ($dir -eq [Environment]::GetFolderPath('CommonStartup')); Enabled = $(if ($dir -eq [Environment]::GetFolderPath('CommonStartup')) { $fa = $folderApproved.all } else { $fa = $folderApproved.user }; if ($fa.ContainsKey($f.Name)) { [bool]$fa[$f.Name] } else { $true }) })
         }
     }
     try {
         foreach ($t in @(Get-ScheduledTask -ErrorAction Stop | Where-Object { $_.State -ne 'Disabled' -and [string]$_.TaskPath -notlike '\Microsoft\*' })) {
             $logon = @($t.Triggers | Where-Object { $_.CimClass.CimClassName -in @('MSFT_TaskLogonTrigger', 'MSFT_TaskBootTrigger') }).Count
             if (-not $logon) { continue }
-            foreach ($a in @($t.Actions | Where-Object { $_.CimClass.CimClassName -eq 'MSFT_TaskExecAction' })) { $out.Add([pscustomobject]@{ Name = [string]$t.TaskName; Command = [string]$a.Execute; Where = 'Scheduled task at log-on/start'; TaskName = [string]$t.TaskName; TaskPath = [string]$t.TaskPath }) }
+            foreach ($a in @($t.Actions | Where-Object { $_.CimClass.CimClassName -eq 'MSFT_TaskExecAction' })) { $out.Add([pscustomobject]@{ Name = [string]$t.TaskName; Command = [string]$a.Execute; Where = 'Scheduled task at log-on/start'; TaskName = [string]$t.TaskName; TaskPath = [string]$t.TaskPath; Enabled = $true }) }
         }
     } catch {}
     @($out.ToArray())
@@ -151,7 +161,7 @@ function Get-DeviceWatchRunning {
         $items.Add((New-DWRunningItem 'Program' $nm $path $sig $folders @{ Count = $g.Count; MemoryMB = [int]($mem / 1MB) }))
     }
     if ($ProgressState) { $ProgressState['Phase'] = 'Reading startup items...' }
-    foreach ($s in @(Get-DWStartupItems)) { $path = Get-DWExecutablePath $s.Command; $sig = Get-DWSignatureInfo $path $cache $pix; $ex = @{ Where = $s.Where }; foreach ($pn in @('Registry', 'ValueName', 'Shortcut', 'ShortcutAllUsers', 'TaskName', 'TaskPath')) { if ($s.PSObject.Properties[$pn]) { $ex[$pn] = $s.$pn } }; $items.Add((New-DWRunningItem 'Startup' $s.Name $path $sig $folders $ex)) }
+    foreach ($s in @(Get-DWStartupItems)) { $path = Get-DWExecutablePath $s.Command; $sig = Get-DWSignatureInfo $path $cache $pix; $ex = @{ Where = $s.Where }; foreach ($pn in @('Registry', 'ValueName', 'Shortcut', 'ShortcutAllUsers', 'TaskName', 'TaskPath', 'Enabled')) { if ($s.PSObject.Properties[$pn]) { $ex[$pn] = $s.$pn } }; $items.Add((New-DWRunningItem 'Startup' $s.Name $path $sig $folders $ex)) }
     if ($ProgressState) { $ProgressState['Phase'] = 'Reading services and drivers...' }
     try {
         foreach ($svc in @(Get-CimInstance Win32_Service -ErrorAction Stop)) {
@@ -215,4 +225,4 @@ function ConvertTo-DWRunningReport {
     }
     return $sb.ToString()
 }
-Export-ModuleMember -Function Get-DWPackageInfo, Get-DWExecutablePath, Get-DWRunningFlags, Get-DeviceWatchRunning, Get-DWStartupItems, Protect-DWRunningPath, ConvertTo-DWRunningReport
+Export-ModuleMember -Function Get-DWStartupApproved, Get-DWPackageInfo, Get-DWExecutablePath, Get-DWRunningFlags, Get-DeviceWatchRunning, Get-DWStartupItems, Protect-DWRunningPath, ConvertTo-DWRunningReport

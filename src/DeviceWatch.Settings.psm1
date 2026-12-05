@@ -47,6 +47,7 @@ function Get-DeviceWatchSettings {
         Theme = $theme
         StatusFilter = $filter
         HideUpToDate = [bool](Get-DWSettingValue $s 'HideUpToDate' $false)
+        RunningGroupBy = $(if ([string](Get-DWSettingValue $s 'RunningGroupBy' 'Maker') -eq 'Type') { 'Type' } else { 'Maker' })
         DetailedLog = [bool](Get-DWSettingValue $s 'DetailedLog' $false)
         ManualDevices = $manual
     }
@@ -58,6 +59,7 @@ function Save-DeviceWatchSettings {
         Theme = $(if ([string]$Settings.Theme -in $script:Themes) { [string]$Settings.Theme } else { 'System' })
         StatusFilter = $(if ([string]$Settings.StatusFilter -in $script:Filters) { [string]$Settings.StatusFilter } else { 'All' })
         HideUpToDate = [bool]$Settings.HideUpToDate
+        RunningGroupBy = $(if ($Settings.PSObject.Properties['RunningGroupBy'] -and [string]$Settings.RunningGroupBy -eq 'Type') { 'Type' } else { 'Maker' })
         DetailedLog = [bool]$Settings.DetailedLog
         ManualDevices = @(@($Settings.ManualDevices) | Where-Object { Test-DWManualDevice $_ })
         Labels = @(@($(if ($Settings.PSObject.Properties['Labels']) { $Settings.Labels } else { @() })) | Where-Object { Test-DWSettingLabel $_ })

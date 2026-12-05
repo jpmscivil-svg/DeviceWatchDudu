@@ -96,7 +96,9 @@ function Get-DWSoftwareDetail {
     $name = [string](Get-DWXValue $Item 'Name'); $pub = [string](Get-DWXValue $Item 'Publisher'); $grp = [string](Get-DWXValue $Item 'Group' 'Other')
     $loc = [string](Get-DWXValue $Item 'InstallLocation'); $scope = [string](Get-DWXValue $Item 'Scope')
     $out = New-Object 'System.Collections.Generic.List[object]'
+    $lk0 = Get-DWXValue $Item 'Links' $null; $pkgDesc = if ($null -ne $lk0) { [string](Get-DWXValue $lk0 'Description') } else { '' }
     $what = @(
+        $(if ($pkgDesc) { $pkgDesc + ' (description from its Windows Package Manager entry)' } elseif ([string](Get-DWXValue $Item 'WingetId') -and $null -eq $lk0) { 'Looking up its description in Windows Package Manager...' } elseif (-not [string](Get-DWXValue $Item 'WingetId')) { 'Windows Package Manager does not know this program, so there is no description to show. "Look it up online" searches for it.' } else { '' }),
         $(if ($pub) { 'Made by ' + $pub + ' (as the program registers itself with Windows).' } else { 'The program does not register a publisher with Windows.' }),
         $(if ($Overrides.ContainsKey($name)) { 'Group: ' + $grp + ' - you put it there.' } else { 'Group: ' + $grp + ' - worked out from its name and publisher. Use "Change group..." if that is wrong.' }),
         $(switch ($scope) { 'All users' { 'Installed for everyone on this PC.' } 'This user' { 'Installed for your account only.' } 'winget' { 'Windows Package Manager lists it, but it is not in Windows'' list of installed programs under this name (often a Microsoft Store app or a renamed program).' } default { '' } })
@@ -153,7 +155,7 @@ function Get-DWRunningDetail {
     if ($desc -or $prod) { $what += ('The file describes itself as: ' + (@($desc, $prod | Where-Object { $_ } | Select-Object -Unique) -join ' - ') + $(if ($pv) { ' (version ' + $pv + ')' } else { '' }) + '.') }
     switch ($kind) {
         'Program' { $n = [int](Get-DWXValue $Item 'Count' 1); $what += ('Using about ' + [int](Get-DWXValue $Item 'MemoryMB' 0) + ' MB of memory' + $(if ($n -gt 1) { ' across ' + $n + ' processes' } else { '' }) + '.') }
-        'Startup' { $w = [string](Get-DWXValue $Item 'Where'); if ($w) { $what += ('Registered: ' + $w + '.') } }
+        'Startup' { $w = [string](Get-DWXValue $Item 'Where'); if ($w) { $what += ('Registered: ' + $w + '.') }; if (-not [bool](Get-DWXValue $Item 'Enabled' $true)) { $what += 'Turned off: it is registered, but it is switched off in Startup apps, so Windows does not start it.' } }
         'Service' { $what += ('State: ' + [string](Get-DWXValue $Item 'State') + '; starts: ' + [string](Get-DWXValue $Item 'StartMode') + '.') }
     }
     if ([bool](Get-DWXValue $Item 'Microsoft' $false)) { $what += 'Part of Windows (signed by Microsoft).' }

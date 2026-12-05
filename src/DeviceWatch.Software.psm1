@@ -176,8 +176,16 @@ function Get-DeviceWatchSoftware {
 function ConvertFrom-DWWingetShow([string]$Text) {
     # The links a "winget show" entry lists. Only https addresses without user names are kept.
     $want = @{ 'Homepage' = 'Homepage'; 'Publisher Url' = 'Publisher'; 'Publisher Support Url' = 'Support'; 'Release Notes Url' = 'ReleaseNotes' }
-    $r = [ordered]@{ Homepage = ''; Publisher = ''; Support = ''; ReleaseNotes = '' }
-    foreach ($line in ([string]$Text -split "`r?`n")) {
+    $r = [ordered]@{ Homepage = ''; Publisher = ''; Support = ''; ReleaseNotes = ''; Description = '' }
+    # The description may run over several indented lines; it ends at the next "Field:" line.
+    $lines = @([string]$Text -split "`r?`n"); $desc = New-Object 'System.Collections.Generic.List[string]'; $inDesc = $false
+    foreach ($line in $lines) {
+        if ($line -match '^\s*(Short )?Description\s*:\s*(.*)$' -and -not $desc.Count) { $inDesc = $true; if ($Matches[2].Trim()) { $desc.Add($Matches[2].Trim()) }; continue }
+        if ($inDesc) { if ($line -match '^\S[^:]{0,40}:' -or -not $line.Trim()) { $inDesc = $false } else { $desc.Add($line.Trim()) } }
+    }
+    $d = (($desc -join ' ') -replace '\s+', ' ').Trim(); if ($d.Length -gt 700) { $d = $d.Substring(0, 697) + '...' }
+    $r.Description = ($d -replace '[\x00-\x1F]', '')
+    foreach ($line in $lines) {
         $m = [regex]::Match($line, '^\s*(Homepage|Publisher Url|Publisher Support Url|Release Notes Url)\s*:\s*(\S+)\s*$')
         if (-not $m.Success) { continue }
         $u = $m.Groups[2].Value; $ok = $false; try { $x = [Uri]$u; $ok = ($x.Scheme -eq 'https' -and -not $x.UserInfo -and $x.Host -match '\.') } catch {}

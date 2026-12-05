@@ -137,3 +137,18 @@ The owner showed a leftover scheduled task, "P508PowerAgent_sdk": an ASUS Armour
 - **New buttons:** Task Scheduler and Startup folder.
 - **"Look it up online"** now searches the file name, the item name, the maker (or the maker's folder) and the device the path names.
 - Test C-010-26.
+
+## 8. Round 19d: more owner feedback
+
+- **Startup entries the owner switched off** (Settings > Apps > Startup) were listed as starting with Windows; the owner noticed Opera. Windows keeps that switch in `...\Explorer\StartupApproved\Run`, `Run32` and `StartupFolder`, where an odd first byte means off. Watch Dudu now reads it:
+  - the entry's line says "turned off in Startup apps", and so does the panel;
+  - the "start with Windows" count leaves those entries out, and the summary counts them separately.
+- **Scan for updates also checks program updates**, when "Check online" is ticked: the winget upgrade list (about 4 s on the owner's PC) runs straight after the scan. The Software tab title shows the number of program updates.
+- **"What is it?"** (owner: "wtf is dokan library?"):
+  - The Software panel now starts with the description from the program's Windows Package Manager entry. It is looked up by itself 0.7 s after a program is selected: read-only `winget show`, one at a time, never while another task runs.
+  - A program winget does not know says so and points to "Look it up online".
+- **What's running is grouped by maker by default:**
+  - spelling and company-suffix differences are merged ("ASUSTeK COMPUTER INC." / "ASUSTeK Computer Inc.");
+  - each line starts with its kind (Running, Starts with Windows, Service, Driver);
+  - "Group by maker" unticked gives the type grouping, and the choice is saved (`RunningGroupBy`).
+- Test C-010-27.
