@@ -153,12 +153,12 @@ function Get-DeviceWatchSoftwareList {
         [pscustomobject]@{
             Name = $app.Name; Publisher = $app.Publisher; Installed = $(if ($app.Version) { $app.Version } else { 'Unknown' })
             Available = $(if ($w -and $w.Available) { $w.Available } else { '' }); WingetId = $(if ($w) { $w.Id } else { '' })
-            Status = $status; Running = (Test-DWRunning $app.InstallLocation $RunningFolders); Scope = $app.Scope
+            Status = $status; Running = (Test-DWRunning $app.InstallLocation $RunningFolders); Scope = $app.Scope; InstallLocation = [string]$app.InstallLocation
             Group = (Get-DWSoftwareGroup $app.Name $app.Publisher $GroupOverrides)
         }
     }
     # Upgrades winget lists for programs Windows' list did not match (other names, Store apps) are still shown.
-    $extra = foreach ($w in $wrows) { if (-not $used.ContainsKey($w.Id)) { [pscustomobject]@{ Name = ($w.Name -replace '…$', '...'); Publisher = ''; Installed = $w.Installed; Available = $w.Available; WingetId = $w.Id; Status = 'Update available'; Running = $false; Scope = 'winget'; Group = (Get-DWSoftwareGroup $w.Name '' $GroupOverrides) } } }
+    $extra = foreach ($w in $wrows) { if (-not $used.ContainsKey($w.Id)) { [pscustomobject]@{ Name = ($w.Name -replace '…$', '...'); Publisher = ''; Installed = $w.Installed; Available = $w.Available; WingetId = $w.Id; Status = 'Update available'; Running = $false; Scope = 'winget'; InstallLocation = ''; Group = (Get-DWSoftwareGroup $w.Name '' $GroupOverrides) } } }
     @(@($list) + @($extra) | Sort-Object @{ Expression = { if ($_.Status -eq 'Update available') { 0 } else { 1 } } }, Name)
 }
 function Get-DeviceWatchSoftware {

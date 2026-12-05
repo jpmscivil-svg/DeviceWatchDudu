@@ -48,6 +48,7 @@ change what the app says, or how it reaches that answer.
   - Groups come from name and publisher rules. The owner can move a program ("Change group…"), and that choice is saved by program name and wins.
   - Test C-010-19.
 - **Hide up to date** moved to the tick-box row under the main filter buttons.
+- **Side panels on Software and What's running** (owner request). The selected item is explained in plain words from what both tabs already read: what it is (group, publisher, the file's own description, what a service/driver/startup item is), who made it (signature, and what each flag means), the version and any update winget lists (with the `winget upgrade --id` command for the owner to run himself), what of a program is running, starting with Windows or installed as a service/driver (matched by install folder), and which installed program a running item belongs to. **Look it up online** opens a Bing search for the file name, name and maker in the browser, only when pressed. Nothing is fetched by the panel itself. Test C-010-22 and the smoke test.
 - **Collapse all / Expand all** (owner request) on the devices, Software and What's running lists. Groups now notify the list when opened or closed, so no rebuild is needed.
 
 ## 3. Verification (candidate head on `dev/gpt-0.7`)

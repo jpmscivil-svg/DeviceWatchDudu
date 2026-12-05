@@ -18,17 +18,18 @@ function Get-DWExecutablePath([string]$Command) {
     if ($m.Success) { $p = $m.Groups[1].Value; if ($p -match '(?i)(^|\\)rundll32\.exe$') { $d = [regex]::Match($c, '(?i)rundll32(?:\.exe)?\s+"?([^",]+\.dll)'); if ($d.Success) { return $d.Groups[1].Value } }; return $p }
     return ($c -split '\s+')[0]
 }
+function Get-DWRunValue($o, [string]$n) { if ($null -eq $o) { return '' }; $p = $o.PSObject.Properties[$n]; if ($null -eq $p -or $null -eq $p.Value) { return '' }; return $p.Value }
 function Get-DWSignatureInfo([string]$Path, [hashtable]$Cache) {
     # Signer and status for a file, cached by path (signature checks are the slow part).
-    if (-not $Path) { return [pscustomobject]@{ Status = 'NoFile'; Signer = ''; Company = '' } }
+    if (-not $Path) { return [pscustomobject]@{ Status = 'NoFile'; Signer = ''; Company = ''; Description = ''; Product = ''; ProductVersion = '' } }
     $k = $Path.ToLowerInvariant(); if ($Cache.ContainsKey($k)) { return $Cache[$k] }
     $r = $null
-    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { $r = [pscustomobject]@{ Status = 'Missing'; Signer = ''; Company = '' } }
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { $r = [pscustomobject]@{ Status = 'Missing'; Signer = ''; Company = ''; Description = ''; Product = ''; ProductVersion = '' } }
     else {
-        $company = ''; try { $company = [string]([Diagnostics.FileVersionInfo]::GetVersionInfo($Path)).CompanyName } catch {}
+        $company = ''; $fd = ''; $fp = ''; $fv = ''; try { $vi = [Diagnostics.FileVersionInfo]::GetVersionInfo($Path); $company = [string]$vi.CompanyName; $fd = ([string]$vi.FileDescription).Trim(); $fp = ([string]$vi.ProductName).Trim(); $fv = ([string]$vi.ProductVersion).Trim() } catch {}
         $status = 'Unknown'; $signer = ''
         try { $sig = Get-AuthenticodeSignature -LiteralPath $Path -ErrorAction Stop; $status = [string]$sig.Status; if ($sig.SignerCertificate) { $signer = ([regex]::Match([string]$sig.SignerCertificate.Subject, 'CN="?([^,"]+)')).Groups[1].Value } } catch {}
-        $r = [pscustomobject]@{ Status = $status; Signer = $signer; Company = $company.Trim() }
+        $r = [pscustomobject]@{ Status = $status; Signer = $signer; Company = $company.Trim(); Description = $fd; Product = $fp; ProductVersion = $fv }
     }
     $Cache[$k] = $r; return $r
 }
@@ -47,7 +48,7 @@ function Test-DWMicrosoftItem($Sig, [string]$Path) {
 }
 function New-DWRunningItem([string]$Kind, [string]$Name, [string]$Path, $Sig, [string[]]$InstallFolders, [hashtable]$Extra = @{}) {
     $maker = if ($Sig.Signer -match '(?i)Hardware Compatibility Publisher' -and $Sig.Company) { $Sig.Company + ' (driver signed by Microsoft)' } elseif ($Sig.Signer) { $Sig.Signer } elseif ($Sig.Company) { $Sig.Company + ' (not signed)' } else { 'Unknown maker' }
-    $h = [ordered]@{ Kind = $Kind; Name = $Name; Path = $Path; Maker = $maker; Signature = [string]$Sig.Status; Flags = @(Get-DWRunningFlags $Path $Sig $InstallFolders); Microsoft = (Test-DWMicrosoftItem $Sig $Path) }
+    $h = [ordered]@{ Kind = $Kind; Name = $Name; Path = $Path; Maker = $maker; Signature = [string]$Sig.Status; Flags = @(Get-DWRunningFlags $Path $Sig $InstallFolders); Microsoft = (Test-DWMicrosoftItem $Sig $Path); Description = [string](Get-DWRunValue $Sig 'Description'); Product = [string](Get-DWRunValue $Sig 'Product'); ProductVersion = [string](Get-DWRunValue $Sig 'ProductVersion') }
     foreach ($k in $Extra.Keys) { $h[$k] = $Extra[$k] }
     [pscustomobject]$h
 }
