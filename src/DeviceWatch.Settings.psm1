@@ -14,7 +14,12 @@ function Test-DWManualDevice($d) {
     # A hand-added device: a supported maker, a plain product name and a plain version. Nothing else is kept.
     if ($null -eq $d) { return $false }
     $maker = [string](Get-DWSettingValue $d 'Maker' ''); $product = [string](Get-DWSettingValue $d 'Product' ''); $ver = [string](Get-DWSettingValue $d 'InstalledVersion' '')
-    return ($maker -in $script:ManualMakers -and $product -match '^[A-Za-z0-9][A-Za-z0-9 +.\-/()]{1,60}$' -and $ver -match '^\d{1,4}(\.\d{1,6}){0,3}$' -and [string](Get-DWSettingValue $d 'Id' '') -match '^[0-9a-f]{32}$')
+    # 0.10 (owner feedback): any maker may be added. RME firmware is checked; other makers are listed so the owner can
+    # keep track (and look them up), and their version may be left empty.
+    $checked = $maker -in $script:ManualMakers
+    $makerOk = $checked -or $maker -match '^[A-Za-z0-9][A-Za-z0-9 &.,+\-()]{1,40}$'
+    $verOk = $ver -match '^\d{1,4}(\.\d{1,6}){0,3}$' -or (-not $checked -and -not $ver)
+    return ($makerOk -and $product -match '^[A-Za-z0-9][A-Za-z0-9 +.\-/()]{1,60}$' -and $verOk -and [string](Get-DWSettingValue $d 'Id' '') -match '^[0-9a-f]{32}$')
 }
 function Test-DWSettingLabel($l) {
     # A device label ("This is..."): local card key, maker, model, optional https page. Same rules as Labels.psm1.
@@ -25,9 +30,9 @@ $script:SoftwareGroupNames = @('Runtimes & components', 'Drivers & hardware tool
 function Get-DeviceWatchSoftwareGroupNames { $script:SoftwareGroupNames }
 function New-DeviceWatchManualDevice {
     [CmdletBinding()]
-    param([Parameter(Mandatory = $true)][string]$Maker, [Parameter(Mandatory = $true)][string]$Product, [Parameter(Mandatory = $true)][string]$InstalledVersion)
+    param([Parameter(Mandatory = $true)][string]$Maker, [Parameter(Mandatory = $true)][string]$Product, [string]$InstalledVersion = '')
     $d = [pscustomobject]@{ Id = [guid]::NewGuid().ToString('N'); Maker = $Maker.Trim(); Product = ($Product.Trim() -replace '\s+', ' '); InstalledVersion = $InstalledVersion.Trim(); Scope = 'Firmware'; AddedAt = [datetime]::UtcNow.ToString('yyyy-MM-dd') }
-    if (-not (Test-DWManualDevice $d)) { throw 'Use a supported maker, a product name (letters, digits, spaces, + . - / ( )) and a version made of numbers and dots, such as 3.0.7.' }
+    if (-not (Test-DWManualDevice $d)) { throw $(if ($Maker.Trim() -in $script:ManualMakers) { 'Enter the product name (letters, digits, spaces, + . - / ( )) and the firmware version as numbers and dots, such as 3.0.7.' } else { 'Enter the maker and product name (letters, digits, spaces and simple punctuation); the version is optional, numbers and dots only.' }) }
     $d
 }
 function Get-DeviceWatchSettings {

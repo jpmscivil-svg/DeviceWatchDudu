@@ -295,6 +295,12 @@ Check 'C-010-28' ($lsm.ImagePath -match '(?i)svchost\.exe' -and $lsm.ServiceDll 
 $fxT = Get-DWXFixAction $gone; $fxS = Get-DWXFixAction $svcGone; $fxR = Get-DWXFixAction $runKey; $fxM = Get-DWXFixAction ([pscustomobject]@{ Kind = 'Startup'; Name = 'Old'; Flags = @('Missing file'); Registry = 'HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run'; ValueName = 'Old' })
 $howSec = @(Get-DWRunningDetail -Item $gone -Software @($hub) | Where-Object Title -eq 'How to stop or remove it')[0]
 Check 'C-010-29' ($fxT.Kind -eq 'taskschd' -and $fxT.Hint -match 'open EXAMPLE' -and $fxT.Hint -match 'Show Hidden Tasks' -and $fxS.Kind -eq 'services' -and $fxR.Kind -eq 'startupapps' -and $fxM.Kind -eq 'regedit' -and $fxM.Target -eq 'Computer\HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run' -and $howSec.ActionVisibility -eq 'Visible' -and $howSec.ActionLabel -eq 'Open Task Scheduler') 'Under "How to stop or remove it" a button opens the right place for that item (Task Scheduler, Startup apps, Registry Editor at the entry, the Startup folder, Services, Device Manager, Task Manager) and says what to do there'
+# ---- Round 19h: a device of any maker can be added ----
+$akai = New-DeviceWatchManualDevice -Maker 'Akai Professional' -Product 'MPD218'
+$akaiRow = New-DeviceWatchManualDeviceRow -Device $akai
+$rmeBad = $false; try { [void](New-DeviceWatchManualDevice -Maker 'RME' -Product 'M-1620 Pro') } catch { $rmeBad = $true }
+$evil = $false; try { [void](New-DeviceWatchManualDevice -Maker '<script>' -Product 'X1') } catch { $evil = $true }
+Check 'C-010-30' ($akai.Maker -eq 'Akai Professional' -and $akai.Product -eq 'MPD218' -and -not $akai.InstalledVersion -and $akaiRow.Name -eq 'Akai Professional MPD218' -and $akaiRow.MatchDetails -match 'no automatic firmware or driver check for Akai Professional' -and $akaiRow.MatchDetails -match 'No installed version was entered' -and $rmeBad -and $evil -and (Test-DWManualDevice $akai)) 'Add a device accepts any maker (listed, not checked; version optional); RME still needs a firmware version to check'
 $rsw = [Diagnostics.Stopwatch]::StartNew(); $live = Get-DeviceWatchRunning; $rsw.Stop()
 $kinds = @($live.Items | Group-Object Kind | ForEach-Object { $_.Name + '=' + $_.Count })
 Write-Output ('What''s running on this CI runner: ' + ($kinds -join ', ') + ' in ' + [int]$rsw.Elapsed.TotalSeconds + ' s; flagged ' + @($live.Items | Where-Object { @($_.Flags).Count }).Count)

@@ -20,16 +20,17 @@
         <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center"><CheckBox x:Name="Online" Content="Check online" IsChecked="True" VerticalAlignment="Center" Margin="0,0,10,0"/><Button x:Name="Scan" Content="Scan for updates" Style="{DynamicResource Primary}"/><Button x:Name="Cancel" Content="Cancel" IsEnabled="False"/><Button x:Name="AddDevice" Content="Add device..." ToolTip="Add a device Windows cannot see (for example an RME network unit) so Watch Dudu checks its firmware"/><Button x:Name="Specs" Content="PC specs"/></StackPanel>
       </Grid>
     </Border>
-    <StackPanel Grid.Row="2" Orientation="Horizontal" Margin="0,0,0,8">
+    <DockPanel Grid.Row="2" Margin="0,0,0,8" LastChildFill="False">
+      <Grid DockPanel.Dock="Right" Width="380" VerticalAlignment="Center"><TextBox x:Name="GlobalSearch" Padding="8" ToolTip="Finds devices, programs and what is running at once; each tab shows how many it found"/><TextBlock x:Name="GlobalSearchHint" Text="Search devices, programs and what's running" Margin="11,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False" Foreground="{DynamicResource SubTextBrush}"/></Grid>
       <RadioButton x:Name="TabDevices" GroupName="Tabs" Content="Devices" Style="{DynamicResource Tab}" IsChecked="True"/>
       <RadioButton x:Name="TabSoftware" GroupName="Tabs" Content="Software" Style="{DynamicResource Tab}"/>
       <RadioButton x:Name="TabRunning" GroupName="Tabs" Content="What's running" Style="{DynamicResource Tab}"/>
       <RadioButton x:Name="TabDiagnostics" GroupName="Tabs" Content="Diagnostics" Style="{DynamicResource Tab}"/>
-    </StackPanel>
+    </DockPanel>
     <!-- Devices -->
     <Grid Grid.Row="3" x:Name="DevicesPage"><Grid.ColumnDefinitions><ColumnDefinition Width="3*"/><ColumnDefinition Width="14"/><ColumnDefinition Width="2*"/></Grid.ColumnDefinitions>
       <Border Background="{DynamicResource CardBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="8" Padding="12"><Grid><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
-        <TextBox x:Name="Search" Padding="9" ToolTip="Find a device" Margin="0,0,0,9"/>
+        <TextBox x:Name="Search" Visibility="Collapsed" Padding="9" ToolTip="Find a device" Margin="0,0,0,9"/>
         <WrapPanel Grid.Row="1" Margin="0,0,0,8">
           <RadioButton x:Name="FilterAll" GroupName="Status" Content="All" Style="{DynamicResource Segment}" IsChecked="True"/>
           <RadioButton x:Name="FilterUpdates" GroupName="Status" Content="Updates available" Style="{DynamicResource Segment}"/>
@@ -47,7 +48,7 @@
         <TextBlock x:Name="DetailResult" Grid.Row="1" Margin="0,7,0,12" Foreground="{DynamicResource GoodBrush}"/>
         <WrapPanel Grid.Row="2" Margin="0,0,0,12"><Button x:Name="Check" Content="Check online" IsEnabled="False"/><Button x:Name="Ignore" Content="Ignore" IsEnabled="False"/><Button x:Name="LabelDevice" Content="This is..." ToolTip="Tell Watch Dudu what this device is; it checks what it can confirm and remembers it"/><Button x:Name="EditManual" Content="Change version" Visibility="Collapsed" ToolTip="Enter the firmware version now installed on this device"/><Button x:Name="RemoveManual" Content="Remove" Visibility="Collapsed" ToolTip="Remove this device from the devices you added"/></WrapPanel>
         <ListBox x:Name="Evidence" Grid.Row="3" BorderThickness="1" ScrollViewer.HorizontalScrollBarVisibility="Disabled"><ListBox.ItemTemplate><DataTemplate><StackPanel Margin="8"><TextBlock Text="{Binding Title}" FontWeight="SemiBold"/><TextBlock Text="{Binding Version}" Foreground="{DynamicResource SubTextBrush}"/><TextBlock Text="{Binding Reason}" Margin="0,4,0,0"/><TextBlock Text="{Binding Checked}" Foreground="{DynamicResource SubTextBrush}" FontSize="11" Margin="0,4,0,0"/></StackPanel></DataTemplate></ListBox.ItemTemplate></ListBox>
-        <WrapPanel Grid.Row="4" Margin="0,12,0,0"><Button x:Name="Open" Content="Open official source" IsEnabled="False" Style="{DynamicResource Primary}"/><Button x:Name="Download" Content="Download and verify" Visibility="Collapsed"/><Button x:Name="Remember" Content="Right page" Visibility="Collapsed" ToolTip="Optional: confirm this remembered official page is the right one for this device"/><Button x:Name="Forget" Content="Wrong page" Visibility="Collapsed" ToolTip="Optional: forget this remembered page; Watch Dudu will look for the right one next time"/></WrapPanel>
+        <WrapPanel Grid.Row="4" Margin="0,12,0,0"><Button x:Name="Open" Content="Open official source" IsEnabled="False" Style="{DynamicResource Primary}"/><Button x:Name="DeviceLookup" Content="Look it up online" IsEnabled="False" ToolTip="Opens a web search for this device's name and maker in your browser"/><Button x:Name="Download" Content="Download and verify" Visibility="Collapsed"/><Button x:Name="Remember" Content="Right page" Visibility="Collapsed" ToolTip="Optional: confirm this remembered official page is the right one for this device"/><Button x:Name="Forget" Content="Wrong page" Visibility="Collapsed" ToolTip="Optional: forget this remembered page; Watch Dudu will look for the right one next time"/></WrapPanel>
       </Grid></Border>
     </Grid>
     <!-- Software -->
@@ -55,7 +56,7 @@
       <Grid><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
         <DockPanel Margin="0,0,0,9">
           <StackPanel DockPanel.Dock="Right" Orientation="Horizontal"><Button x:Name="SoftwareGroupBtn" Content="Change group..." IsEnabled="False" ToolTip="Move the selected program to another group; Watch Dudu remembers it"/><Button x:Name="SoftwareRefresh" Content="Refresh list"/><Button x:Name="SoftwareCheck" Content="Check for program updates" Style="{DynamicResource Primary}" ToolTip="Asks Windows Package Manager (winget) which updates it knows about. Nothing is installed."/></StackPanel>
-          <TextBox x:Name="SoftwareSearch" Padding="9" ToolTip="Find a program" Margin="0,0,8,0"/>
+          <TextBox x:Name="SoftwareSearch" Visibility="Collapsed" Padding="9" ToolTip="Find a program" Margin="0,0,8,0"/>
         </DockPanel>
         <WrapPanel Grid.Row="1" Margin="0,0,0,8"><CheckBox x:Name="SoftwareOnlyUpdates" Content="Only programs with an update" Margin="0,0,14,0"/><CheckBox x:Name="SoftwareOnlyRunning" Content="Only programs running now" Margin="0,0,14,0"/><Button x:Name="SoftwareCollapseAll" Content="Collapse all" Padding="8,2" Margin="0,0,6,0" ToolTip="Close every group"/><Button x:Name="SoftwareExpandAll" Content="Expand all" Padding="8,2" Margin="0,0,14,0" ToolTip="Open every group"/><TextBlock x:Name="SoftwareSummary" Foreground="{DynamicResource SubTextBrush}" VerticalAlignment="Center"/></WrapPanel>
         <Grid Grid.Row="2"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="360"/></Grid.ColumnDefinitions>
@@ -81,7 +82,7 @@
       <Grid><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
         <DockPanel Margin="0,0,0,9">
           <StackPanel DockPanel.Dock="Right" Orientation="Horizontal"><Button x:Name="RunningCopy" Content="Copy list" ToolTip="Copies the list as text, to paste into a chat" Margin="0,0,6,0"/><Button x:Name="RunningSave" Content="Save list..." ToolTip="Saves the list as a text file" Margin="0,0,6,0"/><Button x:Name="RunningRefresh" Content="Look again" Style="{DynamicResource Primary}"/></StackPanel>
-          <TextBox x:Name="RunningSearch" Padding="9" ToolTip="Find a program, service or driver" Margin="0,0,8,0"/>
+          <TextBox x:Name="RunningSearch" Visibility="Collapsed" Padding="9" ToolTip="Find a program, service or driver" Margin="0,0,8,0"/>
         </DockPanel>
         <WrapPanel Grid.Row="1" Margin="0,0,0,8"><CheckBox x:Name="RunningOnlyFlagged" Content="Only items that look wrong" Margin="0,0,14,0"/><CheckBox x:Name="RunningShowWindows" Content="Show Windows' own programs" Margin="0,0,14,0"/><CheckBox x:Name="RunningShowOff" Content="Show turned-off startup items" Margin="0,0,14,0" ToolTip="Entries you switched off in Startup apps: still registered, but Windows does not start them"/><TextBlock Text="Group by:" VerticalAlignment="Center" Margin="0,0,6,0" Foreground="{DynamicResource SubTextBrush}"/><RadioButton x:Name="RunningByMaker" GroupName="RunGroup" Content="Maker" IsChecked="True" Style="{DynamicResource Segment}"/><RadioButton x:Name="RunningByType" GroupName="RunGroup" Content="Type" Style="{DynamicResource Segment}" Margin="0,0,14,0" ToolTip="Running programs, Starts with Windows, Services and Drivers each in one group"/><Button x:Name="RunningCollapseAll" Content="Collapse all" Padding="8,2" Margin="0,0,6,0" ToolTip="Close every group"/><Button x:Name="RunningExpandAll" Content="Expand all" Padding="8,2" Margin="0,0,14,0" ToolTip="Open every group"/><TextBlock x:Name="RunningSummary" Foreground="{DynamicResource SubTextBrush}" VerticalAlignment="Center"/></WrapPanel>
         <Grid Grid.Row="2"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="360"/></Grid.ColumnDefinitions>

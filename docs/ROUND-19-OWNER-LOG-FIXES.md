@@ -184,3 +184,16 @@ The owner showed a leftover scheduled task, "P508PowerAgent_sdk": an ASUS Armour
   - a driver signed by Microsoft's driver-signing service that names no maker is shown as "Maker not named (driver signed by Microsoft)", instead of being grouped under "Microsoft Windows Hardware Compatibility Publisher".
 - **Startup entries the owner switched off are hidden by default.** The owner turned Opera off and still saw it listed. "Show turned-off startup items" brings them back, marked "turned off".
 - **digiKam (owner query):** winget lists 9.2.0 against the installed 9.1.0. That is correct: digiKam 9.2.0 was released on 29 November 2026. The owner was looking at the 9.1.0 announcement page. No change.
+
+## 11. Round 19h: add any device, one search for all tabs
+
+- **Add a device** offered only RME. It now also offers "Other maker" with a free-text maker name (validated) and an optional version:
+  - such a device is listed with "Added by you. Watch Dudu has no automatic firmware or driver check for <maker>";
+  - RME still requires a firmware version, because that is what it checks.
+  - Test C-010-30.
+- **One search box for Devices, Software and What's running**, above the tabs (owner request; Diagnostics excluded):
+  - It fills each tab's own (now hidden) search, and each tab title says how many it found ("Software · 3 found").
+  - If the program list or the running list has not been read yet, searching reads them, one after the other, never during another task.
+  - Smoke-tested.
+- **A device search now also looks at Windows' own parts and virtual drivers**, which are otherwise hidden. The owner could not find his Akai MPD218, a class-compliant USB controller on Windows' own driver.
+- **Devices panel: "Look it up online"** searches the device name, its non-Microsoft driver provider and "driver firmware".
