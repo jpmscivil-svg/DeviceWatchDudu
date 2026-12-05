@@ -54,7 +54,7 @@ function Get-DWXHowTo($Item) {
             $tn = [string](Get-DWXValue $Item 'TaskName'); $tp = [string](Get-DWXValue $Item 'TaskPath'); $rk = [string](Get-DWXValue $Item 'Registry'); $sc = [string](Get-DWXValue $Item 'Shortcut')
             if ($tn) {
                 $folder = (@(($tp -split '\\') | Where-Object { $_ }) -join ' > ')
-                $l += ('It is a scheduled task. Open Task Scheduler (button below) > Task Scheduler Library' + $(if ($folder) { ' > ' + $folder } else { '' }) + ', right-click "' + $tn + '" and choose Disable (you can turn it back on) or Delete.')
+                $l += ('It is a scheduled task. Open Task Scheduler (button below). ' + $(if ($folder) { 'On the left, click the arrow next to "Task Scheduler Library" and open the folder ' + $folder + ' (the list on the right only shows tasks of the folder selected on the left). ' } else { 'Select "Task Scheduler Library" on the left. ' }) + $(if ([bool](Get-DWXValue $Item 'TaskHidden' $false)) { 'Its maker marked it hidden: turn on View > Show Hidden Tasks first. ' } else { '' }) + 'Right-click "' + $tn + '" and choose Disable (you can turn it back on) or Delete.')
             } elseif ($rk) {
                 $l += ('Turn it off in Startup apps settings (button below): switch off "' + $name + '".' + $(if ($missing) { ' Windows sometimes hides entries whose file is gone; then remove it in Registry Editor: ' + $rk + ', delete the value "' + [string](Get-DWXValue $Item 'ValueName' $name) + '".' } else { '' }))
             } elseif ($sc) {

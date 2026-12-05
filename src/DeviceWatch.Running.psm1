@@ -149,7 +149,7 @@ function Get-DWStartupItems {
         foreach ($t in @(Get-ScheduledTask -ErrorAction Stop | Where-Object { $_.State -ne 'Disabled' -and [string]$_.TaskPath -notlike '\Microsoft\*' })) {
             $logon = @($t.Triggers | Where-Object { $_.CimClass.CimClassName -in @('MSFT_TaskLogonTrigger', 'MSFT_TaskBootTrigger') }).Count
             if (-not $logon) { continue }
-            foreach ($a in @($t.Actions | Where-Object { $_.CimClass.CimClassName -eq 'MSFT_TaskExecAction' })) { $out.Add([pscustomobject]@{ Name = [string]$t.TaskName; Command = [string]$a.Execute; Where = 'Scheduled task at log-on/start'; TaskName = [string]$t.TaskName; TaskPath = [string]$t.TaskPath; Enabled = $true }) }
+            foreach ($a in @($t.Actions | Where-Object { $_.CimClass.CimClassName -eq 'MSFT_TaskExecAction' })) { $out.Add([pscustomobject]@{ Name = [string]$t.TaskName; Command = [string]$a.Execute; Where = 'Scheduled task at log-on/start'; TaskName = [string]$t.TaskName; TaskPath = [string]$t.TaskPath; TaskHidden = $(try { [bool]$t.Settings.Hidden } catch { $false }); Enabled = $true }) }
         }
     } catch {}
     @($out.ToArray())
@@ -182,7 +182,7 @@ function Get-DeviceWatchRunning {
         $items.Add((New-DWRunningItem 'Program' $nm $path $sig $folders @{ Count = $g.Count; MemoryMB = [int]($mem / 1MB) }))
     }
     if ($ProgressState) { $ProgressState['Phase'] = 'Reading startup items...' }
-    foreach ($s in @(Get-DWStartupItems)) { $path = Get-DWExecutablePath $s.Command; $sig = Get-DWSignatureInfo $path $cache $pix; $ex = @{ Where = $s.Where }; foreach ($pn in @('Registry', 'ValueName', 'Shortcut', 'ShortcutAllUsers', 'TaskName', 'TaskPath', 'Enabled')) { if ($s.PSObject.Properties[$pn]) { $ex[$pn] = $s.$pn } }; $items.Add((New-DWRunningItem 'Startup' $s.Name $path $sig $folders $ex)) }
+    foreach ($s in @(Get-DWStartupItems)) { $path = Get-DWExecutablePath $s.Command; $sig = Get-DWSignatureInfo $path $cache $pix; $ex = @{ Where = $s.Where }; foreach ($pn in @('Registry', 'ValueName', 'Shortcut', 'ShortcutAllUsers', 'TaskName', 'TaskPath', 'TaskHidden', 'Enabled')) { if ($s.PSObject.Properties[$pn]) { $ex[$pn] = $s.$pn } }; $items.Add((New-DWRunningItem 'Startup' $s.Name $path $sig $folders $ex)) }
     if ($ProgressState) { $ProgressState['Phase'] = 'Reading services and drivers...' }
     try {
         foreach ($svc in @(Get-CimInstance Win32_Service -ErrorAction Stop)) {

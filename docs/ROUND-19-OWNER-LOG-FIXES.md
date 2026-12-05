@@ -163,3 +163,4 @@ The owner showed a leftover scheduled task, "P508PowerAgent_sdk": an ASUS Armour
 - **Store app aliases** (`%LOCALAPPDATA%\Microsoft\WindowsApps\<family>\x.exe`, for example Teams) are named from the package found through `Get-AppxPackage`, so they no longer land under "Unknown maker".
 - **Maker grouping** also merges "PBC", "S.p.A.", "N.V.", "SAS" and "s.r.o." suffixes ("Anthropic" / "Anthropic, PBC").
 - Test C-010-28; C-010-20c also checks the runner's LSM / NetSetupSvc / McmSvc are not listed, and that no file-less service is called unsigned.
+- **Task Scheduler directions:** the owner could not find the task. The panel now says to expand "Task Scheduler Library" and open the task's folder, because the right-hand list only shows the selected folder. When the maker marked the task hidden (`Settings.Hidden`), it also says to turn on View > Show Hidden Tasks.
