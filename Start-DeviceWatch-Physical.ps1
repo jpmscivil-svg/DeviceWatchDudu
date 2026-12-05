@@ -53,7 +53,8 @@ function ApplyTheme {
  $script:state.Dark=$dark;ApplyPalette $window.Resources $dark;SetTitleBar $window
  Write-DWActivity -Area 'ui' -Level 'Detail' -Message ('Theme '+$mode+' ('+$(if ($dark) {'dark'} else {'light'})+')')
 }
-function Brush([string]$key) {return $window.Resources[$key]}
+# The raw brush, not PowerShell's wrapper around it: WPF bindings cannot use a wrapped brush.
+function Brush([string]$key) {return $window.Resources[$key].psobject.BaseObject}
 # ---------------- cards ----------------
 function Value($o,[string]$n,$default='') {if ($null -ne $o) {$p=$o.PSObject.Properties[$n];if ($p -and $null -ne $p.Value) {return $p.Value}};return $default}
 function PreferenceId($card) {# Container/component namespace is included in stable digest; no raw identifier is persisted.
@@ -81,7 +82,8 @@ function Decorate($card) {
  $t=[string](Value $card 'TypeLabel' 'Other devices');if (-not $script:state.TypeGroups.ContainsKey($t)) {$tk=New-Object DeviceWatch.PhysicalGroup;$tk.Title=$t;$tk.IsExpanded=$true;$script:state.TypeGroups[$t]=$tk}
  SetNote $card 'TypeKey' $script:state.TypeGroups[$t]
  # 0.10: theme brushes (recoloured in place when the theme changes) instead of fixed colours.
- SetNote $card 'ResultColor' $(if ($card.Result -eq 'UpdateAvailable') {Brush 'GoodBrush'} elseif ($card.Result -eq 'UpToDate') {Brush 'MutedBrush'} else {Brush 'WarnBrush'})
+ $rb=if ($card.Result -eq 'UpdateAvailable') {Brush 'GoodBrush'} elseif ($card.Result -eq 'UpToDate') {Brush 'MutedBrush'} else {Brush 'WarnBrush'}
+ SetNote $card 'ResultColor' ([Windows.Media.Brush]$rb)
  SetNote $card 'UpdateVisibility' $(if ($card.Result -eq 'UpdateAvailable') {'Visible'} else {'Collapsed'})
  $s=[string]$card.Reason;if ($s.Length -gt 180) {$s=$s.Substring(0,177)+'...'};SetNote $card 'ShortReason' $s
 }
@@ -210,7 +212,7 @@ $c.TabDevices.Add_Checked({ShowTab 'Devices'});$c.TabSoftware.Add_Checked({ShowT
 function LoadSoftware([bool]$updates) {StartWorker 'software' {param($path,$updates,$progress) Import-Module $path -Force;Get-DeviceWatchSoftware -CheckUpdates:$updates -ProgressState $progress} @($softwarePath,$updates)}
 function SoftwareItem($s) {
  $line=@();if ($s.Publisher) {$line+=$s.Publisher};$line+=('Installed '+$s.Installed);if ($s.Available) {$line+=('winget lists '+$s.Available)};if ($s.Scope -eq 'winget') {$line+='not in the Windows list under this name'}
- [pscustomobject]@{Name=$s.Name;Line=($line -join ' · ');Status=$s.Status;StatusColor=$(if ($s.Status -eq 'Update available') {Brush 'GoodBrush'} elseif ($s.Status -eq 'Not checked') {Brush 'MutedBrush'} else {Brush 'MutedBrush'});RunningVisibility=$(if ($s.Running) {'Visible'} else {'Collapsed'});Running=[bool]$s.Running;Source=$s}
+ [pscustomobject]@{Name=$s.Name;Line=($line -join ' · ');Status=$s.Status;StatusColor=[Windows.Media.Brush]$(if ($s.Status -eq 'Update available') {Brush 'GoodBrush'} else {Brush 'MutedBrush'});RunningVisibility=$(if ($s.Running) {'Visible'} else {'Collapsed'});Running=[bool]$s.Running;Source=$s}
 }
 function RebuildSoftware {
  $sw=$script:state.Software;if ($null -eq $sw) {$c.SoftwareList.ItemsSource=$null;$c.SoftwareSummary.Text='Open this tab to list installed programs.';return}
