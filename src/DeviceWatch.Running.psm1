@@ -120,4 +120,44 @@ function Get-DeviceWatchRunning {
     Write-DWActivity -Area 'running' -Message ('What''s running: ' + @($all | Where-Object Kind -eq 'Program').Count + ' programs, ' + @($all | Where-Object Kind -eq 'Startup').Count + ' startup items, ' + @($all | Where-Object Kind -eq 'Service').Count + ' third-party services, ' + @($all | Where-Object Kind -eq 'Driver').Count + ' third-party drivers; ' + $flagged.Count + ' flagged (' + ((@($flagged | ForEach-Object { @($_.Flags) }) | Group-Object | ForEach-Object { $_.Name + ' ' + $_.Count }) -join ', ') + ') in ' + $sw.ElapsedMilliseconds + ' ms.')
     [pscustomobject]@{ Items = $all; CheckedAt = [datetime]::Now }
 }
-Export-ModuleMember -Function Get-DWExecutablePath, Get-DWRunningFlags, Get-DeviceWatchRunning, Get-DWStartupItems
+function Protect-DWRunningPath([string]$Path, [string]$UserProfile = $env:USERPROFILE, [string]$UserName = $env:USERNAME) {
+    # Shortens the owner's own folder to %USERPROFILE% and removes the account name from what is left.
+    if (-not $Path) { return '' }
+    $p = $Path
+    if ($UserProfile -and $p.StartsWith($UserProfile, [StringComparison]::OrdinalIgnoreCase)) { $p = '%USERPROFILE%' + $p.Substring($UserProfile.Length) }
+    if ($UserName -and $UserName.Length -ge 2) { $p = [regex]::Replace($p, '(?i)(?<=\\)' + [regex]::Escape($UserName) + '(?=\\|$)', '%USERNAME%') }
+    return $p
+}
+function ConvertTo-DWRunningReport {
+    # 0.10 (owner request): the What's running list as plain text, to paste into a chat or save. Program paths only:
+    # no command lines, no window titles. The owner's folder becomes %USERPROFILE%; the PC name is never included.
+    param([object[]]$Items, [switch]$IncludeWindows, [string]$Version = '', [datetime]$At = [datetime]::Now, [string]$UserProfile = $env:USERPROFILE, [string]$UserName = $env:USERNAME)
+    $all = @($Items | Where-Object { $_ })
+    $shown = @($all | Where-Object { $IncludeWindows -or -not [bool]$_.Microsoft -or @($_.Flags).Count })
+    $sb = New-Object Text.StringBuilder
+    [void]$sb.AppendLine('Watch Dudu ' + $Version + ' - What''s running (' + $At.ToString('yyyy-MM-dd HH:mm') + ')')
+    [void]$sb.AppendLine('Read-only list. Program paths only (no command lines). Your user folder is shown as %USERPROFILE%.')
+    [void]$sb.AppendLine($(if ($IncludeWindows) { 'Windows'' own items are included.' } else { 'Windows'' own items are left out unless something looks wrong with them.' }))
+    $flagged = @($shown | Where-Object { @($_.Flags).Count }).Count
+    [void]$sb.AppendLine('Items: ' + $shown.Count + ' (' + (@(foreach ($k in @('Program', 'Startup', 'Service', 'Driver')) { $k + 's ' + @($shown | Where-Object { $_.Kind -eq $k }).Count }) -join ', ') + '); look wrong: ' + $flagged)
+    $titles = [ordered]@{ Program = 'RUNNING PROGRAMS'; Startup = 'STARTS WITH WINDOWS'; Service = 'SERVICES'; Driver = 'DRIVERS' }
+    foreach ($k in $titles.Keys) {
+        $set = @($shown | Where-Object { $_.Kind -eq $k } | Sort-Object @{ Expression = { -(@($_.Flags).Count) } }, @{ Expression = { [string]$_.Name } })
+        if (-not $set.Count) { continue }
+        [void]$sb.AppendLine(); [void]$sb.AppendLine('== ' + $titles[$k] + ' (' + $set.Count + ')')
+        foreach ($r in $set) {
+            $parts = @([string]$r.Name, [string]$r.Maker, ('signature ' + $(if ([string]$r.Signature) { [string]$r.Signature } else { 'unknown' })))
+            switch ($k) {
+                'Program' { $parts += ([string]$(if ($r.PSObject.Properties['MemoryMB']) { $r.MemoryMB } else { 0 }) + ' MB'); if ($r.PSObject.Properties['Count'] -and [int]$r.Count -gt 1) { $parts += ([string]$r.Count + ' processes') } }
+                'Startup' { if ($r.PSObject.Properties['Where']) { $parts += [string]$r.Where } }
+                'Service' { $parts += (([string]$(if ($r.PSObject.Properties['State']) { $r.State } else { '' })) + ', ' + ([string]$(if ($r.PSObject.Properties['StartMode']) { $r.StartMode } else { '' }))) }
+            }
+            if ([bool]$r.Microsoft) { $parts += 'Windows' }
+            $parts += (Protect-DWRunningPath ([string]$r.Path) $UserProfile $UserName)
+            $mark = if (@($r.Flags).Count) { '[!] ' + (@($r.Flags) -join ', ') + ' | ' } else { '' }
+            [void]$sb.AppendLine('- ' + $mark + ((@($parts | Where-Object { $_ }) | ForEach-Object { ([string]$_) -replace '[\r\n]+', ' ' }) -join ' | '))
+        }
+    }
+    return $sb.ToString()
+}
+Export-ModuleMember -Function Get-DWExecutablePath, Get-DWRunningFlags, Get-DeviceWatchRunning, Get-DWStartupItems, Protect-DWRunningPath, ConvertTo-DWRunningReport

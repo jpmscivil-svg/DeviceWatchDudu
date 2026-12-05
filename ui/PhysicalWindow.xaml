@@ -71,7 +71,7 @@
     <Border Grid.Row="3" x:Name="RunningPage" Visibility="Collapsed" Background="{DynamicResource CardBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="8" Padding="12">
       <Grid><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
         <DockPanel Margin="0,0,0,9">
-          <StackPanel DockPanel.Dock="Right" Orientation="Horizontal"><Button x:Name="RunningRefresh" Content="Look again" Style="{DynamicResource Primary}"/></StackPanel>
+          <StackPanel DockPanel.Dock="Right" Orientation="Horizontal"><Button x:Name="RunningCopy" Content="Copy list" ToolTip="Copies the list as text, to paste into a chat" Margin="0,0,6,0"/><Button x:Name="RunningSave" Content="Save list..." ToolTip="Saves the list as a text file" Margin="0,0,6,0"/><Button x:Name="RunningRefresh" Content="Look again" Style="{DynamicResource Primary}"/></StackPanel>
           <TextBox x:Name="RunningSearch" Padding="9" ToolTip="Find a program, service or driver" Margin="0,0,8,0"/>
         </DockPanel>
         <WrapPanel Grid.Row="1" Margin="0,0,0,8"><CheckBox x:Name="RunningOnlyFlagged" Content="Only items that look wrong" Margin="0,0,14,0"/><CheckBox x:Name="RunningShowWindows" Content="Show Windows' own programs" Margin="0,0,14,0"/><TextBlock x:Name="RunningSummary" Foreground="{DynamicResource SubTextBrush}" VerticalAlignment="Center"/></WrapPanel>

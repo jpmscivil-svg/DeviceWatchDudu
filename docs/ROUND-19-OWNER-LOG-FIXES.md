@@ -1,4 +1,4 @@
-# Round 19: fixes from the owner's activity log, and new owner requirements (0.10 development)
+﻿# Round 19: fixes from the owner's activity log, and new owner requirements (0.10 development)
 
 Branch `dev/gpt-0.7`. Round 18 candidate `a67dfd0`. main stays at v0.9.0 (`98df3c0`) until GPT approves a 0.10 release.
 The owner ran the Round 18 build on his PC and sent the activity log (Copy diagnostics). Round 19 fixes what the log
@@ -40,6 +40,7 @@ change what the app says, or how it reaches that answer.
   - Windows' own items are hidden unless the owner asks for them.
   - Buttons: Open file location, Task Manager, Startup apps, Services, Windows Security. Nothing is stopped, disabled or deleted.
   - No command lines are kept, only program paths.
+  - **Copy list / Save list...** (owner request after the first candidate): the list as plain text, flagged items first, for the owner to paste into a chat. Program paths only; the user folder becomes `%USERPROFILE%` and the account name `%USERNAME%`; the PC name is never included; Windows' own items only when "Show Windows' own programs" is ticked. Test C-010-21 and the smoke test.
   - The log records counts only.
   - On the CI runner it took 33 s: Program=55, Startup=3, Service=10, Driver=1, with 10 flagged. The flags come from the runner's own tools and are not a finding. Signature checks are the slow part and are cached per file.
 - **Software tab grouped by type.**
