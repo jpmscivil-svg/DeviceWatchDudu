@@ -174,3 +174,13 @@ The owner showed a leftover scheduled task, "P508PowerAgent_sdk": an ASUS Armour
   - Task Manager.
 
   Nothing is changed by Watch Dudu. Test C-010-29.
+
+## 10. Round 19g: grouping and turned-off entries (owner feedback)
+
+- **Group by: Maker | Type** is now a two-way switch instead of a tick box. Type puts every service in one group, every driver in another, and so on (owner: "group everything that is a windows service").
+- **Maker grouping goes by the company the file names**, not by who signed it:
+  - Futuremark, not the company that signs Futuremark's files;
+  - packages go by their publisher;
+  - a driver signed by Microsoft's driver-signing service that names no maker is shown as "Maker not named (driver signed by Microsoft)", instead of being grouped under "Microsoft Windows Hardware Compatibility Publisher".
+- **Startup entries the owner switched off are hidden by default.** The owner turned Opera off and still saw it listed. "Show turned-off startup items" brings them back, marked "turned off".
+- **digiKam (owner query):** winget lists 9.2.0 against the installed 9.1.0. That is correct: digiKam 9.2.0 was released on 29 November 2026. The owner was looking at the 9.1.0 announcement page. No change.
