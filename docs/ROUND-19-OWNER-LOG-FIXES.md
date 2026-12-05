@@ -197,3 +197,9 @@ The owner showed a leftover scheduled task, "P508PowerAgent_sdk": an ASUS Armour
   - Smoke-tested.
 - **A device search now also looks at Windows' own parts and virtual drivers**, which are otherwise hidden. The owner could not find his Akai MPD218, a class-compliant USB controller on Windows' own driver.
 - **Devices panel: "Look it up online"** searches the device name, its non-Microsoft driver provider and "driver firmware".
+- **Export all...** (owner request, next to PC specs). One text file with everything on the Devices, Software and What's running tabs, all of it rather than only what the filters show:
+  - devices by group, with result, versions, type and reason;
+  - programs by group, with installed version, update and status;
+  - the What's running report, including Windows' items.
+
+  It is saved where the owner chooses and also copied to the clipboard. The user folder becomes `%USERPROFILE%` (in What's running paths) and the PC name is never written. Smoke-tested.
